@@ -65,6 +65,6 @@ src/ui  src/audio     界面与地图、合成音效
 
 ## 许可
 
-代码以 [MIT](LICENSE) 许可发布，不包括下述地图数据。
+代码以 [PolyForm Noncommercial 1.0.0](LICENSE) 许可发布，不包括下述地图数据：可以出于非商业目的使用、修改和分发，**不允许商用**；分发时请附上许可证和其中的版权声明。
 
 地图数据 © [OpenStreetMap](https://www.openstreetmap.org/copyright) 贡献者，按 ODbL 1.0 提供；`data/osm-raw.json` 和由它生成的 `public/campus.json` 同样适用该许可，再分发时请保留署名。渲染使用 three.js（MIT）。
