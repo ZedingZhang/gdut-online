@@ -5,12 +5,12 @@ import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { setAnisotropy } from './textures';
 
 export type Quality = 'low' | 'medium' | 'high';
-interface Preset { dpr: number; shadow: number; shadowRange: number; farShadow: number; msaa: number; bloom: boolean; ao: number; shafts: boolean; reflect: boolean; grass: number; treeRange: number; crowd: number; label: string }
+interface Preset { dpr: number; shadow: number; shadowRange: number; farShadow: number; msaa: number; bloom: boolean; ao: number; shafts: boolean; reflect: boolean; grass: number; treeRange: number; crowd: number; rigs: number; label: string }
 /** ao：遮蔽图相对画面的比例，0 为关闭；farShadow：远处阴影级的贴图边长，0 为只有近处一级 */
 export const QUALITY: Record<Quality, Preset> = {
-  low: { dpr: 0.85, shadow: 1536, shadowRange: 70, farShadow: 0, msaa: 0, bloom: false, ao: 0, shafts: false, reflect: false, grass: 0, treeRange: 40, crowd: 26, label: '流畅' },
-  medium: { dpr: 1, shadow: 3072, shadowRange: 60, farShadow: 2048, msaa: 4, bloom: true, ao: 0.5, shafts: true, reflect: true, grass: 0.45, treeRange: 90, crowd: 48, label: '均衡' },
-  high: { dpr: 1.5, shadow: 4096, shadowRange: 62, farShadow: 4096, msaa: 4, bloom: true, ao: 1, shafts: true, reflect: true, grass: 1, treeRange: 170, crowd: 72, label: '精细' },
+  low: { dpr: 0.85, shadow: 1536, shadowRange: 70, farShadow: 0, msaa: 0, bloom: false, ao: 0, shafts: false, reflect: false, grass: 0, treeRange: 40, crowd: 180, rigs: 12, label: '流畅' },
+  medium: { dpr: 1, shadow: 3072, shadowRange: 60, farShadow: 2048, msaa: 4, bloom: true, ao: 0.5, shafts: true, reflect: true, grass: 0.45, treeRange: 90, crowd: 380, rigs: 20, label: '均衡' },
+  high: { dpr: 1.5, shadow: 4096, shadowRange: 62, farShadow: 4096, msaa: 4, bloom: true, ao: 1, shafts: true, reflect: true, grass: 1, treeRange: 170, crowd: 600, rigs: 28, label: '精细' },
 };
 /** 室外大气参数，由 Sky 每帧更新；室内不传 */
 export interface Atmo { sun: THREE.Vector3; sunCol: THREE.Color; scatter: number; shaft: number; mist: number; mistCol: THREE.Color }

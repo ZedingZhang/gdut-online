@@ -20,17 +20,23 @@ interface RingDef { c: [number, number, number]; rx: number; rz: number; w: W; c
 class Body {
   pos: number[] = []; col: number[] = []; si: number[] = []; sw: number[] = []; idx: number[] = []; private c = new THREE.Color();
   /** 材质种类：0 皮肤 1 布料 2 头发 */
-  kind: number[] = []; skins = new Set<number>(); hair = false;
+  lod = 0; kind: number[] = []; skins = new Set<number>(); hair = false;
   vert(x: number, y: number, z: number, w: W, col: number, shade = 1) { this.kind.push(this.skins.has(col) ? 0 : this.hair ? 2 : 1); this.pos.push(x, y, z); this.c.set(col); this.col.push(this.c.r * shade, this.c.g * shade, this.c.b * shade); const t = w[2] ?? 0; this.si.push(w[0], w[1], 0, 0); this.sw.push(1 - t, t, 0, 0); return this.pos.length / 3 - 1; }
   /** 沿一串椭圆环放样；环中心可任意，截面在 xz 平面 */
   loft(rings: RingDef[], seg = 12, capA = true, capB = true, noise?: (x: number, y: number, z: number) => number) {
-    const k: number[] = [];
+    const k: number[] = []; if (this.lod) seg = this.lod > 1 ? 4 : Math.max(5, Math.round(seg * 0.34)); if (this.lod > 1 && rings.length > 4) rings = rings.filter((_, i) => i % 2 === 0 || i === rings.length - 1);
     for (const r of rings) { k.push(this.pos.length / 3); for (let i = 0; i <= seg; i++) { const a = (i / seg) * Math.PI * 2, e = r.pow ?? 1, ca = Math.cos(a), sa = Math.sin(a), x = r.c[0] + Math.sign(ca) * Math.pow(Math.abs(ca), e) * r.rx, z = r.c[2] + Math.sign(sa) * Math.pow(Math.abs(sa), e) * r.rz; this.vert(x, r.c[1], z, r.w, noise ? noise(x, r.c[1], z) : r.col); } }
     const down = rings[0].c[1] > rings[rings.length - 1].c[1];
     for (let j = 0; j < rings.length - 1; j++) for (let i = 0; i < seg; i++) { const a = k[j] + i, b = k[j + 1] + i; if (down) this.idx.push(a, a + 1, b, b, a + 1, b + 1); else this.idx.push(a, b, a + 1, b, b + 1, a + 1); }
     for (const [end, on] of [[0, capA], [rings.length - 1, capB]] as const) { if (!on) continue; const r = rings[end], c = this.vert(r.c[0], r.c[1], r.c[2], r.w, noise ? noise(...r.c) : r.col), top = (end === 0) === down; for (let i = 0; i < seg; i++) { const a = k[end] + i; if (top) this.idx.push(c, a + 1, a); else this.idx.push(c, a, a + 1); } }
   }
-  geo(g: THREE.BufferGeometry, bone: number, col: number, m?: THREE.Matrix4) { const q = g.clone(); if (m) q.applyMatrix4(m); const o = WORLD[bone], k = this.pos.length / 3, p = q.attributes.position; for (let i = 0; i < p.count; i++) this.vert(p.getX(i) + o.x, p.getY(i) + o.y, p.getZ(i) + o.z, [bone, bone], col); if (q.index) for (let i = 0; i < q.index.count; i++) this.idx.push(k + q.index.getX(i)); else for (let i = 0; i < p.count; i++) this.idx.push(k + i); }
+  geo(g: THREE.BufferGeometry, bone: number, col: number, m?: THREE.Matrix4) {
+    if (this.lod) { // 远景版：小零件省掉，圆的东西少分几段
+      const a = (g as THREE.BufferGeometry & { parameters?: Record<string, number> }).parameters ?? {}, e = m ? Math.cbrt(Math.abs(m.determinant())) : 1;
+      if (this.lod > 1 && (e < 0.03 || g.type === 'ConeGeometry' || g.type === 'TubeGeometry')) { if (g.type !== 'CapsuleGeometry' || a.radius < 0.02) return; }
+      if (g.type === 'SphereGeometry') { if (e < 0.009) return; g = new THREE.SphereGeometry(a.radius, e < 0.03 ? 5 : 9, e < 0.03 ? 3 : 5, a.phiStart, a.phiLength, a.thetaStart, a.thetaLength); } else if (g.type === 'TorusGeometry' && a.tube < 0.01) return; else if (g.type === 'CapsuleGeometry' && a.radius < 0.011) return; else if (g.type === 'CapsuleGeometry' && a.radius < 0.2) g = new THREE.CapsuleGeometry(a.radius, a.height, 1, 5); else if (g.type === 'ConeGeometry') g = new THREE.ConeGeometry(a.radius, a.height, 3, 1, true);
+    }
+    const q = g.clone(); if (m) q.applyMatrix4(m); const o = WORLD[bone], k = this.pos.length / 3, p = q.attributes.position; for (let i = 0; i < p.count; i++) this.vert(p.getX(i) + o.x, p.getY(i) + o.y, p.getZ(i) + o.z, [bone, bone], col); if (q.index) for (let i = 0; i < q.index.count; i++) this.idx.push(k + q.index.getX(i)); else for (let i = 0; i < p.count; i++) this.idx.push(k + i); }
   build() { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3)); g.setAttribute('kind', new THREE.Float32BufferAttribute(this.kind, 1)); g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4)); g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4)); g.setIndex(this.idx); g.computeVertexNormals(); seamNormals(g); return g; }
 }
 /** 合并同位置顶点的法线，消除放样接缝 */
@@ -42,8 +48,8 @@ function seamNormals(g: THREE.BufferGeometry) {
 const shadeCol = (c: number, k: number) => { const q = new THREE.Color(c); q.r = clamp(q.r * k); q.g = clamp(q.g * k); q.b = clamp(q.b * k); return q.getHex(); };
 const M4 = (x: number, y: number, z: number, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx) => new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new THREE.Vector3(sx, sy, sz));
 
-export function buildHumanGeometry(L: Look): THREE.BufferGeometry {
-  const b = new Body(), S = L.slim, camo = (x: number, y: number, z: number) => { const v = Math.sin(x * 31 + y * 17) + Math.sin(y * 29 - z * 23 + 1.3) + Math.sin((x + z) * 41 + y * 11); return v > 0.9 ? 0x3e4a2a : v > 0 ? 0x66743f : v > -1 ? 0x8a8b5a : 0x4d3f2a; };
+export function buildHumanGeometry(L: Look, lod: 0 | 1 | 2 = 0): THREE.BufferGeometry {
+  const b = new Body(); b.lod = lod; const S = L.slim, camo = (x: number, y: number, z: number) => { const v = Math.sin(x * 31 + y * 17) + Math.sin(y * 29 - z * 23 + 1.3) + Math.sin((x + z) * 41 + y * 11); return v > 0.9 ? 0x3e4a2a : v > 0 ? 0x66743f : v > -1 ? 0x8a8b5a : 0x4d3f2a; };
   const long = L.top !== 'tee', tc = L.topCol, topN = L.top === 'camo' ? camo : undefined, botN = L.bottom === 'camo' ? camo : undefined, bulk = L.top === 'hoodie' ? 1.12 : L.top === 'camo' ? 1.06 : 1, hem = L.top === 'hoodie' ? 0.885 : 0.848; for (const k of [1, 0.9, 0.88, 0.94]) b.skins.add(k === 1 ? L.skin : shadeCol(L.skin, k));
   // 躯干
   b.loft([
@@ -69,7 +75,7 @@ export function buildHumanGeometry(L: Look): THREE.BufferGeometry {
   if (L.top === 'camo') { hd(new THREE.CylinderGeometry(0.105, 0.112, 0.085, 18), 0x5c6839, M4(0, oy + 0.215, 0.002, -0.05)); hd(new THREE.CylinderGeometry(0.095, 0.1, 0.012, 18, 1, false, -0.9, 1.8), 0x4d5830, M4(0, oy + 0.178, 0.072, 0.18, 0, 0, 1, 1, 1)); cap(1.75, 0.099, 0.1, 0.114, 0.13, -0.006, -0.35); }
   else {
     cap(L.hairStyle === 1 ? 1.45 : 1.66, 0.107, L.hairStyle === 1 ? 0.142 : 0.15, L.hairStyle === 1 ? 0.12 : 0.126, 0.128, -0.007, L.hairStyle === 1 ? -0.34 : -0.4);
-    if (L.hairStyle !== 1) cap(1.5, 0.106, 0.149, 0.1255, 0.128, -0.006, -0.2); // 前额再盖一层，接住刘海
+    if (L.hairStyle !== 1) cap(1.5, 0.106, 0.149, 0.1255, 0.128, -0.006, -0.2); else cap(1.32, 0.106, 0.143, 0.131, 0.127, 0.002, -0.08); // 前额再盖一层，接住刘海；寸头压到发际线
     cap(L.hairStyle === 1 ? 1.0 : 1.16, 0.102, 0.142, L.hairStyle === 1 ? 0.117 : 0.121, 0.126, -0.006, -1.5); // 后脑到发际线，向两侧收窄
     if (L.hairStyle < 2) for (const s of [-1, 1]) hd(new THREE.CapsuleGeometry(0.011, 0.045, 4, 6), shadeCol(hc, 0.95), M4(s * 0.0935, oy + 0.112, 0.022, 0.1, 0, s * 0.05, 0.6, 1, 1.5));
     if (L.hairStyle !== 1) { const n = L.hairStyle === 0 ? 9 : 7; for (let i = 0; i < n; i++) { const a = ((i / (n - 1)) - 0.5) * 2.1, q = 0.9 + r() * 0.3; hd(new THREE.ConeGeometry(0.024, 0.075 * q, 6), shadeCol(hc, 0.92 + r() * 0.2), M4(Math.sin(a) * 0.092, oy + 0.185 - Math.abs(a) * 0.012, 0.012 + Math.cos(a) * 0.097, Math.PI - 0.32, a, (r() - 0.5) * 0.5, 1, 1, 0.5)); } }
@@ -103,10 +109,10 @@ export function buildHumanGeometry(L: Look): THREE.BufferGeometry {
   if (L.top === 'shirt') for (const y of [0.05, 0.13, 0.21]) b.geo(sp, 2, 0xffffff, M4(0, y - 0.06, 0.119 - y * 0.03, 0, 0, 0, 0.0055));
   if (L.top === 'camo') { b.loft([{ c: [0, 0.955, 0], rx: 0.166 * S, rz: 0.122, w: [0, 0], col: 0x3a2d1c }, { c: [0, 0.99, 0], rx: 0.166 * S, rz: 0.122, w: [0, 0], col: 0x3a2d1c }], 16, true, true); b.geo(new THREE.BoxGeometry(0.05, 0.04, 0.012), 0, 0xc8a84a, M4(0, 0.045, 0.124)); }
   if (L.bag !== null) {
-    const bg = L.bag, box = (w: number, h: number, d: number) => { const g = new THREE.CapsuleGeometry(0.5, 0.35, 6, 14); g.scale(w, h / 1.35, d); return g; };
+    const bg = L.bag, box = (w: number, h: number, d: number) => { const g = lod ? new THREE.CapsuleGeometry(0.5, 0.35, 2, 6) : new THREE.CapsuleGeometry(0.5, 0.35, 6, 14); g.scale(w, h / 1.35, d); return g; };
     b.geo(box(0.29, 0.4, 0.17), 2, bg, M4(0, -0.02, -0.17)); b.geo(box(0.22, 0.19, 0.08), 2, shadeCol(bg, 0.82), M4(0, -0.1, -0.248)); for (const s of [-1, 1]) { // 背带贴着肩和前胸走
       const pts = [[0.075, 0.12, -0.11], [0.085, 0.215, -0.055], [0.09, 0.228, 0.01], [0.098, 0.165, 0.088], [0.108, 0.06, 0.105], [0.13, -0.04, 0.092], [0.16, -0.12, 0.025], [0.135, -0.16, -0.08]].map((p) => new THREE.Vector3(p[0] * s * S * (bulk > 1.05 ? 1.04 : 1), p[1], p[2] * bulk + (p[2] > 0 ? 0.004 : 0)));
-      b.geo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 22, 0.0125, 5), 2, shadeCol(bg, 0.72));
+      b.geo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), lod ? 8 : 22, 0.0125, lod ? 3 : 5), 2, shadeCol(bg, 0.72));
     }
   }
   return b.build();
@@ -115,7 +121,7 @@ export function buildHumanGeometry(L: Look): THREE.BufferGeometry {
 export type Action = 'move' | 'sit' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'shoot' | 'read' | 'pet';
 let sharedMat: THREE.MeshStandardMaterial | null = null;
 /** 一份材质画皮肤、布料和头发：布料有褶皱和织纹，皮肤在明暗交界处透红，头发带发丝明暗 */
-function humanMaterial() {
+export function humanMaterial(plain = false) { // plain：给远处人群用，省掉隔远了看不见的织纹和衣褶
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0 });
   m.onBeforeCompile = (s) => {
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float kind; varying float vK; varying vec3 vB;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvK = kind; vB = position;');
@@ -124,9 +130,9 @@ function humanMaterial() {
         float hn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(mix(hh(i), hh(i+vec3(1,0,0)), f.x), mix(hh(i+vec3(0,1,0)), hh(i+vec3(1,1,0)), f.x), f.y), mix(mix(hh(i+vec3(0,0,1)), hh(i+vec3(1,0,1)), f.x), mix(hh(i+vec3(0,1,1)), hh(i+vec3(1,1,1)), f.x), f.y), f.z); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         float cloth = step(.5, vK) * step(vK, 1.5), hairK = step(1.5, vK), hw = fwidth(vB.y), fine = 1. - smoothstep(.0008, .004, hw); vec3 q0 = vB + 7.;
-        diffuseColor.rgb *= mix(1., .9 + .2 * hn(q0 * vec3(420., 300., 420.)), cloth * fine); diffuseColor.rgb *= mix(1., .55 + .9 * hn(q0 * vec3(150., 14., 150.)), hairK * (1. - smoothstep(.002, .012, hw))); if (hairK > .5) diffuseColor.rgb = diffuseColor.rgb * 1.15 + .006;`)
+        ${plain ? '' : `diffuseColor.rgb *= mix(1., .9 + .2 * hn(q0 * vec3(420., 300., 420.)), cloth * fine); diffuseColor.rgb *= mix(1., .55 + .9 * hn(q0 * vec3(150., 14., 150.)), hairK * (1. - smoothstep(.002, .012, hw)));`} if (hairK > .5) diffuseColor.rgb = diffuseColor.rgb * 1.15 + .006;`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(.52, .86, cloth); roughnessFactor = mix(roughnessFactor, .42, hairK);')
-      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      .replace('#include <normal_fragment_maps>', plain ? '#include <normal_fragment_maps>' : `#include <normal_fragment_maps>
         if (cloth > .5) { // 衣褶：斜向拉伸的噪声当高度，按屏幕导数扰动法线
           vec3 w = q0 + (hn(q0 * 5.) - .5) * .12; float hgt = (hn(w * vec3(11., 26., 11.) + w.yxz * 6.) * .62 + hn(w * vec3(30., 46., 30.)) * .2) * .011 * (1. - smoothstep(.003, .014, hw));
           vec3 px = dFdx(-vViewPosition), py = dFdy(-vViewPosition), r1 = cross(py, normal), r2 = cross(normal, px); float dt = dot(px, r1); normal = normalize(abs(dt) * normal - sign(dt) * (dFdx(hgt) * r1 + dFdy(hgt) * r2)); }`)
@@ -137,6 +143,8 @@ function humanMaterial() {
   };
   return m;
 }
+/** 走一整个步态周期前进的距离 */
+export const strideOf = (speed: number) => lerp(1.35, 3.0, clamp((speed - 2.4) / 2.2));
 export class Human {
   group = new THREE.Group(); mesh: THREE.SkinnedMesh; bones: THREE.Bone[] = []; action: Action = 'move'; phase = 0; private t = Math.random() * 20; private cur = new Float32Array(17 * 3); private tgt = new Float32Array(17 * 3); private py = 0.93; private pz = 0; pedal = 0; lookYaw = 0; lookPitch = 0; air = 0; seatY = 0.46; /** 1 撑伞 2 双手抱箱子 */ hold: 0 | 1 | 2 = 0; private prev: Action = 'move';
   constructor(geo: THREE.BufferGeometry, height = 1) {
@@ -149,7 +157,7 @@ export class Human {
   update(dt: number, speed: number) {
     this.t += dt; const t = this.t, S = (b: number, x: number, y = 0, z = 0) => this.set(b, x, y, z), breathe = Math.sin(t * 1.7) * 0.018; let k = 16, baseY = -1, pz = 0;
     if (this.action === 'move' || this.action === 'phone') {
-      const w = clamp(speed / 1.2), run = clamp((speed - 2.4) / 2.2), stride = lerp(1.35, 3.0, run); this.phase += (speed / stride) * Math.PI * 2 * dt; const p = this.phase, s = Math.sin(p), A = w * lerp(0.46, 0.88, run);
+      const w = clamp(speed / 1.2), run = clamp((speed - 2.4) / 2.2), stride = strideOf(speed); this.phase += (speed / stride) * Math.PI * 2 * dt; const p = this.phase, s = Math.sin(p), A = w * lerp(0.46, 0.88, run);
       const leg = (q: number, th: number, sh: number, ft: number) => { const sn = Math.sin(q), sw = Math.max(0, Math.cos(q + 0.25)); const hip = -A * sn - 0.12 * run - 0.02 * w, kn = 0.05 + w * (lerp(0.1, 0.32, run) + Math.pow(sw, 1.3) * lerp(0.78, 1.5, run)); S(th, hip); S(sh, kn); S(ft, clamp(-(hip + kn) * 0.75 + w * Math.max(0, -sn) * 0.45, -0.5, 0.7)); return 0.415 * Math.cos(hip) + 0.415 * Math.cos(hip + kn); };
       const a = leg(p, B.legL, B.shinL, B.footL), b = leg(p + Math.PI, B.legR, B.shinR, B.footR); baseY = Math.max(a, b) + 0.1 + run * w * 0.05 * Math.abs(Math.cos(p));
       S(B.root, 0.02 * w + 0.12 * run, -s * 0.1 * w, Math.cos(p) * 0.025 * w); S(B.spine, 0.02 + breathe * 0.5 + 0.05 * run, s * 0.09 * w); S(B.chest, breathe + 0.03 * run, s * 0.12 * w); S(B.neck, -0.04 * run); S(B.head, -0.02 - 0.1 * run + this.lookPitch, this.lookYaw - s * 0.08 * w);

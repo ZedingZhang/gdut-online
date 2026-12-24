@@ -1,4 +1,4 @@
-// 场景道具：路灯、长椅、大门格栅与校名石、建筑门牌、公交站、地铁口、球场设施、单车停放点。
+// 场景道具：路灯、长椅、大门格栅与校名石、建筑门牌、地铁口与雨棚、球场设施、单车停放点。
 import * as THREE from 'three';
 import { Surf, type Campus, type Door } from './campus';
 import { Mesher } from './geo';
@@ -9,11 +9,10 @@ import * as T from '../engine/textures';
 
 export interface Bench { x: number; z: number; y: number; rot: number }
 export interface Rack { x: number; z: number; rot: number }
-export interface Stop { x: number; z: number; name: string; rot: number }
 export interface Hoop { x: number; y: number; z: number; dx: number; dz: number }
 
 export class Props {
-  group = new THREE.Group(); benches: Bench[] = []; racks: Rack[] = []; stops: Stop[] = []; hoops: Hoop[] = [];
+  group = new THREE.Group(); benches: Bench[] = []; racks: Rack[] = []; hoops: Hoop[] = [];
   lamps: [number, number][] = []; private lampMat: THREE.MeshStandardMaterial; private pool: THREE.InstancedMesh; private lights: THREE.PointLight[] = []; private flags: THREE.Mesh[] = []; private doorGlass: THREE.MeshStandardMaterial; private signMat!: THREE.MeshStandardMaterial; private gate!: THREE.MeshStandardMaterial; private upMat!: THREE.MeshStandardMaterial; private gateLights: THREE.SpotLight[] = []; private tiles: THREE.InstancedMesh[] = [];
 
   constructor(private c: Campus, courts: Court[]) {
@@ -48,7 +47,7 @@ export class Props {
     this.tile(bw.build(), new THREE.MeshStandardMaterial({ color: 0x9a6a42, roughness: 0.75 }), bm); this.tile(bf.build(), metal, bm); for (const b of this.benches) col.addCircle(b.x, b.z, 0.42, 0.9);
 
     this.doorGlass = new THREE.MeshStandardMaterial({ color: 0x223038, roughness: 0.08, metalness: 0.4, emissive: 0xffd8a0, emissiveIntensity: 0 });
-    this.buildDoors(add, white, metal); this.buildGate(add, white, metal); this.buildCourts(courts, inst, add, metal, white, RY); this.buildStops(add, metal, white);
+    this.buildDoors(add, white, metal); this.buildGate(add, white, metal); this.buildCourts(courts, inst, add, metal, white, RY); this.buildCanopies(add, metal, white);
   }
 
   private buildDoors(add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, white: THREE.Material, metal: THREE.Material) {
@@ -105,28 +104,15 @@ export class Props {
     inst(new THREE.CylinderGeometry(0.23, 0.14, 0.42, 14, 1, true).translate(0, 2.83, 1.575), nm, hm, false); add(nets, nm, false); add(posts, white);
   }
 
-  private buildStops(add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, metal: THREE.Material, white: THREE.Material) {
-    const c = this.c, fr = new Mesher(), rf = new Mesher(), sg = new Mesher(), gl = new Mesher();
-    const pts = c.points.filter((p) => p.k === 'bus' && p.x > c.bounds[0] + 20 && p.x < c.bounds[2] - 20 && p.z > c.bounds[1] + 20 && p.z < c.bounds[3] - 20), at = T.signAtlas([...pts.map((p) => ({ text: p.n || '公交站', bg: '#1d5fa8', fg: '#ffffff' })), ...c.canopies.filter((q) => q.n).map((q) => ({ text: q.n, bg: '#2a3a63', fg: '#ffffff', sub: 'Higher Education Mega Center South' }))]);
-    pts.forEach((p, i) => {
-      let best = 1e9, ux = 1, uz = 0, qx = p.x, qz = p.z;
-      for (const r of c.roads) if (['primary', 'secondary', 'tertiary'].includes(r.kind)) for (let k = 2; k < r.pts.length; k += 2) { const ax = r.pts[k - 2], az = r.pts[k - 1], dx = r.pts[k] - ax, dz = r.pts[k + 1] - az, L2 = dx * dx + dz * dz; if (L2 < 0.01) continue; const t = Math.max(0, Math.min(1, ((p.x - ax) * dx + (p.z - az) * dz) / L2)), x = ax + dx * t, z = az + dz * t, d = Math.hypot(p.x - x, p.z - z); if (d < best) { best = d; const L = Math.sqrt(L2); ux = dx / L; uz = dz / L; qx = x + ((p.x - x) / (d || 1)) * (r.w / 2 + 2.2); qz = z + ((p.z - z) / (d || 1)) * (r.w / 2 + 2.2); } }
-      if (best > 40) return; let nx = -uz, nz = ux; const near = c.roads.length ? Math.sign((p.x - qx) * nx + (p.z - qz) * nz) : 1; void near;
-      { let bx = 0, bz = 0; bx = qx - p.x; bz = qz - p.z; void bx; void bz; }
-      // 朝向马路
-      let rx = 0, rz = 0; { let bd = 1e9; for (const s of [-1, 1]) { const x = qx + nx * s * 4, z = qz + nz * s * 4; if (c.groundSurface(x, z) === Surf.Road && 1 < bd) { bd = 1; rx = nx * s; rz = nz * s; } } } if (!rx && !rz) { rx = nx; rz = nz; } nx = rx; nz = rz;
-      const rot = Math.atan2(nx, nz), P = (a: number, o: number): [number, number] => [qx + nz * a + nx * o, qz - nx * a + nz * o];
-      for (const a of [-2.2, 2.2]) { const [x, z] = P(a, -0.7); fr.box(x, z, 0, 2.6, 0.12, 0.12, rot); c.collider.addCircle(x, z, 0.12, 2.6); } { const [x, z] = P(0, -0.1); rf.box(x, z, 2.6, 2.72, 5.4, 1.9, rot, 3, true); } { const [x, z] = P(0, -0.72); gl.box(x, z, 0.5, 2.3, 4.2, 0.04, rot); }
-      { const [x, z] = P(3.4, 0); fr.box(x, z, 0, 2.9, 0.1, 0.1, rot); c.collider.addCircle(x, z, 0.1, 2.9); const u = at.uv[i], w = 0.55 * u.ar, tx = nz, tz = -nx; for (const s of [1, -1]) { const ox = x + nx * 0.07 * s, oz = z + nz * 0.07 * s; sg.quad([ox - (tx * w * s) / 2, 2.35, oz - (tz * w * s) / 2], [ox + (tx * w * s) / 2, 2.35, oz + (tz * w * s) / 2], [ox + (tx * w * s) / 2, 2.9, oz + (tz * w * s) / 2], [ox - (tx * w * s) / 2, 2.9, oz - (tz * w * s) / 2], [nx * s, 0, nz * s], [u.u0, u.v0, u.u1, u.v1]); } }
-      this.stops.push({ x: qx + nx * 0.8, z: qz + nz * 0.8, name: p.n || '公交站', rot });
-    });
-    let si = pts.length;
+  private buildCanopies(add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, metal: THREE.Material, white: THREE.Material) {
+    const c = this.c, fr = new Mesher(), rf = new Mesher(), sg = new Mesher();
+    const at = T.signAtlas(c.canopies.filter((q) => q.n).map((q) => ({ text: q.n, bg: '#2a3a63', fg: '#ffffff', sub: 'Higher Education Mega Center South' }))); let si = 0;
     for (const k of c.canopies) for (const p of k.polys) {
       const y = k.n.includes('站') ? 4.4 : 3.9 * Math.max(1, k.lv); rf.flat(p, y, 3); rf.flat(p, y - 0.35, 3, false); p.forEach((r, i) => rf.wall(r, y - 0.35, y, i > 0, 3)); const r = p[0]; let cx = 0, cz = 0; for (let i = 0; i < r.length; i += 2) { cx += r[i]; cz += r[i + 1]; } cx /= r.length / 2; cz /= r.length / 2;
       for (let i = 0; i < r.length; i += 2) { const x = r[i] + (cx - r[i]) * 0.08, z = r[i + 1] + (cz - r[i + 1]) * 0.08; fr.box(x, z, 0, y - 0.35, 0.26, 0.26); c.collider.addCircle(x, z, 0.25, y); }
       if (k.n) { const u = at.uv[si++]; let bi = 0, bl = 0; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) { const L = Math.hypot(r[i] - r[j], r[i + 1] - r[j + 1]); if (L > bl) { bl = L; bi = i; } } void bi; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) { const L = Math.hypot(r[i] - r[j], r[i + 1] - r[j + 1]); if (L < 5) continue; let nx = -(r[i + 1] - r[j + 1]) / L, nz = (r[i] - r[j]) / L; const mx = (r[i] + r[j]) / 2, mz = (r[i + 1] + r[j + 1]) / 2; if ((mx - cx) * nx + (mz - cz) * nz < 0) { nx = -nx; nz = -nz; } const h = 0.9, w = Math.min(h * u.ar, L), tx = nz, tz = -nx, ox = mx + nx * 0.08, oz = mz + nz * 0.08; sg.quad([ox - (tx * w) / 2, y - 0.6, oz - (tz * w) / 2], [ox + (tx * w) / 2, y - 0.6, oz + (tz * w) / 2], [ox + (tx * w) / 2, y + 0.3, oz + (tz * w) / 2], [ox - (tx * w) / 2, y + 0.3, oz - (tz * w) / 2], [nx, 0, nz], [u.u0, u.v0, u.u1, u.v1]); } }
     }
-    add(fr, metal); add(rf, white); add(gl, new THREE.MeshStandardMaterial({ color: 0x9fb8c4, transparent: true, opacity: 0.35, roughness: 0.1 }), false); add(sg, new THREE.MeshStandardMaterial({ map: at.tex, emissive: 0xffffff, emissiveMap: at.tex, emissiveIntensity: 0.12, roughness: 0.5 }), false);
+    add(fr, metal); add(rf, white); add(sg, new THREE.MeshStandardMaterial({ map: at.tex, emissive: 0xffffff, emissiveMap: at.tex, emissiveIntensity: 0.12, roughness: 0.5 }), false);
     // 单车
     const bg = bikeGeometry(), ms: THREE.Matrix4[] = [], cs: number[] = [], pal = [0x2f7fd6, 0xf2b632, 0x46b06a, 0xeeeeee, 0x2f7fd6, 0xf2b632]; for (const r of this.racks) for (let i = 0; i < 6; i++) { if (hash2(r.x + i, r.z) < 0.2) continue; const a = (i - 2.5) * 0.62; ms.push(new THREE.Matrix4().makeRotationY(r.rot + 0.12).setPosition(r.x + Math.cos(r.rot) * a, 0, r.z - Math.sin(r.rot) * a)); cs.push(pal[(hash2(r.z, i) * pal.length) | 0]); }
     this.tile(bg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.35 }), ms, true, cs);

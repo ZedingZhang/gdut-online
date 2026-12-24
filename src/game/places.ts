@@ -1,7 +1,7 @@
-// 各个场所里能做的事：进门、上课、自习、吃饭、睡觉、购物、公交，以及手机和暂停菜单。
+// 各个场所里能做的事：进门、上课、自习、吃饭、睡觉、购物，以及手机和暂停菜单。
 import type { Game, Settings } from './game';
 import type { Building, Door } from '../world/campus';
-import type { Bench, Stop } from '../world/props';
+import type { Bench } from '../world/props';
 import { Room, type RoomKind, type Seat } from '../interior/room';
 import { Human, buildHumanGeometry, randomLook } from '../actors/humanoid';
 import { crowdLooks } from '../actors/crowd';
@@ -100,12 +100,8 @@ export class Places {
   private async sleep() { const g = this.g, h = g.s.d.hour; if (h >= 5 && h < 20) { const k = await g.ui.talk('', ['天还亮着。'], [{ text: '午睡一小时', note: '精力 ++' }, { text: '直接睡到明天早上' }, { text: '还是起来吧' }]); if (k === 0) { await g.skipTo(h + 1, 'sleep', '午睡'); g.s.add('energy', 16); } if (k !== 1) return; } else if (!(await g.ui.confirm('上床睡觉？', `现在是 ${hhmm(h)}。睡到早上 7:00，并保存进度。`, '睡觉', '再熬会儿'))) return; await g.sleep(); }
   private async desk() { const g = this.g, s = g.s, r = g.room!; if (r.me) this.sitAt(r.me); const k = await g.ui.talk('', ['书桌上摆着电脑和课本。'], [{ text: '预习功课一小时', note: '学识 +' }, { text: '打一小时游戏', note: '心情 ++' }, { text: '给家里打个电话', note: '心情 +' }, { text: '起身' }]); if (k === 0) { if (s.d.energy < 12) g.ui.toast('困得看不进去', 'bad'); else { await g.skipTo(s.d.hour + 1, 'study', '翻开课本'); s.xp('know', 4); g.ui.toast('学识 +4', 'good'); } } if (k === 1) { await g.skipTo(s.d.hour + 1, 'normal', '再来一把'); s.add('mood', 14); } if (k === 2) { if (s.d.flags['call' + s.d.day]) await g.ui.talk('妈妈', ['不是刚打过嘛，早点休息。']); else { s.d.flags['call' + s.d.day] = 1; await g.ui.talk('妈妈', ['吃饭了没？广州那边热不热？', '别老吃外卖，钱不够要说。照顾好自己啊。']); s.add('mood', 12); } } this.stand(); }
 
-  // ---------------------------------------------------------------- 长椅与公交
+  // ---------------------------------------------------------------- 长椅
   bench(b: Bench) { this.sitAt({ x: b.x, y: b.y, z: b.z, rot: b.rot, h: 0.45 }); this.benching = true; this.benchT = 0; }
-  async bus(s: Stop) {
-    const g = this.g, seen = new Set<string>(), list = g.world.props.stops.filter((q) => Math.hypot(q.x - s.x, q.z - s.z) > 160 && !seen.has(q.name) && seen.add(q.name)); if (g.s.d.hour < 6 || g.s.d.hour >= 23) { g.ui.toast('末班车已经开走了（6:00–23:00）', 'bad'); return; } const d = (q: Stop) => Math.hypot(q.x - s.x, q.z - s.z); list.sort((a, b) => d(a) - d(b)); const k = await g.ui.menu(s.name, '坐到哪一站？', list.map((q) => ({ name: q.name, note: `约 ${Math.round(5 + d(q) / 90)} 分钟`, right: '¥2' }))); if (k < 0) return; const q = list[k]; if (!g.pay(2, '公交车费')) return; const h = (5 + d(q) / 90) / 60;
-    await g.ui.fade(`公交车\n${s.name} → ${q.name}`, async () => { await g.skipHours(h, 'rest'); const p = { x: q.x + Math.sin(q.rot) * -2.6, z: q.z + Math.cos(q.rot) * -2.6 }; g.campus.collider.resolve(p, 0, 0.4); g.player.place(p.x, 0, p.z, q.rot + Math.PI); g.cam.face(q.rot + Math.PI, g.player); g.repopulate(); }, 1000);
-  }
 
   // ---------------------------------------------------------------- 手机
   phone(start = 'plan') {

@@ -1,5 +1,5 @@
 // 校园地图数据：解码、空间查询（高度 / 碰撞 / 地表类型）和步行寻路。
-import { clamp } from '../util/math';
+import { clamp, hash2 } from '../util/math';
 
 export type Ring = Float32Array; // x0,z0,x1,z1,...
 export type Poly = Ring[]; // [外环, 内环...]
@@ -281,6 +281,20 @@ export class Campus implements Space {
       if (best >= 0 && r * 32 > Math.sqrt(bd)) break;
     }
     return best;
+  }
+  private flows = new Map<number, { next: Int32Array; dist: Float32Array }>();
+  /** 全图到某节点的最短路树（按需计算并缓存）：next[n] 是下一步。骑车只走平地；taste 不同，偏爱的岔路也不同 */
+  flowTo(to: number, bike = false, taste = 0) {
+    const key = (to * 2 + (bike ? 1 : 0)) * 4 + taste, hit = this.flows.get(key); if (hit) return hit;
+    const N = this.adj.length, g = this.gn, dist = new Float32Array(N).fill(Infinity), next = new Int32Array(N).fill(-1), hn = new Int32Array(N * 4), hd = new Float64Array(N * 4); let len = 0;
+    const push = (d: number, n: number) => { let i = len++; while (i > 0) { const p = (i - 1) >> 1; if (hd[p] <= d) break; hd[i] = hd[p]; hn[i] = hn[p]; i = p; } hd[i] = d; hn[i] = n; };
+    dist[to] = 0; push(0, to);
+    while (len) {
+      const d0 = hd[0], n = hn[0]; len--; if (len) { const d = hd[len], q = hn[len]; let i = 0; for (;;) { let m = i * 2 + 1; if (m >= len) break; if (m + 1 < len && hd[m + 1] < hd[m]) m++; if (hd[m] >= d) break; hd[i] = hd[m]; hn[i] = hn[m]; i = m; } hd[i] = d; hn[i] = q; }
+      if (d0 > dist[n] + 1e-3) continue; const a = this.adj[n];
+      for (let k = 0; k < a.length; k += 2) { const m = a[k], dy = g[m * 3 + 1] - g[n * 3 + 1]; if (bike && (g[m * 3 + 1] > 0.8 || Math.abs(dy) > 0.3)) continue; const d = dist[n] + Math.hypot(g[m * 3] - g[n * 3], dy * 1.5, g[m * 3 + 2] - g[n * 3 + 2]) * (a[k + 1] && !bike ? 1.15 : 1) * (taste ? 0.8 + hash2(Math.round((g[m * 3] + g[n * 3]) / 70) + taste * 991, Math.round((g[m * 3 + 2] + g[n * 3 + 2]) / 70)) * 0.7 : 1); if (d < dist[m]) { dist[m] = d; next[m] = n; push(d, m); } }
+    }
+    const f = { next, dist }; this.flows.set(key, f); return f;
   }
   /** A* 步行寻路，返回 [x,y,z] 序列 */
   path(from: number, to: number): [number, number, number][] {

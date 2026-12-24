@@ -1,76 +1,150 @@
-// 路人：在玩家周围的步行网络上生成、行走、消失；也会坐长椅、打球。
+// 路人：按课表和饭点在宿舍、教学楼、饭堂之间流动；上下课时人和单车最多。也会坐长椅、打球。
+// 离得近的用完整骨骼模型，其余交给 CrowdMesh 批量画。
 import * as THREE from 'three';
-import { Human, buildHumanGeometry, randomLook, type Action } from './humanoid';
+import { Human, buildHumanGeometry, randomLook, strideOf, type Action } from './humanoid';
 import { RideBike } from './bike';
-import type { Campus } from '../world/campus';
+import { CLIP, CrowdMesh } from './crowdmesh';
+import { Surf, type Campus } from '../world/campus';
 import type { Props } from '../world/props';
+import { SLOTS } from '../game/data';
 import { clamp, damp, dampAngle, hash2, makeRng } from '../util/math';
 
-const GEO = 22, CAMO = 6; let geos: { g: THREE.BufferGeometry; h: number }[] = [];
+const GEO = 22, CAMO = 6; let geos: { g: THREE.BufferGeometry; h: number }[] = [], lods: THREE.BufferGeometry[] = [], fars: THREE.BufferGeometry[] = [];
 /** 路人几何体只做一批，大家共用 */
-export function crowdLooks() { if (!geos.length) for (let i = 0; i < GEO + CAMO; i++) { const l = randomLook(makeRng(i * 977 + 31), i >= GEO ? 1 : 0); geos.push({ g: buildHumanGeometry(l), h: l.height }); } return geos; }
+export function crowdLooks() { if (!geos.length) for (let i = 0; i < GEO + CAMO; i++) { const l = randomLook(makeRng(i * 977 + 31), i >= GEO ? 1 : 0); geos.push({ g: buildHumanGeometry(l), h: l.height }); lods.push(buildHumanGeometry(l, 1)); fars.push(buildHumanGeometry(l, 2)); } return geos; }
 let umbGeo: THREE.BufferGeometry | null = null; const umbMats = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.6, side: THREE.DoubleSide }));
 /** 举在右手上方的伞 */
 export function umbrella(i: number) { umbGeo ??= new THREE.ConeGeometry(0.58, 0.26, 8, 1, true).translate(0, 0.13, 0); const g = new THREE.Group(), top = new THREE.Mesh(umbGeo, umbMats[i % umbMats.length]), rod = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.85, 6), umbMats[2]); top.position.y = 0.85; rod.position.y = 0.55; top.castShadow = true; g.add(top, rod); g.position.set(-0.2, 1.05, 0.16); return g; }
 
-type Mode = 'off' | 'walk' | 'ride' | 'bench' | 'court';
-interface Walker { h: Human; mode: Mode; path: [number, number, number][]; i: number; x: number; y: number; z: number; yaw: number; speed: number; v: number; off: number; bike: RideBike | null; umb: THREE.Group; camo: boolean; seed: number; act: number; hello: number; spot: number; pause: number }
+const UMB = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a], BIKES = [0x2f7fd6, 0xf2b632, 0x46b06a, 0xe8e8e8, 0x2f7fd6, 0x9c1f28, 0x23262a];
 
-/** 一天中的人流强度 */
+type Mode = 'off' | 'walk' | 'ride' | 'bench' | 'court';
+interface Walker { k: number; s: number; rig: Rig | null; phase: number; act: Action; mode: Mode; path: number[]; i: number; x: number; y: number; z: number; yaw: number; speed: number; v: number; lat: number; wide: number; camo: boolean; seed: number; t: number; hello: number; spot: number; d: number }
+interface Rig { h: Human; bike: RideBike | null; w: Walker | null }
+type Kind = 'dorm' | 'teach' | 'canteen' | 'library';
+type Flow = [Kind, Kind, number];
+
+const curve = (K: [number, number][], h: number) => { let i = 0; while (i < K.length - 2 && K[i + 1][0] <= h) i++; const t = clamp((h - K[i][0]) / (K[i + 1][0] - K[i][0])); return K[i][1] + (K[i + 1][1] - K[i][1]) * t; };
+/** 离上下课有多近：before 是赶去上课，after 是刚下课，都在 0~1 */
+export function rush(hour: number, day: number): { before: number; after: number } {
+  let before = 0, after = 0; if (day % 7 === 0 || day % 7 === 6) return { before, after };
+  for (const s of SLOTS) { before = Math.max(before, curve([[s.start - 0.55, 0], [s.start - 0.3, 1], [s.start, 1], [s.start + 0.12, 0]], hour)); after = Math.max(after, curve([[s.end - 0.01, 0], [s.end + 0.02, 1], [s.end + 0.3, 1], [s.end + 0.55, 0]], hour)); }
+  return { before, after };
+}
+/** 一天中的人流强度：平时三三两两，上下课前后涨到 1（人山人海） */
 export function density(hour: number, day: number, rain: boolean) {
-  const K: [number, number][] = [[0, 0.04], [5.8, 0.04], [6.8, 0.35], [7.7, 0.95], [8.5, 1], [8.8, 0.4], [10, 0.45], [10.2, 0.95], [10.6, 0.45], [11.8, 0.6], [12.1, 1], [13, 0.6], [13.6, 0.95], [14.1, 0.45], [15.4, 0.8], [16, 0.55], [17.3, 1], [18.6, 0.85], [19, 0.55], [22, 0.6], [23, 0.25], [24, 0.05]];
-  let i = 0; while (i < K.length - 2 && K[i + 1][0] <= hour) i++; const t = clamp((hour - K[i][0]) / (K[i + 1][0] - K[i][0])); let d = K[i][1] + (K[i + 1][1] - K[i][1]) * t; if (day === 0 && hour > 8 && hour < 19) d = Math.max(d, 0.85); return d * (rain ? 0.6 : 1);
+  const base = curve([[0, 0.02], [5.8, 0.02], [6.8, 0.12], [8, 0.2], [9, 0.13], [11.4, 0.16], [12.2, 0.34], [13, 0.18], [16, 0.17], [17.6, 0.36], [18.6, 0.28], [20, 0.18], [22, 0.2], [23, 0.08], [24, 0.02]], hour), off = day % 7 === 0 || day % 7 === 6, r = rush(hour, day);
+  return Math.max((off ? base * 1.35 : base) * 0.5, r.before * 0.95, r.after) * (rain ? 0.75 : 1);
+}
+/** 此刻大家从哪儿往哪儿去 */
+function flows(hour: number, day: number): Flow[] {
+  const r = rush(hour, day), next = SLOTS.some((s) => s.start > hour && s.start - hour < 0.5), meal = (hour > 11.3 && hour < 13.1) || (hour > 16.8 && hour < 18.8);
+  if (r.before > 0.25 && r.after > 0.25) return [['teach', 'teach', 6], ['teach', 'library', 1], ['teach', 'dorm', 1.5], ['dorm', 'teach', 2]]; // 课间换教室
+  if (r.after > 0.1 && !next) return hour > 19.5 ? [['teach', 'dorm', 8], ['teach', 'canteen', 1], ['library', 'dorm', 1]] : [['teach', 'canteen', 5], ['teach', 'dorm', 5]];
+  if (r.before > 0.1) return [['dorm', 'teach', 8], ['canteen', 'teach', 2]];
+  if (meal) return [['dorm', 'canteen', 4], ['canteen', 'dorm', 4], ['library', 'canteen', 1]];
+  return [['dorm', 'library', 2], ['library', 'dorm', 2], ['dorm', 'teach', 1], ['teach', 'dorm', 1], ['teach', 'library', 1], ['canteen', 'dorm', 1]];
 }
 
 export class Crowd {
-  group = new THREE.Group(); list: Walker[] = []; private hot: number[] = []; private cool = 0; private frustum = new THREE.Frustum(); private m4 = new THREE.Matrix4(); private n = 0; enabled = true; camoShare = 0.3;
-  constructor(private c: Campus, private props: Props, max: number) {
-    const L = crowdLooks(); for (const b of c.buildings) if (b.campus) for (const d of b.doors) { const n = c.nearestNode(d.x + d.nx * 1.5, d.z + d.nz * 1.5, d.y, 30); if (n >= 0) this.hot.push(n); }
-    for (let i = 0; i < max; i++) { const camo = i % 4 === 3, k = camo ? GEO + ((i >> 2) % CAMO) : (i * 7) % GEO, h = new Human(L[k].g, L[k].h * (0.97 + hash2(i, 5) * 0.06)); h.group.visible = false; const umb = umbrella(i); umb.visible = false; h.group.add(umb); this.group.add(h.group); this.list.push({ h, mode: 'off', path: [], i: 0, x: 0, y: 0, z: 0, yaw: 0, speed: 1.4, v: 0, off: 0.5, bike: null, umb, camo, seed: i, act: 0, hello: 0, spot: -1, pause: 0 }); }
+  group = new THREE.Group(); list: Walker[] = []; private hot: Record<Kind, { n: number; b: number }[]> = { dorm: [], teach: [], canteen: [], library: [] }; private rigs: Rig[] = []; private mesh: CrowdMesh; private cool = 0; private bindT = 0; private frustum = new THREE.Frustum(); private m4 = new THREE.Matrix4(); private n = 0; private rigN = 0; enabled = true; private frame = 0;
+  constructor(private c: Campus, private props: Props, max: number, rigMax: number) {
+    const L = crowdLooks(), kind = (k: string): Kind | null => (k === 'eng' || k === 'teach' ? 'teach' : k === 'dorm' || k === 'canteen' || k === 'library' ? k : null);
+    for (const b of c.buildings) { const k = kind(b.kind); if (!k || !b.campus) continue; for (const d of b.doors) { const x = d.x + d.nx * 1.5, z = d.z + d.nz * 1.5, n = c.nearestNode(x, z, d.y, 30), g = c.nearestNode(x, z, 0, 40); if (n >= 0) for (let i = b.kind === 'teach' ? 2 : 1; i > 0; i--) this.hot[k].push({ n, b: g >= 0 && c.gn[g * 3 + 1] < 0.8 ? g : -1 }); } }
+    const caps = L.map(() => 0);
+    for (let i = 0; i < max; i++) { const camo = i % 7 === 3, k = camo ? GEO + (Math.floor(i / 7) % CAMO) : (i * 7) % GEO; caps[k]++; this.list.push({ k, s: L[k].h * (0.97 + hash2(i, 5) * 0.06), rig: null, phase: hash2(i, 8) * 6.28, act: 'move', mode: 'off', path: [], i: 0, x: 0, y: 0, z: 0, yaw: 0, speed: 1.4, v: 0, lat: 0.5, wide: 1, camo, seed: i, t: 0, hello: 0, spot: -1, d: 0 }); }
+    for (let i = 0; i < rigMax; i++) { const h = new Human(L[i % GEO].g, 1); h.group.visible = false; this.group.add(h.group); this.rigs.push({ h, bike: null, w: null }); }
+    this.mesh = new CrowdMesh(lods, fars, caps, max, L[0].g); this.group.add(this.mesh.group);
   }
-  setMax(n: number) { this.n = Math.min(n, this.list.length); this.list.forEach((w, i) => { if (i >= this.n) this.off(w); }); }
-  private off(w: Walker) { w.mode = 'off'; w.h.group.visible = false; if (w.bike) w.bike.group.visible = false; w.spot = -1; }
+  setMax(n: number, rigs: number) { this.n = Math.min(n, this.list.length); this.rigN = Math.min(rigs, this.rigs.length); this.list.forEach((w, i) => { if (i >= this.n) this.off(w); }); this.rigs.forEach((r, i) => { if (i >= this.rigN && r.w) { if (r.w.mode === 'bench' || r.w.mode === 'court') this.off(r.w); else this.unbind(r.w); } }); }
+  private off(w: Walker) { w.mode = 'off'; w.spot = -1; w.hello = 0; this.unbind(w); }
   clear() { this.list.forEach((w) => this.off(w)); }
 
-  private place(w: Walker, px: number, pz: number, first: boolean, hour: number, rain: boolean) {
-    const g = this.c.gn, near: number[] = [], r = Math.random;
-    // 长椅与球场
-    if (!rain && hour > 7 && hour < 22 && r() < 0.16) { const bs = this.props.benches; for (let t = 0; t < 12; t++) { const i = Math.floor(r() * bs.length), b = bs[i], d = Math.hypot(b.x - px, b.z - pz); if (d < 28 || d > 95 || this.list.some((o) => o.spot === i && o.mode === 'bench')) continue; this.off(w); w.mode = 'bench'; w.spot = i; w.x = b.x; w.y = b.y; w.z = b.z; w.yaw = b.rot; w.h.seatY = 0.45; w.h.action = r() < 0.4 ? 'read' : 'sit'; w.h.group.visible = true; w.h.group.position.set(b.x, b.y, b.z); w.h.group.rotation.set(0, b.rot, 0); return true; } }
-    if (!rain && hour > 15.5 && hour < 22.2 && !w.camo && r() < 0.3) { const hs = this.props.hoops; for (let t = 0; t < 10; t++) { const i = Math.floor(r() * hs.length), h = hs[i], d = Math.hypot(h.x - px, h.z - pz); if (d < 24 || d > 95 || this.list.filter((o) => o.spot === i && o.mode === 'court').length >= 3) continue; this.off(w); w.mode = 'court'; w.spot = i; const a = (r() - 0.5) * 2, q = 2.5 + r() * 3.5; w.x = h.x + h.dx * q + h.dz * a * 2.2; w.z = h.z + h.dz * q - h.dx * a * 2.2; w.y = 0; w.yaw = Math.atan2(h.x - w.x, h.z - w.z); w.act = r() * 4; w.h.group.visible = true; return true; } }
-    for (let i = 0; i < g.length / 3; i++) { const d = (g[i * 3] - px) ** 2 + (g[i * 3 + 2] - pz) ** 2; if (d > (first ? 100 : 1600) && d < 10000) near.push(i); } if (!near.length) return false;
-    for (let t = 0; t < 6; t++) {
-      const n = near[Math.floor(r() * near.length)], p = new THREE.Vector3(g[n * 3], g[n * 3 + 1] + 1, g[n * 3 + 2]), d = Math.hypot(p.x - px, p.z - pz); if (!first && d < 75 && this.frustum.containsPoint(p)) continue;
-      const cand = this.hot.filter((h) => { const q = Math.hypot(g[h * 3] - p.x, g[h * 3 + 2] - p.z); return q > 40 && q < 420; }), to = cand.length && r() < 0.8 ? cand[Math.floor(r() * cand.length)] : near[Math.floor(r() * near.length)], path = this.c.path(n, to); if (path.length < 2) continue;
-      this.off(w); const flat = path.every((q) => Math.abs(q[1] - path[0][1]) < 0.3 && q[1] < 1); w.path = path; w.i = 1; [w.x, w.y, w.z] = path[0]; w.yaw = Math.atan2(path[1][0] - w.x, path[1][2] - w.z); w.off = 0.35 + r() * 0.75; w.pause = 0;
-      const ride = flat && !rain && r() < 0.16; w.mode = ride ? 'ride' : 'walk'; w.speed = ride ? 3.8 + r() * 1.6 : 1.15 + r() * 0.5; const rush = !ride && ((hour > 8.2 && hour < 8.6) || (hour > 13.55 && hour < 13.95)) && r() < 0.3; if (rush) w.speed = 3 + r(); if (r() < 0.05 && !ride) w.speed = 2.9;
-      w.h.action = ride ? 'ride' : !rush && r() < 0.16 ? 'phone' : 'move'; if (ride) { if (!w.bike) { w.bike = new RideBike([0x2f7fd6, 0xf2b632, 0x46b06a, 0xe8e8e8][w.seed % 4]); w.h.group.add(w.bike.group); } w.bike.group.visible = true; } w.h.group.visible = true; w.h.update(0.5, w.speed); return true;
-    }
+  // ---------------------------------------------------------------- 骨骼模型的借还
+  private unbind(w: Walker) { const r = w.rig; if (!r) return; w.phase = w.mode === 'ride' ? r.h.pedal : r.h.phase; r.h.group.visible = false; if (r.bike) r.bike.group.visible = false; r.w = null; w.rig = null; }
+  private bind(w: Walker): boolean {
+    let r: Rig | undefined; for (let i = 0; i < this.rigN; i++) if (!this.rigs[i].w) { r = this.rigs[i]; break; } if (!r) return false;
+    r.w = w; w.rig = r; const h = r.h; h.mesh.geometry = geos[w.k].g; h.group.scale.setScalar(w.s); h.action = w.act; h.hold = 0; h.lookYaw = 0; h.phase = h.pedal = w.phase; h.group.visible = true;
+    if (w.mode === 'ride') { if (!r.bike) { r.bike = new RideBike(); h.group.add(r.bike.group); } r.bike.setColor(BIKES[w.seed % BIKES.length]); r.bike.group.visible = true; }
+    h.update(0.5, w.v); h.phase = h.pedal = w.phase; return true; // 先跳到目标姿势，再接上原来的步伐
+  }
+  /** 把有限的骨骼模型分给离玩家最近的人 */
+  private assign() {
+    const near = this.list.filter((w) => (w.mode === 'walk' || w.mode === 'ride') && w.d < (w.rig ? 24 : 19)).sort((a, b) => a.d - (a.rig ? 2 : 0) - b.d + (b.rig ? 2 : 0)); let fixed = 0; for (let i = 0; i < this.rigN; i++) { const m = this.rigs[i].w?.mode; if (m === 'bench' || m === 'court') fixed++; }
+    const keep = new Set(near.slice(0, Math.max(0, this.rigN - fixed))); for (const w of this.list) if (w.rig && (w.mode === 'walk' || w.mode === 'ride') && !keep.has(w)) this.unbind(w); for (const w of keep) if (!w.rig) this.bind(w);
+  }
+
+  // ---------------------------------------------------------------- 出现
+  private rest(w: Walker, px: number, pz: number, hour: number): boolean {
+    const r = Math.random, cnt = (m: Mode) => this.list.reduce((a, o) => a + (o.mode === m ? 1 : 0), 0), lim = Math.floor(this.rigN * 0.22);
+    if (hour > 7 && hour < 22 && r() < 0.16 && cnt('bench') < lim) { const bs = this.props.benches; for (let t = 0; t < 12; t++) { const i = Math.floor(r() * bs.length), b = bs[i], d = Math.hypot(b.x - px, b.z - pz); if (d < 28 || d > 95 || this.list.some((o) => o.spot === i && o.mode === 'bench')) continue; Object.assign(w, { mode: 'bench', spot: i, x: b.x, y: b.y, z: b.z, yaw: b.rot, v: 0, act: r() < 0.4 ? 'read' : 'sit' }); if (!this.bind(w)) { this.off(w); return false; } const h = w.rig!.h; h.seatY = 0.45; h.group.position.set(b.x, b.y, b.z); h.group.rotation.set(0, b.rot, 0); h.update(0.5, 0); return true; } }
+    if (hour > 15.5 && hour < 22.2 && !w.camo && r() < 0.3 && cnt('court') < lim) { const hs = this.props.hoops; for (let t = 0; t < 10; t++) { const i = Math.floor(r() * hs.length), h = hs[i], d = Math.hypot(h.x - px, h.z - pz); if (d < 24 || d > 95 || this.list.filter((o) => o.spot === i && o.mode === 'court').length >= 3) continue; const a = (r() - 0.5) * 2, q = 2.5 + r() * 3.5, x = h.x + h.dx * q + h.dz * a * 2.2, z = h.z + h.dz * q - h.dx * a * 2.2; Object.assign(w, { mode: 'court', spot: i, x, z, y: 0, v: 0, yaw: Math.atan2(h.x - x, h.z - z), t: r() * 4, act: 'move' }); if (!this.bind(w)) { this.off(w); return false; } return true; } }
     return false;
   }
+  /** 取一条从某栋楼到另一栋楼、且经过玩家附近的路线；没有就在附近随便走走 */
+  private route(px: number, pz: number, first: boolean, fl: Flow[], bike: boolean, peak: number): { path: number[]; at: number } | null {
+    const g = this.c.gn, r = Math.random, by = r() < peak * 0.85 ? 26 : 999; let sum = 0; for (const f of fl) sum += f[2]; // 高峰时大多数人会从玩家身边经过
+    for (let t = 0; t < 16; t++) {
+      let q = r() * sum, f = fl[0]; for (const e of fl) { f = e; if ((q -= e[2]) <= 0) break; }
+      const A = this.hot[f[0]], C = this.hot[f[1]]; if (!A.length || !C.length) continue; const a = A[Math.floor(r() * A.length)], b = C[Math.floor(r() * C.length)], from = bike ? a.b : a.n, to = bike ? b.b : b.n; if (from < 0 || to < 0 || from === to) continue;
+      const tree = this.c.flowTo(to, bike, Math.floor(r() * 3)), len = tree.dist[from]; if (len > 1500 || len < 40) continue;
+      let pass = 999, last = 0; const reach = t < 12 ? by : 999, path: number[] = [], ok: number[] = []; for (let n = from; n >= 0 && path.length < 900; n = tree.next[n]) {
+        const d = Math.hypot(g[n * 3] - px, g[n * 3 + 2] - pz), i = path.length; path.push(n); if (d < pass) { pass = d; last = i; } if (d > 108 || tree.next[n] < 0) continue;
+        if (first ? d > 3 : i === 0 ? d > 9 : d > 95 || (d > 45 && !this.seen(n))) ok.push(i); // 平时只从楼门口、远处或镜头外冒出来
+      }
+      if (pass > reach) continue; if (reach < 999 && !first) { while (ok.length > 1 && ok[ok.length - 1] > last) ok.pop(); } // 走向玩家，而不是背离
+      if (ok.length) return { path, at: !first && ok[0] === 0 && r() < 0.6 ? 0 : ok[Math.floor(r() * ok.length)] };
+    }
+    if (r() > 0.35) return null; const near: number[] = []; for (let i = 0; i < g.length / 3; i++) { const d = Math.hypot(g[i * 3] - px, g[i * 3 + 2] - pz); if (d < 100 && d > (first ? 10 : 45) && (!bike || g[i * 3 + 1] < 0.8)) near.push(i); } if (!near.length) return null;
+    const n = near[Math.floor(r() * near.length)]; if (!first && this.seen(n)) return null; const all = [...this.hot.dorm, ...this.hot.teach, ...this.hot.canteen], b = all[Math.floor(r() * all.length)], to = bike ? b.b : b.n; if (to < 0) return null; const tree = this.c.flowTo(to, bike); if (!Number.isFinite(tree.dist[n]) || tree.next[n] < 0) return null; const path: number[] = []; for (let k = n; k >= 0 && path.length < 200; k = tree.next[k]) path.push(k); return { path, at: 0 };
+  }
+  private seen(n: number) { const g = this.c.gn; return this.frustum.containsPoint(this.v.set(g[n * 3], g[n * 3 + 1] + 1, g[n * 3 + 2])); }
+  private v = new THREE.Vector3();
+  private place(w: Walker, px: number, pz: number, first: boolean, hour: number, day: number, rain: boolean): boolean {
+    const r = Math.random, k = rush(hour, day), peak = Math.max(k.before, k.after); if (!rain && r() > peak * 0.8 && this.rest(w, px, pz, hour)) return true;
+    const ride = !w.camo && r() < (rain ? 0.12 : 0.25 + peak * 0.5), rt = this.route(px, pz, first, flows(hour, day), ride, peak); if (!rt) return false;
+    const late = k.before > 0 && SLOTS.some((s) => hour > s.start - 0.1 && hour < s.start + 0.15), run = !ride && r() < (late ? 0.4 : 0.03);
+    this.start(w, rt.path, rt.at, first || rt.at > 0 ? r() : 0, ride ? 'ride' : 'walk', ride ? 3.6 + r() * 1.6 + (late ? 0.8 : 0) : run ? 2.9 + r() * 0.9 : 1.15 + r() * 0.5, r()); w.act = ride ? 'ride' : !run && !rain && r() < 0.13 ? 'phone' : 'move';
+    if (!run && r() < 0.4) { const o = this.list.find((q, i) => i < this.n && q.mode === 'off'); if (o && !(ride && o.camo)) { this.start(o, w.path, w.i - 1, 0, w.mode, w.speed, w.lat > 0.5 ? w.lat - 0.5 : w.lat + 0.5); o.x = w.x; o.z = w.z; o.y = w.y; o.act = ride ? 'ride' : 'move'; this.side(w); this.side(o); } else this.side(w); } else this.side(w); // 四成的人有伴
+    return true;
+  }
+  private start(w: Walker, path: number[], at: number, t: number, mode: Mode, speed: number, lat: number) {
+    const g = this.c.gn, a = path[at], b = path[Math.min(at + 1, path.length - 1)]; w.mode = mode; w.path = path; w.i = at + 1; w.x = g[a * 3] + (g[b * 3] - g[a * 3]) * t; w.y = g[a * 3 + 1] + (g[b * 3 + 1] - g[a * 3 + 1]) * t; w.z = g[a * 3 + 2] + (g[b * 3 + 2] - g[a * 3 + 2]) * t; w.yaw = Math.atan2(g[b * 3] - g[a * 3], g[b * 3 + 2] - g[a * 3 + 2]); w.speed = w.v = speed; w.lat = lat; w.hello = 0; w.d = 99; this.measure(w);
+  }
+  /** 走在车行道上可以散开，人行道和楼梯上靠拢 */
+  private measure(w: Walker) { const g = this.c.gn, a = w.path[w.i - 1], b = w.path[Math.min(w.i, w.path.length - 1)], y = Math.max(g[a * 3 + 1], g[b * 3 + 1]); w.wide = y < 0.8 && this.c.groundSurface((g[a * 3] + g[b * 3]) / 2, (g[a * 3 + 2] + g[b * 3 + 2]) / 2) === Surf.Road ? 2.3 : Math.abs(g[a * 3 + 1] - g[b * 3 + 1]) > 0.3 ? 1 : 1.9; }
+  private offset(w: Walker) { return w.mode === 'ride' ? w.wide * (0.45 + w.lat * 0.35) : w.wide * (w.lat * 1.15 - 0.15); }
+  private side(w: Walker) { const o = this.offset(w); w.x -= Math.cos(w.yaw) * o; w.z += Math.sin(w.yaw) * o; }
   /** 重新铺满玩家周围（传送、睡醒之后） */
-  populate(px: number, pz: number, hour: number, day: number, rain: boolean) { this.clear(); const k = Math.round(this.n * density(hour, day, rain) * 0.7); for (let i = 0; i < k; i++) this.place(this.list[(i * 7) % this.n], px, pz, true, hour, rain); }
+  populate(px: number, pz: number, hour: number, day: number, rain: boolean) { this.clear(); const k = Math.round(this.n * density(hour, day, rain) * 0.85); let on = 0; for (let i = 0; i < k * 2 && on < k; i++) { const w = this.list[(i * 7) % this.n]; if (w.mode === 'off') this.place(w, px, pz, true, hour, day, rain); if (i % 8 === 7) on = this.count(); } for (const w of this.list) w.d = Math.hypot(w.x - px, w.z - pz); this.assign(); }
+  count() { let n = 0; for (const w of this.list) if (w.mode !== 'off') n++; return n; }
 
   update(dt: number, px: number, py: number, pz: number, cam: THREE.Camera, hour: number, day: number, rain: boolean) {
-    if (!this.enabled) return; this.frustum.setFromProjectionMatrix(this.m4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); const want = Math.round(this.n * density(hour, day, rain)); let on = 0; for (const w of this.list) if (w.mode !== 'off') on++;
-    this.cool -= dt; if (on < want && this.cool <= 0) { this.cool = 0.12; const w = this.list.slice(0, this.n).find((q) => q.mode === 'off'); if (w) this.place(w, px, pz, false, hour, rain); }
+    if (!this.enabled) return; this.frustum.setFromProjectionMatrix(this.m4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); const want = Math.round(this.n * density(hour, day, rain)); let on = this.count();
+    this.cool -= dt; if (on < want && this.cool <= 0) { this.cool = 0.05; for (let q = on < want * 0.7 ? 4 : 2; q > 0; q--) { const w = this.list.find((o, i) => i < this.n && o.mode === 'off'); if (w) this.place(w, px, pz, false, hour, day, rain); } }
+    this.bindT -= dt; if (this.bindT <= 0) { this.bindT = 0.2; this.assign(); } const g = this.c.gn; this.mesh.begin(); this.separate(dt);
     for (const w of this.list) {
-      if (w.mode === 'off') continue; const dx = w.x - px, dz = w.z - pz, d = Math.hypot(dx, dz), g = w.h.group; if (d > 125 || (on > want + 2 && d > 60 && !this.frustum.containsPoint(new THREE.Vector3(w.x, w.y + 1, w.z)))) { this.off(w); on--; continue; }
-      w.umb.visible = rain && w.mode === 'walk' && this.c.ceilingAt(w.x, w.z, w.y) === Infinity && w.seed % 5 !== 0; w.h.hold = w.umb.visible ? 1 : 0; w.hello = Math.max(0, w.hello - dt); const lod = d > 55 ? 3 : d > 28 ? 2 : 1; w.act += dt;
-      if (w.mode === 'bench') { if (d < 60) { w.h.lookYaw = d < 4 ? clamp(Math.atan2(-dx, -dz) - w.yaw, -0.9, 0.9) : 0; w.h.update(dt, 0); } if (rain || hour > 22.5) this.off(w); continue; }
-      if (w.mode === 'court') { const p = w.act % 4.2; w.h.action = p < 1 ? 'shoot' : p < 1.3 ? 'cheer' : 'move'; g.position.set(w.x, w.y, w.z); g.rotation.y = w.yaw; if (d < 70) w.h.update(dt, 0); if (rain || hour > 22.4) this.off(w); continue; }
-      if (w.hello > 0) { w.v = damp(w.v, 0, 10, dt); w.yaw = dampAngle(w.yaw, Math.atan2(-dx, -dz), 7, dt); w.h.action = 'wave'; w.h.update(dt, 0); g.position.set(w.x, w.y, w.z); g.rotation.y = w.yaw; if (w.hello - dt <= 0) w.h.action = 'move'; continue; }
+      if (w.mode === 'off') continue; const dx = w.x - px, dz = w.z - pz, d = (w.d = Math.hypot(dx, dz)), rig = w.rig; if (d > 125 || (on > want + 2 && d > 60 && !this.frustum.containsPoint(this.v.set(w.x, w.y + 1, w.z)))) { this.off(w); on--; continue; }
+      w.hello = Math.max(0, w.hello - dt); w.t += dt; const lod = d > 55 ? 3 : d > 32 ? 2 : 1;
+      if (w.mode === 'bench') { const h = rig!.h; if (d < 60) { h.lookYaw = d < 4 ? clamp(Math.atan2(-dx, -dz) - w.yaw, -0.9, 0.9) : 0; h.update(dt, 0); } if (rain || hour > 22.5) this.off(w); continue; }
+      if (w.mode === 'court') { const h = rig!.h, p = w.t % 4.2; h.action = p < 1 ? 'shoot' : p < 1.3 ? 'cheer' : 'move'; h.group.position.set(w.x, w.y, w.z); h.group.rotation.y = w.yaw; if (d < 70) h.update(dt, 0); if (rain || hour > 22.4) this.off(w); continue; }
+      const um = rain && w.mode === 'walk' && w.seed % 5 !== 0 && this.c.ceilingAt(w.x, w.z, w.y) === Infinity; if (um) this.mesh.addUmbrella(w.x, w.y, w.z, w.yaw, w.s, UMB[w.seed % UMB.length]); if (rig) rig.h.hold = um ? 1 : 0;
+      if (w.hello > 0 && rig) { w.v = damp(w.v, 0, 10, dt); w.yaw = dampAngle(w.yaw, Math.atan2(-dx, -dz), 7, dt); rig.h.action = 'wave'; rig.h.update(dt, 0); rig.h.group.position.set(w.x, w.y, w.z); rig.h.group.rotation.y = w.yaw; if (w.hello - dt <= 0) rig.h.action = w.act; continue; }
       // 沿路线走，靠右；避开玩家
-      const a = w.path[w.i - 1], b = w.path[w.i], sx = b[0] - a[0], sz = b[2] - a[2], L = Math.hypot(sx, sz) || 1, ox = (-sz / L) * w.off, oz = (sx / L) * w.off, steep = Math.abs(b[1] - a[1]) > 0.3, k = steep ? 0.4 : 1; let tx = b[0] + ox * k - w.x, tz = b[2] + oz * k - w.z; const tl = Math.hypot(tx, tz);
-      if (tl < Math.max(0.5, w.v * 0.2) || (w.x - a[0]) * sx + (w.z - a[2]) * sz > L * L) { if (++w.i >= w.path.length) { this.off(w); continue; } }
+      const a = w.path[w.i - 1] * 3, b = w.path[w.i] * 3, sx = g[b] - g[a], sz = g[b + 2] - g[a + 2], L = Math.hypot(sx, sz) || 1, o = this.offset(w), steep = Math.abs(g[b + 1] - g[a + 1]) > 0.3; let tx = g[b] - (sz / L) * o - w.x, tz = g[b + 2] + (sx / L) * o - w.z; const tl = Math.hypot(tx, tz);
+      if (tl < Math.max(0.5, w.v * 0.2) || (w.x - g[a]) * sx + (w.z - g[a + 2]) * sz > L * L) { if (++w.i >= w.path.length) { this.off(w); on--; continue; } this.measure(w); }
       if (d < 2.4 && Math.abs(w.y - py) < 1.5) { const f = (2.4 - d) * 0.9; tx += (dx / (d || 1)) * f + (-tz / (tl || 1)) * f * 0.6; tz += (dz / (d || 1)) * f + (tx / (tl || 1)) * f * 0.6; }
       const block = d < 0.75 && Math.abs(w.y - py) < 1.5, dir = Math.atan2(tx, tz); w.yaw = dampAngle(w.yaw, dir, w.mode === 'ride' ? 3.5 : 6, dt); w.v = damp(w.v, block ? 0 : w.speed * (steep ? 0.75 : 1), 3, dt); w.x += Math.sin(w.yaw) * w.v * dt; w.z += Math.cos(w.yaw) * w.v * dt;
-      const t = clamp(((w.x - a[0]) * sx + (w.z - a[2]) * sz) / (L * L)), yy = a[1] + (b[1] - a[1]) * t; w.y = d < 45 ? damp(w.y, this.c.heightAt(w.x, w.z, yy + 0.1), 14, dt) : yy; if (Math.abs(w.y - yy) > 1.2) w.y = yy;
-      g.position.set(w.x, w.y, w.z); g.rotation.y = w.yaw; if (w.bike && w.mode === 'ride') { w.h.pedal += w.v * dt * 1.35; w.bike.spin(w.v * dt, w.h.pedal); }
-      if ((this.frame + w.seed) % lod === 0) w.h.update(dt * lod, w.v);
+      const t = clamp(((w.x - g[a]) * sx + (w.z - g[a + 2]) * sz) / (L * L)), yy = g[a + 1] + (g[b + 1] - g[a + 1]) * t; w.y = rig ? damp(w.y, this.c.heightAt(w.x, w.z, yy + 0.1), 14, dt) : damp(w.y, yy, 14, dt); if (Math.abs(w.y - yy) > 1.2) w.y = yy;
+      if (rig) { const h = rig.h; h.group.position.set(w.x, w.y, w.z); h.group.rotation.y = w.yaw; if (w.mode === 'ride') { h.pedal += w.v * dt * 1.35; rig.bike!.spin(w.v * dt, h.pedal); } if ((this.frame + w.seed) % lod === 0) h.update(dt * lod, w.v); }
+      else { const ride = w.mode === 'ride', far = d > 58; w.phase = (w.phase + (ride ? w.v * dt * 1.35 : (w.v / strideOf(w.v)) * Math.PI * 2 * dt)) % (Math.PI * 2); this.mesh.person(w.k, far, w.x, w.y, w.z, w.yaw, w.s, ride ? CLIP.ride : um ? CLIP.umbrella : w.v > 2.4 ? CLIP.run : w.act === 'phone' ? CLIP.phone : CLIP.walk, w.phase); if (ride) this.mesh.addBike(far, w.x, w.y, w.z, w.yaw, w.s, BIKES[w.seed % BIKES.length]); }
     }
-    this.frame++;
+    this.mesh.end(); this.frame++;
   }
-  private frame = 0;
+  /** 人多时互相让开一点，免得叠在一起 */
+  private separate(dt: number) {
+    const A = this.list.filter((w) => w.mode === 'walk' || w.mode === 'ride').sort((a, b) => a.x - b.x), k = Math.min(1, dt * 5); for (let i = 0; i < A.length; i++) { const a = A[i]; for (let j = i + 1; j < A.length; j++) { const b = A[j], dx = b.x - a.x; if (dx > 1.6) break; const dz = b.z - a.z; if (dz > 1.5 || dz < -1.5 || Math.abs(a.y - b.y) > 1) continue; const R = 0.68 + (a.mode === 'ride' ? 0.36 : 0) + (b.mode === 'ride' ? 0.36 : 0), d = Math.hypot(dx, dz); if (d >= R) continue; const f = ((R - d) / (d || 1)) * 0.5 * k, ux = d ? dx : 0.1, uz = d ? dz : 0.1; a.x -= ux * f; a.z -= uz * f; b.x += ux * f; b.z += uz * f; } }
+  }
   /** 离玩家最近、可以搭话的人 */
   nearest(x: number, y: number, z: number, r: number): Walker | null { let b: Walker | null = null, bd = r; for (const w of this.list) { if (w.mode === 'off' || w.mode === 'ride' || Math.abs(w.y - y) > 1.2) continue; const d = Math.hypot(w.x - x, w.z - z); if (d < bd) { bd = d; b = w; } } return b; }
   collide(p: { x: number; z: number }, y: number, r: number) { for (const w of this.list) { if (w.mode === 'off' || Math.abs(w.y - y) > 1.3) continue; const dx = p.x - w.x, dz = p.z - w.z, d = Math.hypot(dx, dz), R = r + 0.22; if (d < R && d > 1e-3) { p.x += (dx / d) * (R - d) * 0.5; p.z += (dz / d) * (R - d) * 0.5; } } }
