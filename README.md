@@ -4,6 +4,18 @@
 
 > 个人制作的非官方作品，与广东工业大学无隶属关系。
 
+![黄昏时的图书馆与湖面](docs/images/lake.jpg)
+
+## 截图
+
+| | |
+| --- | --- |
+| ![上课前的教学区路口](docs/images/crowd.jpg)<br>早八前的教学区路口 | ![雨天撑伞的人流](docs/images/rain.jpg)<br>下雨天，多数人撑伞 |
+| ![趁老师写板书溜向后门](docs/images/sneak.jpg)<br>趁老师写板书，溜向后门 | ![骑车赶回教室答到](docs/images/rollcall.jpg)<br>老师又点名了，3 分钟内赶回教室 |
+| ![夜里的正门校名石](docs/images/night.jpg)<br>夜里的正门 | ![校园地图与导航路线](docs/images/map.jpg)<br>校园地图与导航 |
+
+画面均为游戏内实拍（精细画质）。
+
 ## 运行
 
 需要 Node.js 和支持 WebGL 2 的桌面浏览器（开启硬件加速）。
