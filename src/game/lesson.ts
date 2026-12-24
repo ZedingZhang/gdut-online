@@ -108,7 +108,7 @@ export class Lesson {
   private nextPage() { this.page = (this.page + 1) % 3; this.written = 0; if (this.room) this.room.board(this.pages[this.page].board); }
   private faceClass() { const h = this.prof, f = this.room ? this.front : 0; if (!h) return; if (this.mode !== 'talk') this.setMode('talk'); this.to = []; if (h.group.position.z < f - 2.3) h.group.position.set(0.6, 0.18, f - 1.75); h.group.rotation.y = Math.PI; h.pace = 0; h.action = 'talk'; }
   /** 写到第 k 段（0..1）时粉笔所在的 x；面向黑板时文字从 +x 写向 −x */
-  private penX(k: number) { const b = this.pages[this.page].board, n = b.map((s) => s.length), tot = n[0] + n[1] + n[2]; let q = k * tot, i = 0; while (i < 2 && q > n[i]) q -= n[i++]; const w = ((n[i] * (i ? 40 : 88)) / 1536) * (this.tier ? 8 : 5.6); return clamp(w / 2 - (w * q) / Math.max(1, n[i]), -3, 3) + 0.34; }
+  private penX(k: number) { const b = this.pages[this.page].board, n = b.map((s) => s.length), tot = n[0] + n[1] + n[2]; let q = k * tot, i = 0; while (i < 2 && q > n[i]) q -= n[i++]; const w = ((n[i] * (i ? 40 : 88)) / 1536) * this.room!.boardW; return clamp(w / 2 - (w * q) / Math.max(1, n[i]), -3, 3) + 0.34; }
   private teach(dt: number, h: Human) {
     const g = h.group, pages = this.pages[this.page], name = this.course.teacher; let yaw = Math.PI, arrived = true;
     if (this.to.length) { const [x, z] = this.to[0], dx = x - g.position.x, dz = z - g.position.z, d = Math.hypot(dx, dz), v = this.mode === 'walk' ? 1.05 : 1.35; if (d < 0.08) this.to.shift(); else { arrived = false; const s = Math.min(d, v * dt); g.position.x += (dx / d) * s; g.position.z += (dz / d) * s; yaw = Math.atan2(dx, dz); h.action = 'move'; h.pace = v; } }
