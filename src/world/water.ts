@@ -4,6 +4,13 @@ import type { Campus } from './campus';
 import { Mesher } from './geo';
 import * as T from '../engine/textures';
 
+/** 离岸距离图：沿岸线叠画由宽到窄的描边，越靠岸越亮，水色据此由深变浅 */
+function shoreMap(c: Campus): THREE.Texture {
+  const [x0, z0, x1, z1] = c.bounds, W = 2048, k = W / (x1 - x0), cv = document.createElement('canvas'); cv.width = W; cv.height = Math.round((z1 - z0) * k); const g = cv.getContext('2d')!;
+  g.fillStyle = '#000'; g.fillRect(0, 0, cv.width, cv.height); g.lineCap = g.lineJoin = 'round'; g.globalCompositeOperation = 'lighter';
+  for (const w of [15, 12, 9.5, 7.5, 5.5, 4, 2.6, 1.4]) { g.strokeStyle = 'rgb(31,31,31)'; g.lineWidth = w * k; g.beginPath(); for (const b of c.banks) for (let i = 0; i < b.p.length; i += 2) (i ? g.lineTo : g.moveTo).call(g, (b.p[i] - x0) * k, (b.p[i + 1] - z0) * k); g.stroke(); }
+  const t = new THREE.CanvasTexture(cv); t.flipY = false; t.colorSpace = THREE.NoColorSpace; return t;
+}
 export const WATER_Y = -0.75;
 export class Water {
   group = new THREE.Group(); mesh: THREE.Mesh; reflect = true;
@@ -16,7 +23,7 @@ export class Water {
     this.rt = new THREE.WebGLRenderTarget(960, 540, { type: THREE.HalfFloatType, samples: 0 });
     const m = new Mesher(); for (const p of c.water) { m.flat(p, WATER_Y, 1); const b = new THREE.Box3(); for (let i = 0; i < p[0].length; i += 2) b.expandByPoint(new THREE.Vector3(p[0][i], WATER_Y, p[0][i + 1])); this.boxes.push(b); }
     this.mat = new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { tRef: { value: null }, tNor: { value: null }, uTexM: { value: this.texM }, uTime: { value: 0 }, uSun: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color() }, uDeep: { value: new THREE.Color(0x1d3b36) }, uShallow: { value: new THREE.Color(0x4a6a58) }, uSky: { value: new THREE.Color() }, uRef: { value: 1 }, uRain: { value: 0 } }]),
+      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { tRef: { value: null }, tNor: { value: null }, uTexM: { value: this.texM }, uTime: { value: 0 }, uSun: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color() }, uDeep: { value: new THREE.Color(0x16302b) }, uShallow: { value: new THREE.Color(0x6b7350) }, tShore: { value: null }, uBox: { value: new THREE.Vector4() }, uSky: { value: new THREE.Color() }, uTop: { value: new THREE.Color() }, uRef: { value: 1 }, uRain: { value: 0 } }]),
       fog: true,
       vertexShader: /* glsl */ `uniform mat4 uTexM; varying vec4 vR; varying vec3 vW;
         #include <common>
@@ -24,7 +31,7 @@ export class Water {
         void main(){ vec4 w = modelMatrix * vec4(position,1.); vW = w.xyz; vR = uTexM * w; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;
         #include <fog_vertex>
         }`,
-      fragmentShader: /* glsl */ `uniform sampler2D tRef, tNor; uniform float uTime, uRef, uRain; uniform vec3 uSun, uSunCol, uDeep, uShallow, uSky; varying vec4 vR; varying vec3 vW;
+      fragmentShader: /* glsl */ `uniform sampler2D tRef, tNor, tShore; uniform vec4 uBox; uniform float uTime, uRef, uRain; uniform vec3 uSun, uSunCol, uDeep, uShallow, uSky, uTop; varying vec4 vR; varying vec3 vW;
         #include <common>
         #include <fog_pars_fragment>
         float h1(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
@@ -32,29 +39,32 @@ export class Water {
         void main(){
           vec3 V = normalize(cameraPosition - vW); float dist = length(cameraPosition - vW);
           vec3 n1 = texture2D(tNor, vW.xz * .055 + vec2(uTime*.010, uTime*.006)).xyz * 2. - 1., n2 = texture2D(tNor, vW.xz * .16 - vec2(uTime*.018, -uTime*.012)).xyz * 2. - 1., n3 = texture2D(tNor, vW.xz * .011 + uTime*.002).xyz*2.-1.;
-          vec2 dn = (n1.xy * .5 + n2.xy * .35 + n3.xy * .5) + drops(vW.xz * 1.6) * uRain * smoothstep(40., 5., dist);
-          vec3 N = normalize(vec3(dn.x * .13, 1., dn.y * .13));
-          float F = .03 + .97 * pow(1. - max(dot(N, V), 0.), 5.);
-          vec2 uv = vR.xy / vR.w + dn * .022;
-          vec3 ref = mix(uSky, texture2D(tRef, clamp(uv, .002, .998)).rgb, uRef);
-          vec3 body = mix(uDeep, uShallow, .35 + .4 * n3.x) * (dot(uSunCol, vec3(.3333)) * .5 * max(uSun.y, .0) + dot(uSky, vec3(.3333)) * .9 + .004);
-          vec3 H = normalize(V + uSun); float sp = pow(max(dot(normalize(vec3(dn.x*.22,1.,dn.y*.22)), H), 0.), 420.);
-          vec3 col = mix(body, ref, clamp(F + .06, 0., 1.)) + uSunCol * sp * 2.2;
+          vec3 n4 = texture2D(tNor, vW.xz * .43 + vec2(-uTime*.035, uTime*.028)).xyz * 2. - 1.; float gust = smoothstep(-.35, .45, n3.x + n3.y), near = smoothstep(60., 6., dist); // 阵风吹过的水面更皱
+          vec2 dn = (n1.xy * .55 + n2.xy * .5 + n4.xy * .42 * near) * mix(.45, 1.35, gust) + n3.xy * .3 + drops(vW.xz * 1.6) * uRain * smoothstep(40., 5., dist);
+          vec3 N = normalize(vec3(dn.x, mix(3.4, 5.88, uRef), dn.y)); // 没有倒影时靠更明显的波纹撑住水感
+          float F = .02 + .98 * pow(1. - max(dot(N, V), 0.), 5.), shore = texture2D(tShore, (vW.xz - uBox.xy) / uBox.zw).r;
+          vec2 uv = vR.xy / vR.w + dn * vec2(.018, .040); // 倒影沿视线方向拉得更长
+          vec2 su = vec2(.0012, .0045) * (1. + gust); vec3 ref = mix(mix(uSky, uTop, smoothstep(.05, .75, reflect(-V, N).y)) * 1.25, (texture2D(tRef, clamp(uv, .002, .998)).rgb * 2. + texture2D(tRef, clamp(uv + su, .002, .998)).rgb + texture2D(tRef, clamp(uv - su, .002, .998)).rgb) * .25, uRef);
+          F = mix(max(F, .16), F, uRef); float light = dot(uSunCol, vec3(.3333)) * .30 * max(uSun.y, 0.) + dot(uSky, vec3(.3333)) * .55 + .003, ca = pow(1. - abs(n1.x + n2.y), 6.) * shore;
+          vec3 body = mix(uDeep, uShallow, clamp(shore * .85 + .12 * n3.x, 0., 1.)) * light * (1. + ca * .8 * uSun.y) * mix(vec3(1.), normalize(uSunCol + .01) * 1.732, .35);
+          vec3 H = normalize(V + uSun), G = normalize(vec3(dn.x*.20,1.,dn.y*.20)); float ndh = max(dot(G, H), 0.), sp = pow(ndh, 900.) * 5. + pow(ndh, 90.) * .10;
+          vec3 col = mix(body, ref * mix(vec3(1.), vec3(.86,.93,.90), 1. - F), clamp(F * 1.05 + .035, 0., 1.)) + uSunCol * sp * smoothstep(0., .06, uSun.y);
+          col = mix(col, vec3(light * .55), smoothstep(.93, 1., shore + n2.x * .10) * .28); // 岸边一线细沫
           gl_FragColor = vec4(col, 1.);
           #include <fog_fragment>
         }`,
     });
-    this.mat.uniforms.tRef.value = this.rt.texture; this.mat.uniforms.tNor.value = T.waterNormals(); this.mat.uniforms.uTexM.value = this.texM;
+    this.mat.uniforms.tRef.value = this.rt.texture; const [bx0, bz0, bx1, bz1] = c.bounds; this.mat.uniforms.tShore.value = shoreMap(c); (this.mat.uniforms.uBox.value as THREE.Vector4).set(bx0, bz0, bx1 - bx0, bz1 - bz0); this.mat.uniforms.tNor.value = T.waterNormals(); this.mat.uniforms.uTexM.value = this.texM;
     this.mesh = new THREE.Mesh(m.build(), this.mat); this.mesh.frustumCulled = false; this.group.add(this.mesh);
 
     const wall = new Mesher(), cap = new Mesher();
     const rail = new Mesher(), post = new Mesher();
     for (const b of c.banks) {
-      const p = b.p;
+      const p = b.p; let run = 0;
       for (let i = 2; i < p.length; i += 2) {
         const ax = p[i - 2], az = p[i - 1], bx = p[i], bz = p[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 0.02) continue;
         const nx = -(bz - az) / L, nz = (bx - ax) / L;
-        wall.quad([ax, -2.2, az], [bx, -2.2, bz], [bx, 0.14, bz], [ax, 0.14, az], [nx, 0, nz], [0, -1, L / 2.4, 0.06]);
+        wall.quad([ax, -2.2, az], [bx, -2.2, bz], [bx, 0.14, bz], [ax, 0.14, az], [nx, 0, nz], [run / 2.4, -1, (run + L) / 2.4, 0.06]); run += L;
         if (b.rail) { rail.quad([ax, 0.14, az], [bx, 0.14, bz], [bx, 1.05, bz], [ax, 1.05, az], [nx, 0, nz], [0, 0, L / 1, 1]); const n = Math.max(1, Math.round(L / 3)); for (let k = 0; k <= n; k++) post.box(ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n, 0, 1.2, 0.16, 0.16, Math.atan2(nx, nz)); }
       }
       cap.ribbon(p, 0.5, 0.14, 1.5);
@@ -72,11 +82,11 @@ export class Water {
   update(r: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, time: number) {
     this.mat.uniforms.uTime.value = time;
     const fr = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    const near = this.boxes.some((b) => b.distanceToPoint(camera.position) < 420 && fr.intersectsBox(this.box.copy(b)));
+    const near = this.boxes.some((b) => b.distanceToPoint(camera.position) < 300 && fr.intersectsBox(this.box.copy(b)));
     this.mat.uniforms.uRef.value = near && this.reflect ? 1 : 0;
     if (!near || !this.reflect) return;
     const v = this.cam, h = camera.position.y - WATER_Y; if (h < 0.1) return;
-    v.copy(camera, false); v.far = 900;
+    v.copy(camera, false); v.far = 900; v.layers.set(1);
     // 关于水平面镜像：位置取反，视线与上方向的 y 分量取反
     const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y *= -1; const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion); up.y *= -1;
     v.position.set(camera.position.x, WATER_Y - h, camera.position.z); v.up.copy(up); v.lookAt(v.position.clone().add(dir)); v.updateMatrixWorld(); v.projectionMatrix.copy(camera.projectionMatrix);

@@ -5,25 +5,26 @@ import { hash2, makeRng } from '../util/math';
 import * as T from '../engine/textures';
 
 type V3 = [number, number, number];
+const GN = 'float gh(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); } float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }';
 class TreeGeo {
-  pos: number[] = []; nor: number[] = []; uv: number[] = []; sway: number[] = []; idx: number[] = [];
+  pos: number[] = []; nor: number[] = []; uv: number[] = []; sway: number[] = []; ao: number[] = []; idx: number[] = [];
   private bark(cell: number): [number, number] { return [992 / 1024, 1 - (cell * 256 + 128) / 1024]; }
   limb(a: V3, b: V3, r0: number, r1: number, cell: number, seg = 6) {
     const d = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize(), u = new THREE.Vector3(1, 0, 0); if (Math.abs(d.x) > 0.8) u.set(0, 0, 1);
     const s = u.clone().cross(d).normalize(), t = d.clone().cross(s), k = this.pos.length / 3, [bu, bv] = this.bark(cell);
-    for (let i = 0; i <= seg; i++) { const q = (i / seg) * Math.PI * 2, n = s.clone().multiplyScalar(Math.cos(q)).addScaledVector(t, Math.sin(q)); for (const [p, r] of [[a, r0], [b, r1]] as const) { this.pos.push(p[0] + n.x * r, p[1] + n.y * r, p[2] + n.z * r); this.nor.push(n.x, n.y, n.z); this.uv.push(bu + ((i % 4) - 1.5) * 0.008, bv); this.sway.push(0); } }
+    for (let i = 0; i <= seg; i++) { const q = (i / seg) * Math.PI * 2, n = s.clone().multiplyScalar(Math.cos(q)).addScaledVector(t, Math.sin(q)); for (const [p, r] of [[a, r0], [b, r1]] as const) { this.pos.push(p[0] + n.x * r, p[1] + n.y * r, p[2] + n.z * r); this.nor.push(n.x, n.y, n.z); this.uv.push(bu + (Math.abs((i / seg) * 2 - 1) - 0.5) * 0.05, bv + (p === a ? -0.11 : 0.11)); this.sway.push(0); this.ao.push(r0 < 0.1 && p !== a ? 0.4 : p === a ? 0.9 : 0.55); } }
     for (let i = 0; i < seg; i++) { const q = k + i * 2; this.idx.push(q, q + 2, q + 1, q + 1, q + 2, q + 3); }
   }
   /** 一张叶簇卡片，法线取自树冠球心方向，整体明暗更柔和 */
-  card(c: V3, size: number, center: V3, cell: number, rot: THREE.Euler, h = size) {
+  card(c: V3, size: number, center: V3, cell: number, rot: THREE.Euler, h = size, occ = 1) {
     const m = new THREE.Matrix4().makeRotationFromEuler(rot), k = this.pos.length / 3, A = T.ATLAS_CELL, u0 = (cell % 2) * A, v1 = 1 - (cell >> 1) * A;
     for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
       const p = new THREE.Vector3((a * size) / 2, (b * h) / 2, 0).applyMatrix4(m), x = c[0] + p.x, y = c[1] + p.y, z = c[2] + p.z, n = new THREE.Vector3(x - center[0], (y - center[1]) * 1.1 + 0.5, z - center[2]).normalize();
-      this.pos.push(x, y, z); this.nor.push(n.x, n.y, n.z); this.uv.push(u0 + (a * 0.488 + 0.5) * A, v1 - A + (b * 0.488 + 0.5) * A); this.sway.push(1);
+      this.pos.push(x, y, z); this.nor.push(n.x, n.y, n.z); this.uv.push(u0 + (a * 0.488 + 0.5) * A, v1 - A + (b * 0.488 + 0.5) * A); this.sway.push(1); this.ao.push(occ);
     }
     this.idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
   }
-  build() { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2)); g.setAttribute('sway', new THREE.Float32BufferAttribute(this.sway, 1)); g.setIndex(this.idx); return g; }
+  build() { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2)); g.setAttribute('sway', new THREE.Float32BufferAttribute(this.sway, 1)); g.setAttribute('ao', new THREE.Float32BufferAttribute(this.ao, 1)); g.setIndex(this.idx); return g; }
 }
 /** kind: 0 阔叶 1 榕树 2 棕榈 3 紫荆 */
 function treeGeo(kind: number, lod: number): THREE.BufferGeometry {
@@ -34,12 +35,12 @@ function treeGeo(kind: number, lod: number): THREE.BufferGeometry {
     const N = lod ? 7 : 15;
     for (let i = 0; i < N; i++) {
       const a = (i / N) * Math.PI * 2 + r() * 0.3, el = 0.5 - (i % 3) * 0.42, L = 3.7, k = g.pos.length / 3, S = lod ? 2 : 4;
-      for (let s = 0; s <= S; s++) { const t = s / S, d = t * L, y = 8.2 + Math.sin(el) * d - t * t * 1.9, h = Math.cos(el * 0.7) * d; for (const w of [-1, 1]) { const W = 0.85 * w; g.pos.push(p[0] + Math.cos(a) * h - Math.sin(a) * W, y - Math.abs(w) * 0.18, Math.sin(a) * h + Math.cos(a) * W); g.nor.push(Math.cos(a) * 0.3, 0.95, Math.sin(a) * 0.3); g.uv.push(0.006 + t * 0.455, 1 - T.ATLAS_CELL * 1.5 + w * 0.225); g.sway.push(t * 1.6); } }
+      for (let s = 0; s <= S; s++) { const t = s / S, d = t * L, y = 8.2 + Math.sin(el) * d - t * t * 1.9, h = Math.cos(el * 0.7) * d; for (const w of [-1, 1]) { const W = 0.85 * w; g.pos.push(p[0] + Math.cos(a) * h - Math.sin(a) * W, y - Math.abs(w) * 0.18, Math.sin(a) * h + Math.cos(a) * W); g.nor.push(Math.cos(a) * 0.3, 0.95, Math.sin(a) * 0.3); g.uv.push(0.006 + t * 0.455, 1 - T.ATLAS_CELL * 1.5 + w * 0.225); g.sway.push(t * 1.6); g.ao.push(0.55 + 0.45 * t); } }
       for (let s = 0; s < S; s++) { const q = k + s * 2; g.idx.push(q, q + 2, q + 1, q + 1, q + 2, q + 3); }
     }
     return g.build();
   }
-  const cfg = [{ th: 3.1, cy: 5.9, R: 2.7, ry: 2.5, n: 34, s: 2.7, tr: 0.2 }, { th: 2.5, cy: 5.7, R: 4.1, ry: 2.6, n: 46, s: 3.2, tr: 0.46 }, null, { th: 2.1, cy: 4.3, R: 2.35, ry: 1.9, n: 28, s: 2.4, tr: 0.15 }][kind]!;
+  const cfg = [{ th: 3.1, cy: 5.9, R: 2.7, ry: 2.5, n: 64, s: 2.05, tr: 0.2 }, { th: 2.5, cy: 5.7, R: 4.1, ry: 2.6, n: 92, s: 2.35, tr: 0.46 }, null, { th: 2.1, cy: 4.3, R: 2.35, ry: 1.9, n: 50, s: 1.8, tr: 0.15 }][kind]!;
   const C: V3 = [0, cfg.cy, 0];
   g.limb([0, -0.2, 0], [0.08, cfg.th, 0.05], cfg.tr * 1.25, cfg.tr * 0.85, kind, lod ? 4 : 8);
   if (!lod) {
@@ -47,10 +48,11 @@ function treeGeo(kind: number, lod: number): THREE.BufferGeometry {
     for (let i = 0; i < nb; i++) { const a = (i / nb) * 6.28 + r(), R = cfg.R * 0.62; g.limb([0.08, cfg.th - 0.1, 0.05], [Math.cos(a) * R, cfg.cy + (r() - 0.3) * 1.2, Math.sin(a) * R], cfg.tr * 0.55, cfg.tr * 0.16, kind, 5); }
     if (kind === 1) for (let i = 0; i < 7; i++) { const a = r() * 6.28, R = 0.4 + r() * 1.9; g.limb([Math.cos(a) * R, 0, Math.sin(a) * R], [Math.cos(a) * R * 0.9, cfg.cy - 1, Math.sin(a) * R * 0.9], 0.035, 0.03, 1, 3); } // 气根
   }
-  const n = lod ? 9 : cfg.n, s = lod ? cfg.s * 1.75 : cfg.s;
+  const n = lod ? 12 : cfg.n, s = lod ? cfg.s * 1.9 : cfg.s;
   for (let i = 0; i < n; i++) { // 斐波那契球面布点，内外两层
-    const y = 1 - (2 * (i + 0.5)) / n, q = Math.sqrt(1 - y * y), a = i * 2.39996 + r() * 0.5, d = lod ? 0.62 : i % 3 ? 0.86 : 0.45, yy = y < -0.3 ? y * 0.6 : y;
-    g.card([Math.cos(a) * q * cfg.R * d, cfg.cy + yy * cfg.ry * d, Math.sin(a) * q * cfg.R * d], s * (0.85 + r() * 0.35), C, kind, new THREE.Euler((r() - 0.5) * 1.5, r() * 6.28, (r() - 0.5) * 1.5));
+    const y = 1 - (2 * (i + 0.5)) / n, q = Math.sqrt(1 - y * y), a = i * 2.39996 + r() * 0.5, d = lod ? 0.62 : i % 4 ? 0.82 + r() * 0.2 : 0.45, yy = y < -0.3 ? y * 0.6 : y;
+    const lobe = lod ? 1 : 0.86 + 0.2 * Math.sin(a * 3 + kind * 2 + y * 2.5) + 0.1 * Math.sin(a * 5 - y * 4); // 树冠分几团，轮廓不再是圆球
+    g.card([Math.cos(a) * q * cfg.R * d * lobe, cfg.cy + yy * cfg.ry * d * (0.92 + lobe * 0.1), Math.sin(a) * q * cfg.R * d * lobe], s * (0.85 + r() * 0.35), C, kind, new THREE.Euler((r() - 0.5) * 1.7, r() * 6.28, (r() - 0.5) * 1.7), undefined, Math.min(1, (0.42 + 0.58 * d) * (0.74 + 0.3 * y))); // 冠内和冠底更暗
   }
   return g.build();
 }
@@ -66,7 +68,7 @@ export class Trees {
     for (const [k, ids] of map) {
       const [a, b, kind] = k.split(',').map(Number), mk = (l: number) => {
         const im = new THREE.InstancedMesh(geos[kind][l], this.mat, ids.length);
-        ids.forEach((id, i) => { const [x, z, , s] = c.trees[id], h = hash2(id, 3), h2 = hash2(id, 9); m.compose(new THREE.Vector3(x, c.hillAt(x, z), z), q.setFromAxisAngle(up, h * 6.28), new THREE.Vector3(s * (0.92 + h2 * 0.16), s * (0.9 + h * 0.25), s * (0.92 + h2 * 0.16))); im.setMatrixAt(i, m); const v = 0.82 + h2 * 0.32; im.setColorAt(i, col.setRGB(v * (0.96 + h * 0.12), v, v * (0.9 + h * 0.1))); });
+        ids.forEach((id, i) => { const [x, z, , s] = c.trees[id], h = hash2(id, 3), h2 = hash2(id, 9); m.compose(new THREE.Vector3(x, c.hillAt(x, z), z), q.setFromAxisAngle(up, h * 6.28), new THREE.Vector3(s * (0.92 + h2 * 0.16), s * (0.9 + h * 0.25), s * (0.92 + h2 * 0.16))); im.setMatrixAt(i, m); const v = 1.12 + h2 * 0.5; im.setColorAt(i, col.setRGB(v * (0.9 + h * 0.24), v, v * (0.84 + h * 0.2))); });
         im.computeBoundingSphere(); im.receiveShadow = l === 0; im.castShadow = l === 0; im.customDepthMaterial = depth; this.group.add(im); return im;
       };
       this.chunks.push({ cx: (a + 0.5) * S, cz: (b + 0.5) * S, hi: mk(0), lo: mk(1) });
@@ -76,20 +78,21 @@ export class Trees {
     const m = new THREE.MeshStandardMaterial({ map: T.foliageAtlas(), alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82, metalness: 0 }); m.alphaToCoverage = true; m.envMapIntensity = 0.5;
     m.onBeforeCompile = (s) => {
       s.uniforms.uTime = this.uTime; s.uniforms.uWind = this.uWind;
-      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float sway; uniform float uTime, uWind; varying float vSw; varying float vCamD;')
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float sway, ao; uniform float uTime, uWind; varying float vSw, vAo; varying float vCamD;')
         .replace('#include <begin_vertex>', `#include <begin_vertex>
-          vSw = sway; vec3 ip = (instanceMatrix * vec4(0.,0.,0.,1.)).xyz; float ph = ip.x * .13 + ip.z * .17;
+          vSw = sway; vAo = ao; vec3 ip = (instanceMatrix * vec4(0.,0.,0.,1.)).xyz; float ph = ip.x * .13 + ip.z * .17;
           float wv = sin(uTime * 1.3 + ph + position.y * .35) * .6 + sin(uTime * 3.1 + ph * 2. + position.x * 1.7 + position.z) * .25;
           transformed.xz += wv * uWind * .055 * (sway + position.y * .06);`)
         .replace('#include <project_vertex>', '#include <project_vertex>\nvCamD = -mvPosition.z;');
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vSw; varying float vCamD;')
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vSw, vAo; varying float vCamD;')
         .replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; float faceDirection = 1.;')
         .replace('#include <alphatest_fragment>', `if (vSw > .5 && vCamD < 2.6) { float dz = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.98, 78.23))) * 43758.5); if (dz > smoothstep(.7, 2.6, vCamD)) discard; }
           #include <alphatest_fragment>`)
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
           #if NUM_DIR_LIGHTS > 0
-          { float back = pow(max(dot(normalize(vViewPosition), -directionalLights[0].direction), 0.), 2.); reflectedLight.directDiffuse += diffuseColor.rgb * directionalLights[0].color * back * .11 * step(.5, vSw); }
-          #endif`);
+          { float back = pow(max(dot(normalize(vViewPosition), -directionalLights[0].direction), 0.), 2.); reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.15,1.2,.55) * directLight.color * back * .30 * step(.5, vSw) * vAo; }
+          #endif
+          reflectedLight.indirectDiffuse *= vAo * 1.25; reflectedLight.indirectSpecular *= vAo * vAo; reflectedLight.directDiffuse *= mix(.6, 1.12, vAo); reflectedLight.directSpecular *= vAo;`);
     };
     return m;
   }
@@ -99,29 +102,54 @@ export class Trees {
   }
 }
 
-/** 玩家周围的草丛与小野花 */
+/** 玩家周围的草地：固定大小的环形格网，走动时只重算新露出的行列；叶片形态和摇摆都在顶点着色器里算 */
 export class Grass {
-  mesh: THREE.InstancedMesh; private last = new THREE.Vector2(1e9, 1e9); private readonly N = 9000; density = 1; readonly uTime = { value: 0 }; private readonly uP = { value: new THREE.Vector3() };
+  mesh: THREE.Mesh; readonly uTime = { value: 0 }; private readonly uP = { value: new THREE.Vector3() }; private readonly uR = { value: 30 };
+  private n = 0; private cs = 0.3; private cx = 1e9; private cz = 1e9; private inst!: THREE.InstancedBufferAttribute; private readonly tuft: THREE.BufferGeometry;
   constructor(private c: Campus) {
-    const p: number[] = [], n: number[] = [], h: number[] = [], idx: number[] = [], r = makeRng(3);
-    for (let i = 0; i < 6; i++) { const a = r() * 6.28, d = r() * 0.16, w = 0.012 + r() * 0.012, H = 0.09 + r() * 0.13, x = Math.cos(a) * d, z = Math.sin(a) * d, b = r() * 6.28, bx = Math.cos(b), bz = Math.sin(b), k = p.length / 3, ln = 0.05 + r() * 0.1; p.push(x - bx * w, 0, z - bz * w, x + bx * w, 0, z + bz * w, x - bx * w * 0.7 - bz * ln * 0.4, H * 0.55, z - bz * w * 0.7 + bx * ln * 0.4, x + bx * w * 0.7 - bz * ln * 0.4, H * 0.55, z + bz * w * 0.7 + bx * ln * 0.4, x - bz * ln, H, z + bx * ln); for (let q = 0; q < 5; q++) n.push(0, 1, 0); h.push(0, 0, 0.55, 0.55, 1); idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, k + 2, k + 3, k + 4); }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3)); g.setAttribute('ht', new THREE.Float32BufferAttribute(h, 1)); g.setIndex(idx);
-    const m = new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: 0.9 });
-    m.onBeforeCompile = (s) => { s.uniforms.uTime = this.uTime; s.uniforms.uP = this.uP; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float ht; uniform float uTime; uniform vec3 uP; varying float vH;').replace('#include <begin_vertex>', `#include <begin_vertex>
-        vH = ht; vec3 ip = (instanceMatrix * vec4(0.,0.,0.,1.)).xyz; transformed.xz += ht * ht * vec2(sin(uTime*1.8 + ip.x*.6 + ip.z*.4), cos(uTime*1.5 + ip.z*.7)) * .035;
-        vec2 dp = ip.xz - uP.xz; float pd = length(dp); transformed.xz += (dp / max(pd, .01)) * ht * .16 * smoothstep(.8, .1, pd); transformed.y *= mix(.35, 1., smoothstep(.1, .7, pd)) * smoothstep(34., 24., pd);`);
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vH;').replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; float faceDirection = 1.;').replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= mix(vec3(.11,.155,.05), vec3(.27,.34,.12), vH);'); };
-    this.mesh = new THREE.InstancedMesh(g, m, this.N); this.mesh.frustumCulled = false; this.mesh.receiveShadow = true; this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  }
-  update(p: THREE.Vector3, time: number) {
-    this.uTime.value = time; this.uP.value.copy(p);
-    if (Math.hypot(p.x - this.last.x, p.z - this.last.y) < 3) return; this.last.set(p.x, p.z);
-    const m = this.mesh.instanceMatrix.array as Float32Array, cs = 0.62 / Math.sqrt(this.density), R = Math.ceil(33 / cs), cx = Math.round(p.x / cs), cz = Math.round(p.z / cs); let k = 0;
-    for (let i = -R; i <= R && k < this.N; i++) for (let j = -R; j <= R && k < this.N; j++) {
-      const d2 = (i * i + j * j) * cs * cs; if (d2 > 33 * 33) continue; const gx = cx + i, gz = cz + j, a = hash2(gx, gz); if (a > 0.95 - Math.sqrt(d2) * 0.014) continue;
-      const x = (gx + hash2(gz, gx)) * cs, z = (gz + hash2(gx + 7, gz)) * cs, s = this.c.groundSurface(x, z); if (s !== Surf.Grass && s !== Surf.Forest) continue;
-      const S = 0.7 + a * 0.95, q = a * 40, co = Math.cos(q) * S, si = Math.sin(q) * S, o = k * 16; m[o] = co; m[o + 1] = 0; m[o + 2] = -si; m[o + 3] = 0; m[o + 4] = 0; m[o + 5] = S; m[o + 6] = 0; m[o + 7] = 0; m[o + 8] = si; m[o + 9] = 0; m[o + 10] = co; m[o + 11] = 0; m[o + 12] = x; m[o + 13] = this.c.hillAt(x, z); m[o + 14] = z; m[o + 15] = 1; k++;
+    const p: number[] = [], nr: number[] = [], h: number[] = [], idx: number[] = [], r = makeRng(3);
+    for (let i = 0; i < 7; i++) { // 一簇七片细叶，分段弯曲
+      const a = r() * 6.28, d = Math.sqrt(r()) * 0.17, w = 0.0065 + r() * 0.0055, H = 0.055 + r() * 0.075, x = Math.cos(a) * d, z = Math.sin(a) * d, b = r() * 6.28, bx = Math.cos(b), bz = Math.sin(b), k = p.length / 3, ln = H * (0.25 + r() * 0.7);
+      for (const [t, wk] of [[0, 1], [0.55, 0.8]]) for (const s of [-1, 1]) { p.push(x + bx * w * wk * s - bz * ln * t * t, H * t, z + bz * w * wk * s + bx * ln * t * t); nr.push(-bz * 0.3 + bx * s * 0.18, 0.94, bx * 0.3 + bz * s * 0.18); h.push(t); }
+      p.push(x - bz * ln, H * 0.94, z + bx * ln); nr.push(-bz * 0.3, 0.95, bx * 0.3); h.push(1); idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, k + 2, k + 3, k + 4);
     }
-    this.mesh.count = k; this.mesh.instanceMatrix.needsUpdate = true;
+    const g = (this.tuft = new THREE.BufferGeometry()); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nr, 3)); g.setAttribute('ht', new THREE.Float32BufferAttribute(h, 1)); g.setIndex(idx);
+    const m = new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: 0.7 }); m.envMapIntensity = 0.5;
+    m.onBeforeCompile = (s) => {
+      s.uniforms.uTime = this.uTime; s.uniforms.uP = this.uP; s.uniforms.uR = this.uR;
+      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute float ht; attribute vec4 inst; uniform float uTime, uR; uniform vec3 uP; varying float vH; varying vec4 vG; ${GN}`)
+        .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nfloat rq = fract(inst.w) * 6.2832, rc = cos(rq), rs = sin(rq); objectNormal.xz = mat2(rc, rs, -rs, rc) * objectNormal.xz;')
+        .replace('#include <begin_vertex>', `float S = floor(inst.w) * .01; vec2 dp = inst.xz - uP.xz; float pd = length(dp), far = smoothstep(uR, uR * .72, pd);
+          vec3 transformed = vec3(mat2(rc, rs, -rs, rc) * position.xz * S * mix(1.5, 1., far), 0.).xzy; float tall = .55 + 1.15 * gn(inst.xz * .16) * gn(inst.xz * .9 + 5.); transformed.y = position.y * S * tall * far;
+          vec2 wind = vec2(sin(uTime * 1.7 + inst.x * .35 + inst.z * .2), cos(uTime * 1.3 + inst.z * .4)) * .5 + sin(uTime * 4.1 + inst.x * 2.3 + inst.z * 1.7) * .25; transformed.xz += wind * ht * ht * .022;
+          float tr = smoothstep(.55, .12, pd); transformed.xz += dp / max(pd, .01) * ht * .07 * tr; transformed.y *= 1. - .6 * tr; transformed += inst.xyz; vH = ht; vG = vec4(inst.xz, fract(inst.w * 7.13), far);`);
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying float vH; varying vec4 vG; ${GN}`).replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; float faceDirection = 1.;')
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          float mac = gn(vG.xy * .045) * .6 + gn(vG.xy * .21) * .4, dry = smoothstep(.5, .85, gn(vG.xy * .09 + 31.) * .6 + vG.z * .4); vec3 tip = mix(vec3(.215,.325,.078), vec3(.36,.36,.15), dry * .8), root = vec3(.115,.175,.046);
+          diffuseColor.rgb = mix(root, tip, vH * vH * .75 + vH * .25) * (.8 + .4 * vG.z) * (1. + (mac - .5) * .7);`)
+        .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+          #if NUM_DIR_LIGHTS > 0
+          reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.1,1.15,.5) * directLight.color * min(pow(max(dot(normalize(vViewPosition), -directionalLights[0].direction), 0.), 3.), .5) * .2 * vH * vG.w; reflectedLight.directSpecular *= .25; reflectedLight.indirectSpecular *= .4;
+          #endif`);
+    };
+    this.mesh = new THREE.Mesh(g, m); this.mesh.frustumCulled = false; this.mesh.receiveShadow = true; this.setDensity(1);
+  }
+  /** 密度 1 约为每平方米 11 簇 */
+  setDensity(d: number) {
+    const R = d >= 1 ? 27 : 22; this.cs = 0.3 / Math.sqrt(d); this.n = Math.ceil((2 * R) / this.cs); this.uR.value = R; const g = new THREE.InstancedBufferGeometry(); for (const k of ['position', 'normal', 'ht']) g.setAttribute(k, this.tuft.getAttribute(k)); g.setIndex(this.tuft.index);
+    this.inst = new THREE.InstancedBufferAttribute(new Float32Array(this.n * this.n * 4), 4).setUsage(THREE.DynamicDrawUsage); g.setAttribute('inst', this.inst); g.instanceCount = this.n * this.n; if (this.mesh.geometry !== this.tuft) this.mesh.geometry.dispose(); this.mesh.geometry = g; this.cx = 1e9;
+  }
+  private cell(gx: number, gz: number) {
+    const n = this.n, a = this.inst.array as Float32Array, o = ((((gz % n) + n) % n) * n + (((gx % n) + n) % n)) * 4, x = (gx + hash2(gz, gx)) * this.cs, z = (gz + hash2(gx + 7, gz)) * this.cs, s = this.c.groundSurface(x, z), k = hash2(gx, gz), ok = (s === Surf.Grass || (s === Surf.Forest && k < 0.5)) && this.edge(x, z);
+    a[o] = x; a[o + 1] = ok ? this.c.hillAt(x, z) : -50; a[o + 2] = z; a[o + 3] = ok ? Math.floor(75 + k * 70) + hash2(gz + 3, gx) * 0.999 : 0;
+  }
+  /** 贴着路缘的半格不种，免得草叶穿到路面上 */
+  private edge(x: number, z: number) { const G = (s: Surf) => s === Surf.Grass || s === Surf.Forest; return G(this.c.groundSurface(x + 0.3, z)) && G(this.c.groundSurface(x - 0.3, z)) && G(this.c.groundSurface(x, z + 0.3)) && G(this.c.groundSurface(x, z - 0.3)); }
+  update(p: THREE.Vector3, time: number) {
+    this.uTime.value = time; this.uP.value.copy(p); const x = Math.floor(p.x / this.cs), z = Math.floor(p.z / this.cs), dx = x - this.cx, dz = z - this.cz, n = this.n, h = n >> 1; if (Math.abs(dx) < 3 && Math.abs(dz) < 3) return;
+    const all = Math.abs(dx) >= n || Math.abs(dz) >= n, x0 = x - h, z0 = z - h; this.cx = x; this.cz = z;
+    if (all) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) this.cell(x0 + i, z0 + j);
+    else { for (let k = 0; k < Math.abs(dx); k++) { const gx = dx > 0 ? x0 + n - 1 - k : x0 + k; for (let j = 0; j < n; j++) this.cell(gx, z0 + j); } for (let k = 0; k < Math.abs(dz); k++) { const gz = dz > 0 ? z0 + n - 1 - k : z0 + k; for (let i = 0; i < n; i++) this.cell(x0 + i, gz); } }
+    this.inst.needsUpdate = true;
   }
 }

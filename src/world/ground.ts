@@ -5,7 +5,7 @@ import { Mesher } from './geo';
 import * as T from '../engine/textures';
 
 const noiseGLSL = /* glsl */ `
-float gh(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float gh(vec2 p){ p = mod(p, 1024.); vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }
 `;
 /** 地表材质：贴图 + 大尺度明暗斑驳 + 雨天湿润 */
@@ -20,11 +20,17 @@ export function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?
     s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uWet;${noiseGLSL}`)
       .replace('#include <map_fragment>', `#include <map_fragment>
         float mac = gn(vWP.xz * .045) * .6 + gn(vWP.xz * .21) * .4;
+        ${soft ? `vec3 tb = texture2D(map, vMapUv * .37 + .31).rgb, tc = texture2D(map, vMapUv * mat2(.8,.6,-.6,.8) * 1.63).rgb; diffuseColor.rgb = diffuse * mix(mix(sampledDiffuseColor.rgb, tc, .4), tb, .3 + .4 * gn(vWP.xz * .5)); // 三种尺度混合，看不出重复
+        float dry = smoothstep(.5, .85, gn(vWP.xz * .09 + 31.) * .75 + gn(vWP.xz * 1.3) * .25); diffuseColor.rgb *= mix(vec3(1.), vec3(1.42,1.08,.78), dry * .7);`
+        : `float gw = max(fwidth(vWP.x), fwidth(vWP.z)), dk = 1. - smoothstep(.003, .03, gw), sp = gn(vWP.xz * 61.) * .55 + gn(vWP.xz * 137.) * .45, stain = smoothstep(.42, .8, gn(vWP.xz * 1.7) * .5 + gn(vWP.xz * .37 + 9.) * .5);
+        diffuseColor.rgb *= (1. + (sp - .5) * .34 * dk) * (1. - .16 * stain);`}
         diffuseColor.rgb *= 1. + (mac - .5) * 2. * ${mac};
         diffuseColor.rgb *= mix(1., .62, uWet);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         float pud = ${soft ? '0.' : 'smoothstep(.55, .7, gn(vWP.xz * .33) * .7 + gn(vWP.xz * 1.1) * .3)'};
-        roughnessFactor = mix(roughnessFactor, mix(${soft ? '.78' : '.5'}, .1, pud), uWet);`);
+        roughnessFactor = mix(roughnessFactor, mix(${soft ? '.78' : '.42'}, .06, pud), uWet); diffuseColor.rgb *= 1. - .45 * pud * uWet;`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        normal = normalize(mix(normal, normalize((viewMatrix * vec4(0., 1., 0., 0.)).xyz), pud * uWet * .94));`);
   };
   m.customProgramCacheKey = () => 'surf' + mac + soft;
   return m;

@@ -88,36 +88,50 @@ export const deckTex = () => pavers('deck', 4, 8, [hex('#b9b5ac'), hex('#aeaaa1'
 export const rubberTex = () => memo('rubber', () => { const S = 256, n = fractal(S, 64, 3, 61, 0.9); return { map: tex(paint(S, (i) => { const k = 0.8 + n[i] * 0.4; return [172 * k, 74 * k, 56 * k]; })), normalMap: normalFrom(n, S, 1.5) }; });
 export const turfTex = () => memo('turf', () => { const S = 512, n = fractal(S, 64, 3, 71, 0.8); return { map: tex(paint(S, (i, _x, y) => { const k = 0.8 + n[i] * 0.4, s = y < S / 2 ? 1 : 0.88; return [74 * k * s, 124 * k * s, 56 * k * s]; })), normalMap: normalFrom(n, S, 2) }; });
 export const courtTex = () => memo('court', () => { const S = 256, n = fractal(S, 64, 3, 81, 0.9); return { map: tex(paint(S, (i) => { const k = 0.9 + n[i] * 0.2; return [255 * k * 0.94, 255 * k * 0.94, 255 * k * 0.94]; })), normalMap: normalFrom(n, S, 0.8) }; });
+/** 室内地砖：4×4 正方砖，细斑点，对缝铺 */
+export const tileTex = () => memo('tile', () => {
+  const S = 512, B = S / 4, n = fractal(S, 128, 2, 95, 0.9), n2 = fractal(S, 8, 3, 96), r = makeRng(97), pal = Array.from({ length: 16 }, () => 0.965 + r() * 0.07), h = new Float32Array(S * S);
+  const c = paint(S, (i, x, y) => { const e = Math.min(x % B, B - (x % B), y % B, B - (y % B)), t = Math.min(1, e / 1.6), k = pal[((y / B) | 0) * 4 + ((x / B) | 0)] * (0.95 + n2[i] * 0.1) * (n[i] > 0.66 ? 0.93 : n[i] < 0.33 ? 1.035 : 1); h[i] = t; return mix([150, 146, 138], [218 * k, 214 * k, 205 * k], t); });
+  return { map: tex(c), normalMap: normalFrom(h, S, 0.7) };
+});
 export const stoneTex = () => pavers('stone', 5, 6, [hex('#8f8a80'), hex('#9c968a'), hex('#837d72')], hex('#4f4b44'), 91, 5);
 export const waterNormals = () => memo('water', () => { const S = 512, a = fractal(S, 8, 4, 95, 0.55); return { map: normalFrom(a, S, 5) }; }).map;
 
-/** 叶簇图集：480px 一格，左上阔叶、右上榕树、左下棕榈叶、右下紫荆花；右侧 64px 是树皮 */
+/** 叶簇图集：左上阔叶、右上榕树、左下棕榈叶、右下紫荆花，每格 960px；右侧 128px 是树皮 */
 export const ATLAS_CELL = 480 / 1024;
 export function foliageAtlas(): THREE.Texture {
-  const S = 1024, H = 480, c = canvas(S), g = c.getContext('2d')!, r = makeRng(77);
-  const leafs = (ox: number, oy: number, n: number, len: number, wid: number, cols: string[], flower?: string[]) => {
-    g.save(); g.beginPath(); g.rect(ox + 2, oy + 2, H - 4, H - 4); g.clip();
-    for (let i = 0; i < n; i++) {
-      const a = r() * 6.283, d = Math.pow(r(), 0.62) * H * 0.4, x = ox + H / 2 + Math.cos(a) * d, y = oy + H / 2 + Math.sin(a) * d, k = i / n;
-      const f = flower && r() < 0.5 && k > 0.35, L = len * (0.7 + r() * 0.6) * (f ? 0.72 : 1), W = wid * (0.8 + r() * 0.5) * (f ? 1.25 : 1);
-      g.save(); g.translate(x, y); g.rotate(a + (r() - 0.5) * 2.2);
-      const base = f ? flower![(r() * flower!.length) | 0] : cols[(r() * cols.length) | 0], b = hex(base), sh = 0.55 + 0.6 * k;
-      g.fillStyle = `rgb(${b[0] * sh},${b[1] * sh},${b[2] * sh})`; g.beginPath(); g.moveTo(-L / 2, 0); g.quadraticCurveTo(0, -W, L / 2, 0); g.quadraticCurveTo(0, W, -L / 2, 0); g.fill();
-      if (!f) { g.strokeStyle = `rgba(255,255,220,.13)`; g.lineWidth = 1; g.beginPath(); g.moveTo(-L / 2, 0); g.lineTo(L / 2, 0); g.stroke(); }
-      g.restore();
+  const S = 2048, H = 960, c = canvas(S), g = c.getContext('2d', { willReadFrequently: true })!, r = makeRng(77);
+  const leaf = (x: number, y: number, a: number, L: number, W: number, col: RGB, sh: number, vein = true) => {
+    g.save(); g.translate(x, y); g.rotate(a); const p = (k: number) => `rgb(${Math.min(255, col[0] * k)},${Math.min(255, col[1] * k)},${Math.min(255, col[2] * k)})`;
+    g.fillStyle = p(sh); g.beginPath(); g.moveTo(0, 0); g.bezierCurveTo(L * 0.25, -W, L * 0.7, -W * 0.8, L, 0); g.bezierCurveTo(L * 0.7, W * 0.8, L * 0.25, W, 0, 0); g.fill();
+    if (vein) { g.fillStyle = p(sh * 0.84); g.beginPath(); g.moveTo(0, 0); g.bezierCurveTo(L * 0.25, W, L * 0.7, W * 0.8, L, 0); g.fill(); g.strokeStyle = p(sh * 1.28); g.lineWidth = 1.1; g.beginPath(); g.moveTo(0, 0); g.lineTo(L * 0.94, 0); g.stroke(); }
+    g.restore();
+  };
+  /** 一簇枝叶：先铺暗的底层，再画由中心散开的小枝，叶片沿枝互生 */
+  const cluster = (ox: number, oy: number, twigs: number, len: number, wid: number, cols: string[], flower?: string[]) => {
+    const pal = cols.map(hex), fl = flower?.map(hex), cx = ox + H / 2, cy = oy + H / 2, pickc = (p: RGB[]) => p[(r() * p.length) | 0], M = H * 0.46;
+    g.save(); g.beginPath(); g.rect(ox + 3, oy + 3, H - 6, H - 6); g.clip();
+    for (let layer = 0; layer < 3; layer++) for (let t = 0; t < twigs; t++) {
+      const a0 = (t / twigs) * 6.283 + r() * 0.6, start = r() * 0.42 * M, reach = M * (0.72 + r() * 0.28) * (layer === 0 ? 0.84 : 1), bend = (r() - 0.5) * 0.9, n = Math.floor(((reach - start) / len) * 2.7), sh = [0.42, 0.68, 0.96][layer]; let x = cx + Math.cos(a0) * start, y = cy + Math.sin(a0) * start, a = a0;
+      if (layer) { g.strokeStyle = `rgba(74,62,40,${layer === 2 ? 0.9 : 0.6})`; g.lineWidth = 3; g.beginPath(); g.moveTo(x, y); }
+      const pts: [number, number, number][] = []; for (let i = 0; i < n; i++) { a = a0 + bend * (i / n); x += Math.cos(a) * ((reach - start) / n); y += Math.sin(a) * ((reach - start) / n); pts.push([x, y, a]); if (layer) g.lineTo(x, y); } if (layer) g.stroke();
+      pts.forEach(([px, py, pa], i) => { const k = i / n, side = i % 2 ? 1 : -1, L = len * (0.75 + r() * 0.5) * (1.05 - k * 0.3); leaf(px, py, pa + side * (0.75 + r() * 0.5), L, wid * (0.8 + r() * 0.4), pickc(pal), sh * (0.84 + r() * 0.3) * (0.86 + k * 0.22)); if (fl && layer === 2 && r() < 0.34) { const f = pickc(fl), R = len * 0.52; for (let q = 0; q < 5; q++) leaf(px, py, q * 1.257 + a0, R, R * 0.36, f, 0.86 + r() * 0.2, false); g.fillStyle = 'rgba(150,40,90,.7)'; g.beginPath(); g.arc(px, py, 3.2, 0, 7); g.fill(); } });
     }
     g.restore();
   };
-  leafs(0, 0, 620, 44, 13, ['#5f8a34', '#76a03f', '#4d7a2e', '#8bb04a']);
-  leafs(H, 0, 900, 30, 9, ['#3f6b2c', '#4f7d33', '#355c27', '#5f8f3c']);
-  leafs(H, H, 560, 40, 14, ['#6f9a48', '#86ab52', '#5a863c'], ['#e79ac4', '#f2b9d6', '#d977ae', '#f7d3e4']);
-  // 棕榈叶：一条羽状复叶横贯格子
+  cluster(0, 0, 26, 74, 17, ['#567d33', '#668d3a', '#476d2b', '#7a9c45']);
+  cluster(H, 0, 32, 54, 13.5, ['#3f6a2d', '#4c7833', '#355a27', '#5c8a3b']);
+  cluster(H, H, 24, 66, 21, ['#5f8a42', '#74994b', '#4d7636'], ['#dc86b6', '#eba9cc', '#cb669f', '#f3cde0']);
+  // 棕榈叶：一条羽状复叶横贯格子，小叶带明暗两面
   g.save(); g.translate(0, H); g.lineCap = 'round';
-  for (let i = 0; i < 120; i++) { const t = i / 119, x = 16 + t * (H - 34), y = H / 2 + Math.sin(t * 2.2) * 8, L = (Math.sin(Math.min(1, t * 1.25 + 0.12) * Math.PI) * 0.36 + 0.05) * H; for (const s of [-1, 1]) { const v = 70 + r() * 60; g.strokeStyle = `rgb(${v * 0.72},${v * 1.22},${v * 0.42})`; g.lineWidth = 4.5; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + 22, y + s * L * 0.5, x + 46, y + s * L); g.stroke(); } }
-  g.strokeStyle = '#8a9a4a'; g.lineWidth = 7; g.beginPath(); g.moveTo(4, H / 2); g.lineTo(H - 20, H / 2 + 6); g.stroke(); g.restore();
-  // 树皮放在右侧 64px 的实心竖条里，四种各占 256px 高
-  ['#6d5b48', '#75685a', '#9a917f', '#6a5a4c'].forEach((col, k) => { g.fillStyle = col; g.fillRect(960, k * 256, 64, 256); for (let i = 0; i < 60; i++) { g.fillStyle = `rgba(${r() < 0.5 ? '0,0,0' : '255,240,220'},.12)`; g.fillRect(960 + r() * 62, k * 256, 1.5, 256); } });
-  const t = tex(c, true, false); t.generateMipmaps = true; return t;
+  for (let i = 0; i < 210; i++) { const t = i / 209, x = 32 + t * (H - 72), y = H / 2 + Math.sin(t * 2.2) * 16, L = (Math.sin(Math.min(1, t * 1.25 + 0.12) * Math.PI) * 0.36 + 0.05) * H * (0.9 + r() * 0.14); for (const s of [-1, 1]) { const v = 52 + r() * 48; for (const [o, k, w] of [[0, 1, 7], [1.6, 1.32, 2.4]] as const) { g.strokeStyle = `rgb(${v * 0.74 * k},${v * 1.18 * k},${v * 0.44 * k})`; g.lineWidth = w; g.beginPath(); g.moveTo(x + o, y); g.quadraticCurveTo(x + 40 + o, y + s * L * 0.5, x + 92 + o, y + s * L); g.stroke(); } } }
+  g.strokeStyle = '#7d8c48'; g.lineWidth = 12; g.beginPath(); g.moveTo(8, H / 2); g.lineTo(H - 40, H / 2 + 12); g.stroke(); g.restore();
+  // 树皮：四种各占 512px 高，纵向裂纹加斑块
+  ['#6b5c4c', '#776d61', '#968e7e', '#695d50'].forEach((col, k) => { g.fillStyle = col; g.fillRect(1920, k * 512, 128, 512); g.save(); g.beginPath(); g.rect(1920, k * 512, 128, 512); g.clip(); for (let i = 0; i < 40; i++) { g.fillStyle = `rgba(${r() < 0.5 ? '40,34,24' : '190,186,168'},.13)`; g.beginPath(); g.ellipse(1920 + r() * 128, k * 512 + r() * 512, 6 + r() * 16, 10 + r() * 34, 0, 0, 7); g.fill(); } for (let i = 0; i < 130; i++) { const x = 1920 + r() * 128, y = k * 512 + r() * 512, l = 24 + r() * 90; g.strokeStyle = `rgba(${r() < 0.62 ? '24,18,12' : '222,208,186'},${0.16 + r() * 0.26})`; g.lineWidth = 1 + r() * 2.4; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + (r() - 0.5) * 12, y + l / 2, x + (r() - 0.5) * 9, y + l); g.stroke(); } g.restore(); });
+  // 透明处填上叶色再生成多级贴图，远处叶缘才不会发黑
+  const im = g.getImageData(0, 0, S, S), d = im.data, base: RGB[] = [hex('#4f7430'), hex('#3f662b'), hex('#567038'), hex('#6a8a48')];
+  for (let i = 0, y = 0; y < S; y++) for (let x = 0; x < S; x++, i += 4) { const al = d[i + 3]; if (al > 250) continue; const b = base[(y < H ? 0 : 2) + (x < H ? 0 : 1)], k = al < 8 ? 0 : al / 255; d[i] = b[0] + (d[i] - b[0]) * k; d[i + 1] = b[1] + (d[i + 1] - b[1]) * k; d[i + 2] = b[2] + (d[i + 2] - b[2]) * k; }
+  const t = new THREE.DataTexture(new Uint8Array(d.buffer), S, S); t.colorSpace = THREE.SRGBColorSpace; t.flipY = true; t.anisotropy = aniso; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true; return t;
 }
 /** 竖向栏杆：透明贴图 */
 export const railTex = () => memo('rail', () => {

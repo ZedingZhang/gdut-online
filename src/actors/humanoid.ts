@@ -19,7 +19,9 @@ type W = [number, number, number?]; // 骨骼 a, 骨骼 b, a→b 权重
 interface RingDef { c: [number, number, number]; rx: number; rz: number; w: W; col: number; pow?: number }
 class Body {
   pos: number[] = []; col: number[] = []; si: number[] = []; sw: number[] = []; idx: number[] = []; private c = new THREE.Color();
-  vert(x: number, y: number, z: number, w: W, col: number, shade = 1) { this.pos.push(x, y, z); this.c.set(col); this.col.push(this.c.r * shade, this.c.g * shade, this.c.b * shade); const t = w[2] ?? 0; this.si.push(w[0], w[1], 0, 0); this.sw.push(1 - t, t, 0, 0); return this.pos.length / 3 - 1; }
+  /** 材质种类：0 皮肤 1 布料 2 头发 */
+  kind: number[] = []; skins = new Set<number>(); hair = false;
+  vert(x: number, y: number, z: number, w: W, col: number, shade = 1) { this.kind.push(this.skins.has(col) ? 0 : this.hair ? 2 : 1); this.pos.push(x, y, z); this.c.set(col); this.col.push(this.c.r * shade, this.c.g * shade, this.c.b * shade); const t = w[2] ?? 0; this.si.push(w[0], w[1], 0, 0); this.sw.push(1 - t, t, 0, 0); return this.pos.length / 3 - 1; }
   /** 沿一串椭圆环放样；环中心可任意，截面在 xz 平面 */
   loft(rings: RingDef[], seg = 12, capA = true, capB = true, noise?: (x: number, y: number, z: number) => number) {
     const k: number[] = [];
@@ -29,7 +31,7 @@ class Body {
     for (const [end, on] of [[0, capA], [rings.length - 1, capB]] as const) { if (!on) continue; const r = rings[end], c = this.vert(r.c[0], r.c[1], r.c[2], r.w, noise ? noise(...r.c) : r.col), top = (end === 0) === down; for (let i = 0; i < seg; i++) { const a = k[end] + i; if (top) this.idx.push(c, a + 1, a); else this.idx.push(c, a, a + 1); } }
   }
   geo(g: THREE.BufferGeometry, bone: number, col: number, m?: THREE.Matrix4) { const q = g.clone(); if (m) q.applyMatrix4(m); const o = WORLD[bone], k = this.pos.length / 3, p = q.attributes.position; for (let i = 0; i < p.count; i++) this.vert(p.getX(i) + o.x, p.getY(i) + o.y, p.getZ(i) + o.z, [bone, bone], col); if (q.index) for (let i = 0; i < q.index.count; i++) this.idx.push(k + q.index.getX(i)); else for (let i = 0; i < p.count; i++) this.idx.push(k + i); }
-  build() { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3)); g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4)); g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4)); g.setIndex(this.idx); g.computeVertexNormals(); seamNormals(g); return g; }
+  build() { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3)); g.setAttribute('kind', new THREE.Float32BufferAttribute(this.kind, 1)); g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4)); g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4)); g.setIndex(this.idx); g.computeVertexNormals(); seamNormals(g); return g; }
 }
 /** 合并同位置顶点的法线，消除放样接缝 */
 function seamNormals(g: THREE.BufferGeometry) {
@@ -42,13 +44,13 @@ const M4 = (x: number, y: number, z: number, rx = 0, ry = 0, rz = 0, sx = 1, sy 
 
 export function buildHumanGeometry(L: Look): THREE.BufferGeometry {
   const b = new Body(), S = L.slim, camo = (x: number, y: number, z: number) => { const v = Math.sin(x * 31 + y * 17) + Math.sin(y * 29 - z * 23 + 1.3) + Math.sin((x + z) * 41 + y * 11); return v > 0.9 ? 0x3e4a2a : v > 0 ? 0x66743f : v > -1 ? 0x8a8b5a : 0x4d3f2a; };
-  const long = L.top !== 'tee', tc = L.topCol, topN = L.top === 'camo' ? camo : undefined, botN = L.bottom === 'camo' ? camo : undefined, bulk = L.top === 'hoodie' ? 1.12 : L.top === 'camo' ? 1.06 : 1, hem = L.top === 'hoodie' ? 0.9 : 0.87;
+  const long = L.top !== 'tee', tc = L.topCol, topN = L.top === 'camo' ? camo : undefined, botN = L.bottom === 'camo' ? camo : undefined, bulk = L.top === 'hoodie' ? 1.12 : L.top === 'camo' ? 1.06 : 1, hem = L.top === 'hoodie' ? 0.885 : 0.848; for (const k of [1, 0.9, 0.88, 0.94]) b.skins.add(k === 1 ? L.skin : shadeCol(L.skin, k));
   // 躯干
   b.loft([
-    { c: [0, hem, 0], rx: 0.158 * S * bulk, rz: 0.115 * bulk, w: [0, 0], col: L.top === 'hoodie' ? L.topCol2 : tc }, { c: [0, hem + 0.05, 0], rx: 0.158 * S * bulk, rz: 0.114 * bulk, w: [0, 1, 0.2], col: tc }, { c: [0, 1.05, 0.003], rx: 0.147 * S * bulk, rz: 0.106 * bulk, w: [0, 1, 0.8], col: tc },
+    { c: [0, hem, 0], rx: 0.17 * S * bulk, rz: 0.125 * bulk, w: [0, 0], col: L.top === 'hoodie' ? L.topCol2 : tc }, { c: [0, hem + 0.016, 0], rx: 0.174 * S * bulk, rz: 0.128 * bulk, w: [0, 0], col: L.top === 'hoodie' ? L.topCol2 : tc }, { c: [0, hem + 0.07, 0], rx: 0.17 * S * bulk, rz: 0.124 * bulk, w: [0, 1, 0.15], col: tc }, { c: [0, 1.05, 0.003], rx: 0.15 * S * bulk, rz: 0.108 * bulk, w: [0, 1, 0.8], col: tc },
     { c: [0, 1.15, 0.006], rx: 0.152 * S * bulk, rz: 0.108 * bulk, w: [1, 2, 0.25], col: tc }, { c: [0, 1.26, 0.008], rx: 0.17 * S * bulk, rz: 0.116 * bulk, w: [1, 2, 0.8], col: tc }, { c: [0, 1.36, 0.0], rx: 0.183 * S * bulk, rz: 0.113 * bulk, w: [2, 2], col: tc },
     { c: [0, 1.42, -0.004], rx: 0.168 * S * bulk, rz: 0.1, w: [2, 2], col: tc }, { c: [0, 1.458, -0.006], rx: 0.112 * S, rz: 0.078, w: [2, 2], col: tc }, { c: [0, 1.475, -0.004], rx: 0.066, rz: 0.062, w: [2, 3, 0.4], col: L.top === 'shirt' || L.top === 'hoodie' ? L.topCol2 : shadeCol(tc, 0.85) },
-  ], 16, true, true, topN);
+  ], 24, true, true, topN);
   b.loft([{ c: [0, 1.44, -0.004], rx: 0.052, rz: 0.054, w: [2, 3, 0.5], col: L.skin }, { c: [0, 1.5, 0.002], rx: 0.049, rz: 0.052, w: [3, 3], col: shadeCol(L.skin, 0.9) }, { c: [0, 1.565, 0.012], rx: 0.053, rz: 0.058, w: [3, 4, 0.7], col: shadeCol(L.skin, 0.88) }], 12, false, false);
   // 头：下颌收窄、后脑饱满
   const H = 1.545, hs: [number, number, number, number][] = [[0, 0.02, 0.022, 0.05], [0.012, 0.043, 0.05, 0.036], [0.035, 0.064, 0.076, 0.022], [0.065, 0.08, 0.094, 0.012], [0.1, 0.09, 0.104, 0.004], [0.14, 0.094, 0.109, 0.0], [0.175, 0.092, 0.107, -0.003], [0.21, 0.081, 0.095, -0.006], [0.238, 0.058, 0.07, -0.008], [0.255, 0.028, 0.034, -0.008]];
@@ -56,14 +58,14 @@ export function buildHumanGeometry(L: Look): THREE.BufferGeometry {
   const hd = (g: THREE.BufferGeometry, col: number, m: THREE.Matrix4) => b.geo(g, B.head, col, m), sp = new THREE.SphereGeometry(1, 14, 10), oy = H - WORLD[4].y; // 头骨局部坐标
   for (const s of [-1, 1]) {
     hd(sp, 0xfbfaf6, M4(s * 0.036, oy + 0.112, 0.098, 0, s * 0.3, 0, 0.0185, 0.0165, 0.012)); hd(sp, 0x2a1c14, M4(s * 0.0355, oy + 0.111, 0.1045, 0, s * 0.25, 0, 0.0118, 0.0138, 0.0085)); hd(sp, 0xffffff, M4(s * 0.0355 + 0.004, oy + 0.117, 0.1118, 0, 0, 0, 0.0032));
-    hd(new THREE.BoxGeometry(1, 1, 1), shadeCol(L.hair, 0.8), M4(s * 0.037, oy + 0.143, 0.1025, 0, s * 0.32, s * -0.1, 0.034, 0.0055, 0.008)); hd(new THREE.BoxGeometry(1, 1, 1), 0x1c1512, M4(s * 0.0365, oy + 0.1275, 0.1045, 0.2, s * 0.3, 0, 0.034, 0.004, 0.008));
-    hd(sp, shadeCol(L.skin, 0.94), M4(s * 0.094, oy + 0.105, 0.0, 0, s * 0.3, 0, 0.012, 0.027, 0.018)); hd(sp, 0xe89a84, M4(s * 0.053, oy + 0.078, 0.0855, 0, s * 0.6, 0, 0.015, 0.009, 0.004));
+    hd(new THREE.BoxGeometry(1, 1, 1), shadeCol(L.hair, 0.8), M4(s * 0.037, oy + 0.143, 0.1025, 0, s * 0.32, s * -0.015, 0.034, 0.005, 0.008)); hd(new THREE.BoxGeometry(1, 1, 1), 0x1c1512, M4(s * 0.0365, oy + 0.1275, 0.1045, 0.2, s * 0.3, s * 0.01, 0.034, 0.004, 0.008));
+    hd(sp, shadeCol(L.skin, 0.94), M4(s * 0.094, oy + 0.105, 0.0, 0, s * 0.3, 0, 0.012, 0.027, 0.018));
     if (L.glasses) { hd(new THREE.TorusGeometry(0.0245, 0.0025, 5, 18), 0x26262a, M4(s * 0.036, oy + 0.111, 0.1175, 0, s * 0.2, 0)); hd(new THREE.BoxGeometry(0.003, 0.004, 0.11), 0x26262a, M4(s * 0.083, oy + 0.114, 0.056, 0, s * 0.18, 0)); }
   }
   if (L.glasses) hd(new THREE.BoxGeometry(0.018, 0.003, 0.003), 0x26262a, M4(0, oy + 0.114, 0.122));
-  hd(sp, shadeCol(L.skin, 1.02), M4(0, oy + 0.083, 0.1115, 0.2, 0, 0, 0.0095, 0.013, 0.012)); hd(new THREE.CapsuleGeometry(0.0035, 0.024, 3, 6).rotateZ(Math.PI / 2), 0xb5554c, M4(0, oy + 0.05, 0.1035));
+  hd(sp, L.skin, M4(0, oy + 0.084, 0.1115, 0.25, 0, 0, 0.0085, 0.0135, 0.0115)); hd(new THREE.TorusGeometry(0.02, 0.0022, 5, 12, 1.3).rotateZ(-Math.PI / 2 - 0.65), 0xa24e44, M4(0, oy + 0.066, 0.1138, 0.18, 0, 0));
   // 头发
-  const hc = L.hair, cap = (t: number, sx: number, sy: number, sz: number, y: number, z: number, tilt: number) => hd(new THREE.SphereGeometry(1, 20, 10, 0, Math.PI * 2, 0, t), hc, M4(0, oy + y, z, tilt, 0, 0, sx, sy, sz)), r = makeRng(L.hairStyle * 7 + 3);
+  b.hair = true; const hc = L.hair, cap = (t: number, sx: number, sy: number, sz: number, y: number, z: number, tilt: number) => hd(new THREE.SphereGeometry(1, 20, 10, 0, Math.PI * 2, 0, t), hc, M4(0, oy + y, z, tilt, 0, 0, sx, sy, sz)), r = makeRng(L.hairStyle * 7 + 3);
   if (L.top === 'camo') { hd(new THREE.CylinderGeometry(0.105, 0.112, 0.085, 18), 0x5c6839, M4(0, oy + 0.215, 0.002, -0.05)); hd(new THREE.CylinderGeometry(0.095, 0.1, 0.012, 18, 1, false, -0.9, 1.8), 0x4d5830, M4(0, oy + 0.178, 0.072, 0.18, 0, 0, 1, 1, 1)); cap(1.75, 0.099, 0.1, 0.114, 0.13, -0.006, -0.35); }
   else {
     cap(L.hairStyle === 1 ? 1.45 : 1.66, 0.107, L.hairStyle === 1 ? 0.142 : 0.15, L.hairStyle === 1 ? 0.12 : 0.126, 0.128, -0.007, L.hairStyle === 1 ? -0.34 : -0.4);
@@ -77,12 +79,13 @@ export function buildHumanGeometry(L: Look): THREE.BufferGeometry {
     if (L.hairStyle === 3) { hd(sp, 0xc23a4a, M4(0, oy + 0.172, -0.117, 0, 0, 0, 0.02)); hd(new THREE.CapsuleGeometry(0.03, 0.2, 5, 10), hc, M4(0, oy + 0.052, -0.16, 0.2, 0, 0, 1, 1, 0.85)); }
     if (L.hairStyle === 4) hd(sp, hc, M4(0, oy + 0.262, -0.05, 0, 0, 0, 0.047));
   }
+  b.hair = false;
   // 手臂
   for (const [s, u, f, h] of [[1, B.armL, B.foreL, B.handL], [-1, B.armR, B.foreR, B.handR]] as const) {
     const sh = WORLD[u], el = WORLD[f], wr = WORLD[h], sl = long ? tc : L.skin, k = (long ? 1.16 : 1) * (L.top === 'hoodie' ? 1.1 : 1), P = (a: THREE.Vector3, c: THREE.Vector3, t: number): [number, number, number] => [lerp(a.x, c.x, t), lerp(a.y, c.y, t), lerp(a.z, c.z, t)];
-    b.loft([{ c: [sh.x - s * 0.028, sh.y + 0.05, sh.z], rx: 0.03, rz: 0.036, w: [2, u, 0.4], col: tc }, { c: [sh.x - s * 0.006, sh.y + 0.028, sh.z], rx: 0.053 * bulk, rz: 0.06 * bulk, w: [2, u, 0.55], col: tc }, { c: P(sh, el, 0.12), rx: 0.056 * bulk, rz: 0.061 * bulk, w: [2, u, 0.85], col: tc }, { c: P(sh, el, 0.5), rx: long ? 0.049 * k : 0.06, rz: long ? 0.05 * k : 0.061, w: [u, u], col: tc }], 12, true, !long, topN);
-    b.loft([{ c: P(sh, el, 0.42), rx: 0.044 * k, rz: 0.046 * k, w: [u, u], col: sl }, { c: P(sh, el, 0.8), rx: 0.04 * k, rz: 0.041 * k, w: [u, f, 0.2], col: sl }, { c: P(sh, el, 1), rx: 0.039 * k, rz: 0.04 * k, w: [u, f, 0.5], col: sl }, { c: P(el, wr, 0.2), rx: 0.039 * k, rz: 0.04 * k, w: [u, f, 0.85], col: sl }, { c: P(el, wr, 0.6), rx: 0.034 * k, rz: 0.035 * k, w: [f, f], col: sl }, { c: P(el, wr, 0.93), rx: 0.029 * k, rz: 0.03 * k, w: [f, f], col: L.top === 'hoodie' ? L.topCol2 : sl }], 12, false, true, long ? topN : undefined);
-    b.geo(new THREE.SphereGeometry(1, 10, 8), h, L.skin, M4(0, -0.045, 0.004, 0, 0, 0, 0.026, 0.048, 0.034)); b.geo(new THREE.CapsuleGeometry(0.011, 0.045, 3, 6), h, L.skin, M4(0, -0.092, 0.012, 0.1, 0, 0, 1, 1, 2.3)); b.geo(new THREE.CapsuleGeometry(0.0095, 0.03, 3, 6), h, L.skin, M4(-s * 0.016, -0.042, 0.036, -0.6, 0, 0));
+    b.loft([[-0.056, 0.05, 0.012, 0.02, 0.2], [-0.046, 0.047, 0.028, 0.036, 0.3], [-0.03, 0.038, 0.041, 0.048, 0.42], [-0.015, 0.022, 0.05, 0.057, 0.55], [-0.004, 0.0, 0.055, 0.061, 0.7]].map(([x, y, rx, rz, w]): RingDef => ({ c: [sh.x + s * x, sh.y + y, sh.z], rx: rx * bulk, rz: rz * bulk, w: [2, u, w], col: tc })).concat({ c: P(sh, el, 0.14), rx: 0.057 * bulk, rz: 0.061 * bulk, w: [2, u, 0.85], col: tc }, { c: P(sh, el, 0.5), rx: long ? 0.049 * k : 0.06, rz: long ? 0.05 * k : 0.062, w: [u, u], col: tc }), 16, true, !long, topN);
+    b.loft([{ c: P(sh, el, 0.42), rx: 0.044 * k, rz: 0.046 * k, w: [u, u], col: sl }, { c: P(sh, el, 0.8), rx: 0.04 * k, rz: 0.041 * k, w: [u, f, 0.2], col: sl }, { c: P(sh, el, 1), rx: 0.039 * k, rz: 0.04 * k, w: [u, f, 0.5], col: sl }, { c: P(el, wr, 0.2), rx: 0.039 * k, rz: 0.04 * k, w: [u, f, 0.85], col: sl }, { c: P(el, wr, 0.6), rx: 0.034 * k, rz: 0.035 * k, w: [f, f], col: sl }, { c: P(el, wr, 0.93), rx: 0.029 * k, rz: 0.03 * k, w: [f, f], col: L.top === 'hoodie' ? L.topCol2 : sl }], 14, false, true, long ? topN : undefined); b.loft([{ c: P(el, wr, 0.88), rx: 0.024, rz: 0.028, w: [f, f], col: L.skin }, { c: P(el, wr, 1.0), rx: 0.0205, rz: 0.0265, w: [f, h, 0.5], col: L.skin }, { c: P(el, wr, 1.1), rx: 0.021, rz: 0.031, w: [h, h], col: L.skin }], 12, false, false);
+    b.geo(new THREE.SphereGeometry(1, 10, 8), h, L.skin, M4(0, -0.045, 0.004, 0, 0, 0, 0.026, 0.048, 0.034)); for (let i = 0; i < 4; i++) b.geo(new THREE.CapsuleGeometry(0.0078, [0.036, 0.046, 0.042, 0.03][i], 2, 6), h, L.skin, M4(-s * 0.004, -0.1 + [0.004, 0, 0.001, 0.008][i], 0.026 - i * 0.0152, 0.06 - i * 0.04, 0, -s * 0.16)); b.geo(new THREE.CapsuleGeometry(0.0095, 0.03, 3, 6), h, L.skin, M4(-s * 0.016, -0.042, 0.036, -0.6, 0, 0));
   }
   // 腿
   const bc = L.bottom === 'skirt' ? L.skin : L.botCol, full = L.bottom === 'pants' || L.bottom === 'camo';
@@ -102,7 +105,7 @@ export function buildHumanGeometry(L: Look): THREE.BufferGeometry {
   if (L.bag !== null) {
     const bg = L.bag, box = (w: number, h: number, d: number) => { const g = new THREE.CapsuleGeometry(0.5, 0.35, 6, 14); g.scale(w, h / 1.35, d); return g; };
     b.geo(box(0.29, 0.4, 0.17), 2, bg, M4(0, -0.02, -0.17)); b.geo(box(0.22, 0.19, 0.08), 2, shadeCol(bg, 0.82), M4(0, -0.1, -0.248)); for (const s of [-1, 1]) { // 背带贴着肩和前胸走
-      const pts = [[0.075, 0.12, -0.11], [0.085, 0.2, -0.05], [0.09, 0.205, 0.015], [0.098, 0.15, 0.084], [0.108, 0.06, 0.105], [0.13, -0.04, 0.092], [0.16, -0.12, 0.025], [0.135, -0.16, -0.08]].map((p) => new THREE.Vector3(p[0] * s * S * (bulk > 1.05 ? 1.04 : 1), p[1], p[2] * bulk + (p[2] > 0 ? 0.004 : 0)));
+      const pts = [[0.075, 0.12, -0.11], [0.085, 0.215, -0.055], [0.09, 0.228, 0.01], [0.098, 0.165, 0.088], [0.108, 0.06, 0.105], [0.13, -0.04, 0.092], [0.16, -0.12, 0.025], [0.135, -0.16, -0.08]].map((p) => new THREE.Vector3(p[0] * s * S * (bulk > 1.05 ? 1.04 : 1), p[1], p[2] * bulk + (p[2] > 0 ? 0.004 : 0)));
       b.geo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 22, 0.0125, 5), 2, shadeCol(bg, 0.72));
     }
   }
@@ -111,12 +114,35 @@ export function buildHumanGeometry(L: Look): THREE.BufferGeometry {
 
 export type Action = 'move' | 'sit' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'shoot' | 'read' | 'pet';
 let sharedMat: THREE.MeshStandardMaterial | null = null;
+/** 一份材质画皮肤、布料和头发：布料有褶皱和织纹，皮肤在明暗交界处透红，头发带发丝明暗 */
+function humanMaterial() {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0 });
+  m.onBeforeCompile = (s) => {
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float kind; varying float vK; varying vec3 vB;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvK = kind; vB = position;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying float vK; varying vec3 vB;
+        float hh(vec3 p){ p = fract(p * .1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+        float hn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(mix(hh(i), hh(i+vec3(1,0,0)), f.x), mix(hh(i+vec3(0,1,0)), hh(i+vec3(1,1,0)), f.x), f.y), mix(mix(hh(i+vec3(0,0,1)), hh(i+vec3(1,0,1)), f.x), mix(hh(i+vec3(0,1,1)), hh(i+vec3(1,1,1)), f.x), f.y), f.z); }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float cloth = step(.5, vK) * step(vK, 1.5), hairK = step(1.5, vK), hw = fwidth(vB.y), fine = 1. - smoothstep(.0008, .004, hw); vec3 q0 = vB + 7.;
+        diffuseColor.rgb *= mix(1., .9 + .2 * hn(q0 * vec3(420., 300., 420.)), cloth * fine); diffuseColor.rgb *= mix(1., .55 + .9 * hn(q0 * vec3(150., 14., 150.)), hairK * (1. - smoothstep(.002, .012, hw))); if (hairK > .5) diffuseColor.rgb = diffuseColor.rgb * 1.15 + .006;`)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(.52, .86, cloth); roughnessFactor = mix(roughnessFactor, .42, hairK);')
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        if (cloth > .5) { // 衣褶：斜向拉伸的噪声当高度，按屏幕导数扰动法线
+          vec3 w = q0 + (hn(q0 * 5.) - .5) * .12; float hgt = (hn(w * vec3(11., 26., 11.) + w.yxz * 6.) * .62 + hn(w * vec3(30., 46., 30.)) * .2) * .011 * (1. - smoothstep(.003, .014, hw));
+          vec3 px = dFdx(-vViewPosition), py = dFdy(-vViewPosition), r1 = cross(py, normal), r2 = cross(normal, px); float dt = dot(px, r1); normal = normalize(abs(dt) * normal - sign(dt) * (dFdx(hgt) * r1 + dFdy(hgt) * r2)); }`)
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        #if NUM_DIR_LIGHTS > 0
+        if (vK < .5) { float nl = dot(normal, directionalLights[0].direction); reflectedLight.directDiffuse += diffuseColor.rgb * vec3(.55, .16, .09) * directLight.color * smoothstep(-.35, .05, nl) * smoothstep(.55, .05, nl) * .16; }
+        #endif`);
+  };
+  return m;
+}
 export class Human {
   group = new THREE.Group(); mesh: THREE.SkinnedMesh; bones: THREE.Bone[] = []; action: Action = 'move'; phase = 0; private t = Math.random() * 20; private cur = new Float32Array(17 * 3); private tgt = new Float32Array(17 * 3); private py = 0.93; private pz = 0; pedal = 0; lookYaw = 0; lookPitch = 0; air = 0; seatY = 0.46; /** 1 撑伞 2 双手抱箱子 */ hold: 0 | 1 | 2 = 0; private prev: Action = 'move';
   constructor(geo: THREE.BufferGeometry, height = 1) {
-    sharedMat ??= new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0 });
+    sharedMat ??= humanMaterial();
     REST.forEach(([p, x, y, z]) => { const b = new THREE.Bone(); b.position.set(x, y, z); b.rotation.order = 'YXZ'; this.bones.push(b); if (p >= 0) this.bones[p].add(b); });
-    this.mesh = new THREE.SkinnedMesh(geo, sharedMat); this.mesh.add(this.bones[0]); this.mesh.bind(new THREE.Skeleton(this.bones)); /* 绑定之后再放大头部、压短脖子 */ this.bones[B.head].scale.setScalar(1.13); this.bones[B.neck].position.y -= 0.018; this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.frustumCulled = false; this.group.add(this.mesh); this.group.scale.setScalar(height);
+    this.mesh = new THREE.SkinnedMesh(geo, sharedMat); this.mesh.add(this.bones[0]); this.mesh.bind(new THREE.Skeleton(this.bones)); /* 绑定之后再放大头部、压短脖子 */ this.bones[B.head].scale.setScalar(1.13); this.bones[B.neck].position.y -= 0.018; this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.6); this.group.add(this.mesh); this.group.scale.setScalar(height); const g = this.group, up = g.updateMatrixWorld; g.updateMatrixWorld = (f) => { if (g.visible) up.call(g, f); }; // 隐藏的路人不必更新骨骼
   }
   private set(b: number, x: number, y = 0, z = 0) { this.tgt[b * 3] = x; this.tgt[b * 3 + 1] = y; this.tgt[b * 3 + 2] = z; }
   /** speed：实际水平速度（米/秒），决定走/跑混合与步频 */

@@ -26,7 +26,7 @@ const blobTex = () => canvasTex(64, 64, (g) => { const k = g.createRadialGradien
 
 export class Room implements Space {
   scene = new THREE.Scene(); collider = new Collider(); seats: Seat[] = []; spots: RoomSpot[] = []; spawn = { x: 0, z: 0, yaw: 0 }; bed: Seat | null = null; teacher: { x: number; y: number; z: number; rot: number } | null = null; staff: { x: number; z: number; rot: number }[] = []; me: Seat | null = null;
-  private steps: { z0: number; z1: number; y: number }[] = []; private kit = new Kit(this.collider); private sun = new THREE.DirectionalLight(0xfff0d8, 2.4); private hemi = new THREE.HemisphereLight(0xffffff, 0x9a8f80, 1.5); private lamps: THREE.MeshStandardMaterial; private windowMat: THREE.MeshBasicMaterial; private blobs: THREE.Matrix4[] = []; private fans: THREE.Object3D[] = []; private screen: THREE.Mesh | null = null; private r: Rng;
+  private steps: { z0: number; z1: number; y: number }[] = []; private kit = new Kit(this.collider); private sun = new THREE.DirectionalLight(0xfff0d8, 2.4); private hemi = new THREE.HemisphereLight(0xffffff, 0xd2cec6, 1.5); private lamps: THREE.MeshStandardMaterial; private windowMat: THREE.MeshBasicMaterial; private blobs: THREE.Matrix4[] = []; private fans: THREE.Object3D[] = []; private screen: THREE.Mesh | null = null; private r: Rng;
   maxCam = 4.2;
 
   constructor(readonly kind: RoomKind, readonly title: string, readonly H = 3.5, seed = 1) {
@@ -40,7 +40,7 @@ export class Room implements Space {
 
   /** 四面墙 + 地板 + 天花 + 一侧整排窗。x 从 -W/2 到 W/2，z 从 -D/2 到 D/2；窗在 -x 一侧 */
   private shell(W: number, D: number, floor: { tex: T.Pbr; s: number; col: number }, wall: number, skirt: number, win: { y0: number; y1: number; n: number } | null, wallTop = wall) {
-    const H = this.H, k = this.kit, hw = W / 2, hd = D / 2, f = new Mesher(); f.flat([Float32Array.of(-hw, -hd, hw, -hd, hw, hd, -hw, hd)], 0, floor.s); const fm = new THREE.Mesh(f.build(), new THREE.MeshStandardMaterial({ map: floor.tex.map, normalMap: floor.tex.normalMap, color: floor.col, roughness: 0.42 })); fm.receiveShadow = true; this.scene.add(fm);
+    const H = this.H, k = this.kit, hw = W / 2, hd = D / 2, f = new Mesher(); f.flat([Float32Array.of(-hw, -hd, hw, -hd, hw, hd, -hw, hd)], 0, floor.s); const fm = new THREE.Mesh(f.build(), new THREE.MeshStandardMaterial({ map: floor.tex.map, normalMap: floor.tex.normalMap, color: floor.col, roughness: 0.34 })); fm.receiveShadow = true; this.scene.add(fm);
     const panel = (a: number[], b: number[], n: number[], y0: number, y1: number, c: number) => k.quad([a[0], y0, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]], [a[0], y1, a[1]], n, c), side = (a: number[], b: number[], n: number[]) => { panel(a, b, n, 0, 1.1, skirt); panel(a, b, n, 1.1, H, wallTop); };
     side([-hw, -hd], [hw, -hd], [0, 0, 1]); side([hw, -hd], [hw, hd], [-1, 0, 0]); side([hw, hd], [-hw, hd], [0, 0, -1]);
     if (!win) side([-hw, hd], [-hw, -hd], [1, 0, 0]);
@@ -61,7 +61,7 @@ export class Room implements Space {
 
   // ---------------------------------------------------------------- 教室
   private classroom(tier: boolean) {
-    const W = tier ? 17 : 11, D = tier ? 16 : 12.5, k = this.kit, rows = tier ? 8 : 6, z0 = D / 2 - (tier ? 5 : 4.4), pitch = tier ? 1.28 : 1.32, blocks = tier ? [[-5.4, 4], [0, 6], [5.4, 4]] : [[-3.3, 3], [0.7, 4]]; this.shell(W, D, { tex: T.concreteTex(), s: 3, col: 0xe8e2d6 }, 0xf1efe8, 0x9fc4b4, { y0: 0.95, y1: 2.85, n: tier ? 6 : 4 }); // 前墙在 +z
+    const W = tier ? 17 : 11, D = tier ? 16 : 12.5, k = this.kit, rows = tier ? 8 : 6, z0 = D / 2 - (tier ? 5 : 4.4), pitch = tier ? 1.28 : 1.32, blocks = tier ? [[-5.4, 4], [0, 6], [5.4, 4]] : [[-3.3, 3], [0.7, 4]]; this.shell(W, D, { tex: T.tileTex(), s: 2.4, col: 0xe8e2d6 }, 0xf1efe8, 0x9fc4b4, { y0: 0.95, y1: 2.85, n: tier ? 6 : 4 }); // 前墙在 +z
     const wood = 0xcfa877, front = D / 2; k.box(0, front - 1.1, 0, 0.18, W * 0.72, 2.2, 0xa98d6b); this.steps.push({ z0: front - 2.2, z1: front, y: 0.18 });
     const bw = tier ? 8 : 5.6; k.box(0, front - 0.05, 0.98, 2.42, bw + 0.16, 0.06, 0xb08a5a); const bb = new THREE.Mesh(new THREE.PlaneGeometry(bw, 1.3).rotateY(Math.PI), new THREE.MeshStandardMaterial({ color: 0x2d4a40, roughness: 0.9 })); bb.position.set(0, 1.7, front - 0.09); this.scene.add(bb); this.screen = bb; k.box(0, front - 0.14, 0.95, 0.99, bw, 0.12, 0xb08a5a);
     k.box(-W * 0.27, front - 1.35, 0.18, 1.2, 1.1, 0.55, 0x8d6a45); k.box(-W * 0.27, front - 1.33, 1.2, 1.24, 1.2, 0.62, wood); k.box(-W * 0.27 - 0.2, front - 1.3, 1.24, 1.5, 0.42, 0.03, 0x24272b); k.solid(-W * 0.27, front - 1.35, 1.2, 0.7, 1.3); this.teacher = { x: 0.6, y: 0.18, z: front - 1.2, rot: Math.PI };
@@ -80,7 +80,7 @@ export class Room implements Space {
 
   // ---------------------------------------------------------------- 图书馆
   private library() {
-    const W = 24, D = 20, k = this.kit, r = this.r; this.shell(W, D, { tex: T.concreteTex(), s: 4, col: 0xd9c9b2 }, 0xf2efe8, 0xd8c4a4, { y0: 0.4, y1: this.H - 0.5, n: 7 });
+    const W = 24, D = 20, k = this.kit, r = this.r; this.shell(W, D, { tex: T.tileTex(), s: 3.2, col: 0xd9c9b2 }, 0xf2efe8, 0xd8c4a4, { y0: 0.4, y1: this.H - 0.5, n: 7 });
     const book = [0x9c2b2f, 0x2f5a88, 0x3e7a57, 0xd6a441, 0x6b4a7c, 0xc9c1ae, 0x2b2f36, 0xb5643a, 0x5d8aa8];
     for (let i = 0; i < 6; i++) { const z = -D / 2 + 1.8 + i * 2.15, x = 6.6, L = 8; k.box(x, z, 0, 0.12, L, 0.62, 0x6d5238); k.box(x, z, 2.18, 2.24, L, 0.62, 0x8a6847); for (let s = 0; s <= 4; s++) k.box(x - L / 2 + (s * L) / 4, z, 0, 2.2, 0.05, 0.62, 0x8a6847); k.box(x, z, 0.1, 2.2, L, 0.03, 0x7a5c3f); this.collider.addRing(Float32Array.of(x - L / 2, z - 0.33, x + L / 2, z - 0.33, x + L / 2, z + 0.33, x - L / 2, z + 0.33), 0, 2.2); this.blob(x, z, L + 0.8, 1.6);
       for (let lv = 0; lv < 5; lv++) { const y = 0.14 + lv * 0.41; k.box(x, z, y - 0.03, y, L, 0.58, 0x8a6847); for (const side of [-1, 1]) for (let q = -L / 2 + 0.08; q < L / 2 - 0.1;) { const w = 0.05 + r() * 0.09, h = 0.22 + r() * 0.12; if (r() < 0.93) k.box(x + q + w / 2, z + side * 0.15, y, y + h, w * 0.94, 0.22, pick(book, r)); q += w; } }
@@ -96,7 +96,7 @@ export class Room implements Space {
 
   // ---------------------------------------------------------------- 饭堂
   private canteen() {
-    const W = 26, D = 18, k = this.kit, r = this.r; this.shell(W, D, { tex: T.concreteTex(), s: 2.4, col: 0xf0e4d2 }, 0xf6f1e6, 0xd98f4e, { y0: 0.9, y1: this.H - 0.6, n: 6 });
+    const W = 26, D = 18, k = this.kit, r = this.r; this.shell(W, D, { tex: T.tileTex(), s: 2.4, col: 0xf0e4d2 }, 0xf6f1e6, 0xd98f4e, { y0: 0.9, y1: this.H - 0.6, n: 6 });
     const names = ['粉面档', '烧腊档', '盖饭档', '风味档'], z = -D / 2 + 2; for (let i = 0; i < 4; i++) { const x = -9 + i * 5.6, L = 5; k.box(x, z, 0, 0.92, L, 0.8, 0xd9dde0); k.box(x, z + 0.42, 0.1, 0.86, L, 0.03, pick([0xc3392f, 0xd67a2a, 0x2f8f6a, 0x2f6fa8], r)); k.box(x, z, 0.92, 0.97, L, 0.95, 0xeef1f2); for (let t = 0; t < 6; t++) { k.box(x - 2 + t * 0.8, z - 0.08, 0.97, 1.0, 0.62, 0.46, 0xb9bfc4); k.box(x - 2 + t * 0.8, z - 0.08, 1.0, 1.03, 0.54, 0.38, pick([0xb5472a, 0xd9a441, 0x5b8f3a, 0xe8dcc0, 0x7a3b22, 0xd8703a], r)); } k.solid(x, z, L, 0.95, 1.1);
       const gl = new THREE.Mesh(new THREE.BoxGeometry(L, 0.55, 0.02), new THREE.MeshStandardMaterial({ color: 0xcfe6ee, transparent: true, opacity: 0.25, roughness: 0.05 })); gl.position.set(x, 1.35, z + 0.3); this.scene.add(gl); k.box(x, z - 0.2, 2.55, 3.15, L + 0.2, 0.12, 0x9e1626);
       this.sign(canvasTex(512, 96, (g) => { g.fillStyle = '#9e1626'; g.fillRect(0, 0, 512, 96); g.fillStyle = '#ffe9c4'; g.font = `bold 56px ${T.FONT}`; g.textAlign = 'center'; g.fillText(names[i], 256, 68); }), x, 2.85, z - 0.13, 3.2, 0.58, 0, 0.7); this.staff.push({ x, z: z - 1, rot: 0 }); this.spots.push({ x, z: z + 1.1, r: 1.5, label: `看看${names[i]}有什么`, act: 'order' }); }
@@ -110,7 +110,7 @@ export class Room implements Space {
 
   // ---------------------------------------------------------------- 宿舍（上床下桌）
   private dorm() {
-    const W = 4.6, D = 8.2, k = this.kit, r = this.r; this.shell(W, D, { tex: T.concreteTex(), s: 1.6, col: 0xf0ece2 }, 0xf4f2ec, 0xe3e8e4, null);
+    const W = 4.6, D = 8.2, k = this.kit, r = this.r; this.shell(W, D, { tex: T.tileTex(), s: 2.4, col: 0xf0ece2 }, 0xf4f2ec, 0xe3e8e4, null);
     const white = 0xeceff0, sheet = [0x5c86a8, 0xb05b5b, 0x7aa58a, 0xd0b35e];
     [[-1, -1.9], [-1, 0.55], [1, -1.9], [1, 0.55]].forEach(([s, z], i) => { const x = s * (W / 2 - 0.47), rot = s < 0 ? -Math.PI / 2 : Math.PI / 2; void rot;
       k.box(x, z, 1.66, 1.76, 0.92, 2.05, white); k.box(x, z, 1.76, 1.9, 0.86, 1.96, sheet[i]); k.box(x, z - 0.78, 1.9, 2.0, 0.6, 0.34, 0xfafaf5); k.box(x, z + 0.25, 1.88, 1.96, 0.88, 1.3, sheet[(i + 1) % 4]); k.box(x - s * 0.45, z + 0.2, 1.95, 2.1, 0.03, 1.6, 0xb9c0c5); k.box(x - s * 0.45, z, 1.76, 1.8, 0.03, 2.05, 0xb9c0c5);
