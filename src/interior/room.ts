@@ -27,7 +27,7 @@ const blobTex = () => canvasTex(64, 64, (g) => { const k = g.createRadialGradien
 export class Room implements Space {
   scene = new THREE.Scene(); collider = new Collider(); seats: Seat[] = []; spots: RoomSpot[] = []; spawn = { x: 0, z: 0, yaw: 0 }; bed: Seat | null = null; teacher: { x: number; y: number; z: number; rot: number } | null = null; staff: { x: number; z: number; rot: number }[] = []; me: Seat | null = null; /** 后门：进来时站的位置 */ back: { x: number; z: number; yaw: number } | null = null; /** 教室里前后走动的过道 */ aisle: number[] = []; /** 每排座位两端能站人的 x；排间太窄，起身时直接走到这里 */ ends: number[] = [];
   private steps: { z0: number; z1: number; y: number }[] = []; private kit = new Kit(this.collider); private sun = new THREE.DirectionalLight(0xfff0d8, 2.4); private hemi = new THREE.HemisphereLight(0xffffff, 0xd2cec6, 1.5); private lamps: THREE.MeshStandardMaterial; private windowMat: THREE.MeshBasicMaterial; private blobs: THREE.Matrix4[] = []; private fans: THREE.Object3D[] = []; private screen: THREE.Mesh | null = null; private r: Rng;
-  maxCam = 4.2;
+  maxCam = 4.2; private clock: THREE.Mesh | null = null; private clockMin = -1;
 
   constructor(readonly kind: RoomKind, readonly title: string, readonly H = 3.5, seed = 1) {
     this.r = makeRng(seed); const s = this.scene; s.background = new THREE.Color(0x20242a); s.add(this.hemi, this.sun, this.sun.target);
@@ -72,7 +72,7 @@ export class Room implements Space {
     if (tier) { const last = this.steps[this.steps.length - 1]; k.box(0, last.z0 - (last.z0 + D / 2) / 2, 0, last.y, W, last.z0 + D / 2, 0xc9c1b2); this.steps.push({ z0: -D / 2, z1: last.z0, y: last.y }); }
     for (let i = 0; i < 3; i++) for (const x of tier ? [-5, 0, 5] : [-2.6, 2.6]) this.light(x, -D / 2 + (D * (i + 0.5)) / 3, 0.22, 1.5); if (!tier) for (const z of [-2.5, 1.6]) this.fan(0, z);
     this.sign(canvasTex(512, 128, (g) => { g.fillStyle = '#9e1626'; g.fillRect(0, 0, 512, 128); g.fillStyle = '#fff'; g.font = `bold 58px ${T.FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('勤学 · 善思', 256, 66); }), 0, this.H - 0.5, -D / 2 + 0.03, 3, 0.75, 0, 0.1);
-    this.sign(canvasTex(256, 256, (g) => { g.fillStyle = '#fff'; g.beginPath(); g.arc(128, 128, 120, 0, 7); g.fill(); g.strokeStyle = '#222'; g.lineWidth = 8; g.stroke(); for (let i = 0; i < 12; i++) { const a = (i * Math.PI) / 6; g.fillStyle = '#222'; g.fillRect(128 + Math.sin(a) * 100 - 3, 128 - Math.cos(a) * 100 - 3, 7, 7); } }), W / 2 - 1.2, 2.9, front - 0.04, 0.4, 0.4, Math.PI, 0.1);
+    this.clock = this.sign(canvasTex(256, 256, () => {}), W / 2 - 1.2, 2.9, front - 0.04, 0.4, 0.4, Math.PI, 0.1); this.clock.geometry.dispose(); this.clock.geometry = new THREE.CircleGeometry(0.2, 48);
     const bz = -D / 2 + (tier ? 0.85 : 0.7), by = tier ? this.heightAt(0, bz) : 0; k.box(W / 2 - 0.05, bz, by, by + 2.2, 0.1, 1.2, 0x7a4a2c); k.box(W / 2 - 0.11, bz + 0.42, by + 0.95, by + 1.05, 0.06, 0.14, 0xd0d3d6); k.box(W / 2 - 0.09, bz, by + 1.45, by + 1.85, 0.05, 0.3, 0xbfd6de); this.sign(canvasTex(128, 64, (g) => { g.fillStyle = '#22543d'; g.fillRect(0, 0, 128, 64); g.fillStyle = '#fff'; g.font = `bold 36px ${T.FONT}`; g.textAlign = 'center'; g.fillText('后门', 64, 45); }), W / 2 - 0.03, by + 2.42, bz, 0.5, 0.25, -Math.PI / 2, 0.6); this.spots.push({ x: W / 2 - 0.8, z: bz, r: 1.15, label: '从后门离开', act: 'back' }); this.back = { x: W / 2 - 1.2, z: bz, yaw: -Math.PI / 2 }; this.aisle = tier ? [-3, 3] : [-1.45]; this.ends = blocks.flatMap(([bx, n]) => [bx - n * 0.31 - 0.42, bx + n * 0.31 + 0.42]);
     this.doorAt(W / 2 - 0.05, front - 3.1, 'x', -1); const free = this.seats[Math.floor(this.seats.length * 0.3)]; free.taken = true; this.me = free; this.maxCam = tier ? 5 : 3.6;
   }
@@ -131,12 +131,20 @@ export class Room implements Space {
   }
 
   // ---------------------------------------------------------------- Space 接口
+  /** 墙上的挂钟，按游戏时间走，每分钟重画一次 */
+  private setClock(hour: number) {
+    const min = Math.floor(hour * 60 + 1e-6); if (!this.clock || min === this.clockMin) return; this.clockMin = min; const t = (this.clock.material as THREE.MeshStandardMaterial).map!, g = (t.image as HTMLCanvasElement).getContext('2d')!;
+    g.fillStyle = '#222'; g.fillRect(0, 0, 256, 256); g.fillStyle = '#fff'; g.beginPath(); g.arc(128, 128, 116, 0, 7); g.fill(); g.strokeStyle = '#222'; g.lineCap = 'round';
+    const line = (a: number, r0: number, r1: number, w: number) => { g.lineWidth = w; g.beginPath(); g.moveTo(128 + Math.sin(a) * r0, 128 - Math.cos(a) * r0); g.lineTo(128 + Math.sin(a) * r1, 128 - Math.cos(a) * r1); g.stroke(); };
+    for (let i = 0; i < 12; i++) line((i * Math.PI) / 6, i % 3 ? 96 : 88, 103, i % 3 ? 6 : 10); line((min / 720) * Math.PI * 2, -12, 56, 13); line((min / 60) * Math.PI * 2, -16, 84, 8); g.fillStyle = '#b3182b'; g.beginPath(); g.arc(128, 128, 9, 0, 7); g.fill(); t.needsUpdate = true;
+  }
   heightAt(x: number, z: number): number { void x; for (const s of this.steps) if (z >= s.z0 && z < s.z1) return s.y; return 0; }
   ceilingAt(): number { return this.H; }
   surfaceAt(): Surf { return Surf.Building; }
   /** 日夜随外面的时间变化 */
   update(dt: number, hour: number, night: number, env: THREE.Texture | null, sky: THREE.Color, overcast: number) {
-    this.scene.environment = env; this.scene.environmentIntensity = 0.25; const day = 1 - night; void hour;
+    this.setClock(hour);
+    this.scene.environment = env; this.scene.environmentIntensity = 0.25; const day = 1 - night;
     this.windowMat.color.copy(sky).multiplyScalar(0.35 + day * 1.25); this.sun.intensity = day * 2.6 * (1 - overcast * 0.8); this.hemi.intensity = 1.15 + day * 0.65; this.lamps.emissiveIntensity = 1.2 + night * 0.9; for (const f of this.fans) f.rotation.y += dt * 9;
   }
   dispose() { this.scene.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose(); }); this.sun.shadow.map?.dispose(); }
