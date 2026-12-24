@@ -118,7 +118,7 @@ export function buildHumanGeometry(L: Look, lod: 0 | 1 | 2 = 0): THREE.BufferGeo
   return b.build();
 }
 
-export type Action = 'move' | 'sit' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'shoot' | 'read' | 'pet';
+export type Action = 'move' | 'sit' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'shoot' | 'read' | 'pet' | /* 课堂 */ 'raise' | 'nap' | 'write' | 'point' | 'list';
 let sharedMat: THREE.MeshStandardMaterial | null = null;
 /** 一份材质画皮肤、布料和头发：布料有褶皱和织纹，皮肤在明暗交界处透红，头发带发丝明暗 */
 export function humanMaterial(plain = false) { // plain：给远处人群用，省掉隔远了看不见的织纹和衣褶
@@ -146,7 +146,7 @@ export function humanMaterial(plain = false) { // plain：给远处人群用，�
 /** 走一整个步态周期前进的距离 */
 export const strideOf = (speed: number) => lerp(1.35, 3.0, clamp((speed - 2.4) / 2.2));
 export class Human {
-  group = new THREE.Group(); mesh: THREE.SkinnedMesh; bones: THREE.Bone[] = []; action: Action = 'move'; phase = 0; private t = Math.random() * 20; private cur = new Float32Array(17 * 3); private tgt = new Float32Array(17 * 3); private py = 0.93; private pz = 0; pedal = 0; lookYaw = 0; lookPitch = 0; air = 0; seatY = 0.46; /** 1 撑伞 2 双手抱箱子 */ hold: 0 | 1 | 2 = 0; private prev: Action = 'move';
+  group = new THREE.Group(); mesh: THREE.SkinnedMesh; bones: THREE.Bone[] = []; action: Action = 'move'; phase = 0; private t = Math.random() * 20; private cur = new Float32Array(17 * 3); private tgt = new Float32Array(17 * 3); private py = 0.93; private pz = 0; pedal = 0; lookYaw = 0; lookPitch = 0; /** 由剧情驱动的人物的行走速度 */ pace = 0; air = 0; seatY = 0.46; /** 1 撑伞 2 双手抱箱子 */ hold: 0 | 1 | 2 = 0; private prev: Action = 'move';
   constructor(geo: THREE.BufferGeometry, height = 1) {
     sharedMat ??= humanMaterial();
     REST.forEach(([p, x, y, z]) => { const b = new THREE.Bone(); b.position.set(x, y, z); b.rotation.order = 'YXZ'; this.bones.push(b); if (p >= 0) this.bones[p].add(b); });
@@ -167,9 +167,9 @@ export class Human {
       if (this.action === 'phone') { S(B.armR, -0.75, 0, 0.12); S(B.foreR, -1.45); S(B.handR, -0.2, 0.4); S(B.head, 0.42, -0.08); }
       if (this.hold === 1) { S(B.armR, -0.02, 0, 0.1); S(B.foreR, -2.25); S(B.handR, 0.3); } else if (this.hold === 2) for (const b of [0, 1]) { S(b ? B.armR : B.armL, -0.55, 0, b ? -0.12 : 0.12); S(b ? B.foreR : B.foreL, -1.0, b ? 0.25 : -0.25); }
       k = w > 0.05 ? 26 : 11;
-    } else if (this.action === 'sit' || this.action === 'read') {
+    } else if (this.action === 'sit' || this.action === 'read' || this.action === 'raise' || this.action === 'nap') {
       baseY = this.seatY + 0.1; pz = 0; S(B.root, -0.06); S(B.spine, 0.06 + breathe); S(B.chest, 0.04); S(B.legL, -1.5, 0.1, 0.05); S(B.shinL, 1.42); S(B.legR, -1.5, -0.1, -0.05); S(B.shinR, 1.42); S(B.footL, 0.06); S(B.footR, 0.06);
-      if (this.action === 'read') { S(B.armL, -0.72, 0.25, 0.1); S(B.foreL, -1.0); S(B.armR, -0.72 + Math.sin(t * 5) * 0.012, -0.25, -0.1); S(B.foreR, -1.0 + Math.sin(t * 6.3) * 0.03); S(B.head, 0.38, Math.sin(t * 0.6) * 0.09); } else { S(B.armL, -0.45, 0, 0.08); S(B.foreL, -0.8); S(B.armR, -0.45, 0, -0.08); S(B.foreR, -0.8); S(B.head, 0.02 + this.lookPitch, this.lookYaw + Math.sin(t * 0.4) * 0.25); }
+      if (this.action === 'read') { S(B.armL, -0.72, 0.25, 0.1); S(B.foreL, -1.0); S(B.armR, -0.72 + Math.sin(t * 5) * 0.012, -0.25, -0.1); S(B.foreR, -1.0 + Math.sin(t * 6.3) * 0.03); S(B.head, 0.38, Math.sin(t * 0.6) * 0.09); } else if (this.action === 'nap') { S(B.spine, 0.5 + breathe * 2); S(B.chest, 0.42); S(B.head, 0.25, 0.75); S(B.armL, -1.5, 0.5, 0.1); S(B.foreL, -1.1, 0.5); S(B.armR, -1.5, -0.5, -0.1); S(B.foreR, -1.1, -0.5); } else if (this.action === 'raise') { S(B.armL, -0.72, 0.25, 0.1); S(B.foreL, -1.0); S(B.armR, -0.25, 0, -2.75); S(B.foreR, -0.2, 0, 0.12); S(B.head, -0.06, this.lookYaw); } else { S(B.armL, -0.45, 0, 0.08); S(B.foreL, -0.8); S(B.armR, -0.45, 0, -0.08); S(B.foreR, -0.8); S(B.head, 0.02 + this.lookPitch, this.lookYaw + Math.sin(t * 0.4) * 0.25); }
     } else if (this.action === 'ride') {
       baseY = 1.02; pz = -0.17; const ped = (q: number, th: number, sh: number, ft: number, s: number) => { // 两段骨骼反解到踏板
         const fy = 0.34 + Math.cos(q) * 0.17 + 0.1, fz = -0.05 + Math.sin(q) * 0.17 - pz - 0.04, dy = 0.99 - fy, d = clamp(Math.hypot(dy, fz), 0.3, 0.825), kn = Math.PI - Math.acos(clamp((0.415 * 0.415 * 2 - d * d) / (2 * 0.415 * 0.415), -1, 1)), hip = -(Math.atan2(fz, dy) + kn / 2); S(th, hip - 0.2, 0, s * 0.03); S(sh, kn); S(ft, -(hip + kn) + 0.1); };
@@ -181,6 +181,9 @@ export class Human {
       else if (this.action === 'cheer') { const j = Math.abs(Math.sin(t * 6)); baseY = 0.93 + j * 0.16; S(B.armL, -0.1, 0, 2.6 - j * 0.2); S(B.armR, -0.1, 0, -2.6 + j * 0.2); S(B.foreL, -0.4); S(B.foreR, -0.4); }
       else if (this.action === 'shoot') { S(B.armR, -2.15, 0, -0.08); S(B.foreR, -1.1); S(B.armL, -1.95, 0, 0.12); S(B.foreL, -1.1); S(B.head, -0.2); S(B.legL, -0.25); S(B.shinL, 0.42); S(B.legR, -0.2); S(B.shinR, 0.4); S(B.footL, -0.17); S(B.footR, -0.2); baseY = 0.89; }
       else if (this.action === 'pet') { baseY = 0.52; pz = -0.05; S(B.root, 0.3); S(B.spine, 0.3); S(B.chest, 0.2); S(B.legL, -1.75, 0, 0.1); S(B.shinL, 2.1); S(B.legR, -1.05, 0, -0.05); S(B.shinR, 2.2); S(B.footL, -0.5); S(B.footR, -0.9); S(B.armR, -1.2 + Math.sin(t * 5) * 0.12, 0.2); S(B.foreR, -0.3); S(B.armL, -0.8); S(B.foreL, -1.1); S(B.head, 0.15); }
+      else if (this.action === 'write') { S(B.armR, -1.95 + Math.sin(t * 7) * 0.05, 0, -0.12 + Math.sin(t * 4.1) * 0.08); S(B.foreR, -0.5 + Math.sin(t * 9) * 0.09); S(B.handR, -0.3); S(B.armL, 0.02, 0, 0.1); S(B.foreL, -0.35); S(B.head, -0.12, -0.12); }
+      else if (this.action === 'point') { S(B.armR, -1.42 + Math.sin(t * 6) * 0.05, 0.08, -0.05); S(B.foreR, -0.08); S(B.armL, 0.35, 0, 0.75); S(B.foreL, -1.5, -0.6); S(B.chest, 0.06); }
+      else if (this.action === 'list') { S(B.armL, -0.6, 0.2, 0.05); S(B.foreL, -1.25); S(B.armR, -0.5, -0.2, -0.05); S(B.foreR, -1.2 + Math.sin(t * 3) * 0.04); S(B.head, 0.28 - Math.max(0, Math.sin(t * 1.4)) * 0.3, Math.sin(t * 0.7) * 0.2); }
       k = 10;
     }
     if (this.prev !== this.action) this.prev = this.action;

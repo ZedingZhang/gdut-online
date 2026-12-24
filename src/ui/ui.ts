@@ -47,6 +47,18 @@ export class UI {
   toast(msg: string, kind: '' | 'good' | 'bad' = '') { const t = el('div', 'toast ' + kind); t.textContent = msg; this.toasts.append(t); while (this.toasts.children.length > 5) this.toasts.firstChild!.remove(); setTimeout(() => { t.classList.add('gone'); setTimeout(() => t.remove(), 420); }, 3600 + msg.length * 45); }
   banner(big: string, small = '') { this.root.querySelectorAll('.banner').forEach((b) => b.remove()); const b = el('div', 'banner', `<b>${esc(big)}</b><span>${esc(small)}</span>`); this.root.append(b); setTimeout(() => { b.classList.add('gone'); setTimeout(() => b.remove(), 700); }, 2600); }
   gameHud(cells: [string, string][] | null) { if (!cells) { this.gameEl?.remove(); this.gameEl = null; return; } if (!this.gameEl) { this.gameEl = el('div', 'game'); this.root.append(this.gameEl); } const h = cells.map(([a, b]) => `<div>${esc(a)}<b>${esc(b)}</b></div>`).join(''); if (this.gameEl.dataset.h !== h) { this.gameEl.dataset.h = h; this.gameEl.innerHTML = h; } }
+  /** 教室里的字幕：不打断操作；传 null 收起 */
+  private cap: HTMLElement | null = null; private capT = 0;
+  caption(who: string | null, text = '', sec = 4) { clearTimeout(this.capT); this.cap?.remove(); this.cap = null; if (!who) return; const e = (this.cap = this.overlay('caption', `<b>${esc(who)}</b><span>${esc(text)}</span>`)); this.capT = window.setTimeout(() => { e.classList.add('gone'); setTimeout(() => e.remove(), 350); }, sec * 1000); }
+  /** 老师此刻在看哪 */
+  private eye: HTMLElement | null = null;
+  watch(w: { k: 'green' | 'amber' | 'red'; text: string } | null) { if (!w) { this.eye?.remove(); this.eye = null; return; } this.eye ??= this.overlay('watch', ''); const h = w.k + w.text; if (this.eye.dataset.h !== h) { this.eye.dataset.h = h; this.eye.className = 'watch ' + w.k; this.eye.textContent = w.text; } }
+  /** 点名倒计时 */
+  private due: HTMLElement | null = null;
+  countdown(c: { left: number; where: string } | null) { if (!c) { this.due?.remove(); this.due = null; return; } this.due ??= this.overlay('due', '<small>距离点到你还有</small><b></b><span></span>'); const s = Math.ceil(c.left); this.due.querySelector('b')!.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; this.due.querySelector('span')!.textContent = c.where; this.due.classList.toggle('hot', s <= 60); }
+  /** 微信消息：一条条冒出来 */
+  private note: HTMLElement | null = null;
+  message(from: string, texts: string[]) { this.note?.remove(); const e = (this.note = this.overlay('vx', `<header><i>${esc(from[0])}</i><b>${esc(from)}</b><small>微信 · 刚刚</small></header>`)); texts.forEach((t, i) => setTimeout(() => { const p = el('p'); p.textContent = t; e.append(p); if (i) this.audio.click(); }, i * 1100)); setTimeout(() => { e.classList.add('gone'); setTimeout(() => e.remove(), 400); }, 6500 + texts.length * 1400); }
   overlay(cls: string, html: string): HTMLElement { const e = el('div', cls, html); this.root.insertBefore(e, this.fadeEl); return e; }
 
   /** 朝镜头方向旋转的小地图 */

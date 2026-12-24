@@ -34,6 +34,10 @@ export class Audio {
   bounce(v = 1) { this.tone(105, 0.12, 0.5 * v, 'sine', 0, this.sfx, -45); this.burst(0.05, 0.25 * v, 'lowpass', 800); }
   rim() { this.tone(610, 0.3, 0.12, 'triangle'); this.tone(930, 0.2, 0.08, 'triangle'); }
   swish() { this.burst(0.28, 0.3, 'bandpass', 2600, 0.9); }
+  /** 手机震动 */
+  vibrate() { for (let i = 0; i < 3; i++) { this.tone(158, 0.17, 0.3, 'square', i * 0.26); this.burst(0.17, 0.2, 'lowpass', 320, 1, i * 0.26); } this.tone(1046, 0.16, 0.09, 'sine', 0.8); this.tone(1568, 0.3, 0.08, 'sine', 0.92); }
+  chalk() { this.burst(0.05, 0.1 + Math.random() * 0.07, 'bandpass', 3000 + Math.random() * 1400, 2.5); }
+  here() { const f = 210 + Math.random() * 130; this.tone(f, 0.22, 0.12, 'triangle', 0, this.sfx, -50); this.tone(f * 2, 0.18, 0.04, 'triangle', 0, this.sfx, -80); }
   shutter() { this.burst(0.03, 0.5, 'highpass', 2500); this.burst(0.05, 0.4, 'bandpass', 1800, 1, 0.07); }
   whistle() { const c = this.ctx; if (!c) return; for (const [a, d] of [[0, 0.16], [0.24, 0.5]]) { this.tone(2350, d, 0.14, 'square', a); this.tone(2410, d, 0.1, 'sine', a); } }
   meow() { const c = this.ctx; if (!c) return; const t = c.currentTime, o = c.createOscillator(), f = c.createBiquadFilter(), g = c.createGain(); o.type = 'sawtooth'; o.frequency.setValueAtTime(520, t); o.frequency.linearRampToValueAtTime(790, t + 0.18); o.frequency.linearRampToValueAtTime(480, t + 0.6); f.type = 'bandpass'; f.Q.value = 3; f.frequency.setValueAtTime(900, t); f.frequency.linearRampToValueAtTime(1900, t + 0.2); f.frequency.linearRampToValueAtTime(800, t + 0.6); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.22, t + 0.07); g.gain.linearRampToValueAtTime(0, t + 0.62); o.connect(f).connect(g).connect(this.sfx); o.start(t); o.stop(t + 0.7); }

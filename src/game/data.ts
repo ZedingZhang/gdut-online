@@ -151,5 +151,5 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: 'enrol', name: '工大新生', desc: '完成报到' }, { id: 'ontime', name: '早八勇士', desc: '第 1-2 节课准时到课' }, { id: 'allright', name: '满分随堂测', desc: '一次随堂测全部答对' }, { id: 'photo5', name: '校园摄影师', desc: '打卡 5 处校园景点' },
   { id: 'photo10', name: '踏遍工大', desc: '打卡全部校园景点' }, { id: 'cats', name: '猫协荣誉会员', desc: '认识全部校园猫' }, { id: 'run', name: '阳光长跑', desc: '跑完一次 800 米' }, { id: 'runfast', name: '风一样的工大人', desc: '800 米跑进 2 分 40 秒' },
   { id: 'hoop', name: '手感来了', desc: '一轮投篮命中 6 球' }, { id: 'drill', name: '军训标兵', desc: '队列训练全部做对' }, { id: 'foodie', name: '四大饭堂', desc: '吃遍四个饭堂' }, { id: 'rider', name: '大学城骑手', desc: '累计骑行 3 公里' },
-  { id: 'walker', name: '微信步数第一', desc: '累计步行 5 公里' }, { id: 'night', name: '湖畔夜色', desc: '晚上在团结湖边拍一张照' }, { id: 'week', name: '第一周', desc: '读完第一周，拿到周结算' }, { id: 'gpa', name: '绩点大佬', desc: '一周绩点达到 4.0 以上' },
+  { id: 'walker', name: '微信步数第一', desc: '累计步行 5 公里' }, { id: 'night', name: '湖畔夜色', desc: '晚上在团结湖边拍一张照' }, { id: 'week', name: '第一周', desc: '读完第一周，拿到周结算' }, { id: 'dash', name: '百米冲刺答到', desc: '溜出去后在三分钟内赶回教室答到' }, { id: 'ghost', name: '全身而退', desc: '逃掉半节课，直到下课都没被发现' }, { id: 'gpa', name: '绩点大佬', desc: '一周绩点达到 4.0 以上' },
 ];
