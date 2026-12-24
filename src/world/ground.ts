@@ -1,0 +1,170 @@
+// 地面：所有铺装都画在 y=0 的同一平面上，按 renderOrder 逐层覆盖（画家算法），因此远处也不会闪面。
+import * as THREE from 'three';
+import type { Campus, Poly, Ring } from './campus';
+import { Mesher } from './geo';
+import * as T from '../engine/textures';
+
+const noiseGLSL = /* glsl */ `
+float gh(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }
+`;
+/** 地表材质：贴图 + 大尺度明暗斑驳 + 雨天湿润 */
+export function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: number; uniforms: { uWet: { value: number } }; overlay?: boolean; ns?: number }): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ map: p.map, normalMap: p.normalMap ?? null, color: o.color ?? 0xffffff, roughness: o.rough ?? 0.95, metalness: 0 });
+  if (p.normalMap) m.normalScale.set(o.ns ?? 0.7, o.ns ?? 0.7);
+  if (o.overlay) { m.depthTest = false; m.depthWrite = false; }
+  const mac = (o.macro ?? 0.25).toFixed(3), soft = p === T.grassTex() || p === T.forestTex() || p === T.turfTex(); // 草地渗水，不积水
+  m.onBeforeCompile = (s) => {
+    s.uniforms.uWet = o.uniforms.uWet;
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.)).xyz;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uWet;${noiseGLSL}`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        float mac = gn(vWP.xz * .045) * .6 + gn(vWP.xz * .21) * .4;
+        diffuseColor.rgb *= 1. + (mac - .5) * 2. * ${mac};
+        diffuseColor.rgb *= mix(1., .62, uWet);`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        float pud = ${soft ? '0.' : 'smoothstep(.55, .7, gn(vWP.xz * .33) * .7 + gn(vWP.xz * 1.1) * .3)'};
+        roughnessFactor = mix(roughnessFactor, mix(${soft ? '.78' : '.5'}, .1, pud), uWet);`);
+  };
+  m.customProgramCacheKey = () => 'surf' + mac + soft;
+  return m;
+}
+
+const lineOff = (r: Ring, d: number): Ring => {
+  const n = r.length / 2, o = new Float32Array(r.length);
+  for (let i = 0; i < n; i++) {
+    const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1), dx = r[b * 2] - r[a * 2], dz = r[b * 2 + 1] - r[a * 2 + 1], L = Math.hypot(dx, dz) || 1;
+    o[i * 2] = r[i * 2] - (dz / L) * d; o[i * 2 + 1] = r[i * 2 + 1] + (dx / L) * d;
+  }
+  return o;
+};
+function dashes(m: Mesher, r: Ring, w: number, on: number, off: number) {
+  let acc = 0;
+  for (let i = 2; i < r.length; i += 2) {
+    const ax = r[i - 2], az = r[i - 1], dx = r[i] - ax, dz = r[i + 1] - az, L = Math.hypot(dx, dz); if (L < 0.01) continue;
+    let t = 0;
+    while (t < L) { const ph = acc % (on + off), step = Math.min(L - t, (ph < on ? on : on + off) - ph + 1e-3); if (ph < on) m.ribbon(Float32Array.of(ax + (dx * t) / L, az + (dz * t) / L, ax + (dx * (t + step)) / L, az + (dz * (t + step)) / L), w, 0, 1, false); t += step; acc += step; }
+  }
+}
+/** 最小面积外接矩形 */
+export function obb(r: Ring): { cx: number; cz: number; ax: number; az: number; w: number; h: number } {
+  let best = { cx: 0, cz: 0, ax: 1, az: 0, w: 1, h: 1 }, ba = Infinity;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    let ux = r[i] - r[j], uz = r[i + 1] - r[j + 1]; const L = Math.hypot(ux, uz); if (L < 2) continue; ux /= L; uz /= L;
+    let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity;
+    for (let k = 0; k < r.length; k += 2) { const p = r[k] * ux + r[k + 1] * uz, q = -r[k] * uz + r[k + 1] * ux; a = Math.min(a, p); b = Math.max(b, p); c = Math.min(c, q); d = Math.max(d, q); }
+    const A = (b - a) * (d - c);
+    if (A < ba) { ba = A; const p = (a + b) / 2, q = (c + d) / 2; best = { cx: p * ux - q * uz, cz: p * uz + q * ux, ax: ux, az: uz, w: b - a, h: d - c }; }
+  }
+  if (best.h > best.w) best = { ...best, w: best.h, h: best.w, ax: -best.az, az: best.ax };
+  return best;
+}
+export interface Court { sport: string; x: number; z: number; ax: number; az: number; L: number; W: number }
+
+export function buildGround(c: Campus, uniforms: { uWet: { value: number } }): { group: THREE.Group; courts: Court[] } {
+  const group = new THREE.Group(); let order = -100;
+  const add = (m: Mesher, mat: THREE.Material) => { if (!m.count) return; const me = new THREE.Mesh(m.build(), mat); me.receiveShadow = true; me.renderOrder = order++; me.matrixAutoUpdate = false; me.frustumCulled = false; group.add(me); };
+  const S = (p: T.Pbr, o: Partial<Parameters<typeof surfaceMat>[1]> = {}) => surfaceMat(p, { uniforms, overlay: true, ...o });
+  const [x0, z0, x1, z1] = c.bounds;
+
+  // 底：带湖面开口的草地，边界外再接一圈远处地面
+  const base = new Mesher(); for (const p of c.ground) base.flat(p, 0, 4);
+  const far = 4200, bx0 = x0 - 160, bz0 = z0 - 160, bx1 = x1 + 160, bz1 = z1 + 160;
+  for (const [a, b, d, e] of [[-far, -far, far, bz0], [-far, bz1, far, far], [-far, bz0, bx0, bz1], [bx1, bz0, far, bz1]]) base.flat([Float32Array.of(a, b, d, b, d, e, a, e)], 0, 4);
+  add(base, S(T.grassTex(), { color: 0xdad6c4, overlay: false, macro: 0.3 }));
+
+  const areaMesh = (k: string, s: number) => { const m = new Mesher(); for (const a of c.areas) if (a.kind === k) for (const p of a.polys) m.flat(p, 0, s); return m; };
+  add(areaMesh('grass', 4), S(T.grassTex(), { color: 0xd2dcc0, macro: 0.22 }));
+  add(areaMesh('forest', 5), S(T.forestTex(), { macro: 0.32 }));
+
+  const kinds = (ks: string[]) => c.roads.filter((r) => ks.includes(r.kind));
+  const rib = (rs: typeof c.roads, extra: number, s: number) => { const m = new Mesher(); for (const r of rs) m.ribbon(r.pts, r.w + extra, 0, s); return m; };
+  const curb = S(T.concreteTex(), { color: 0xc9c5bb, macro: 0.1 });
+  const asphalt = S(T.asphaltTex(), { macro: 0.16, rough: 0.92 });
+
+  add(areaMesh('parking', 4), S(T.asphaltTex(), { color: 0xd5d8da, macro: 0.12 }));
+  const cars = kinds(['primary', 'secondary', 'secondary_link', 'tertiary', 'tertiary_link', 'residential', 'unclassified', 'service']);
+  add(rib(cars, 0.5, 3), curb);
+  const walks = kinds(['footway', 'pedestrian', 'path', 'steps']).filter((r) => !r.crossing);
+  add(rib(walks, 0.3, 3), curb);
+  add(areaMesh('plaza', 4), S(T.plazaTex(), { macro: 0.14 }));
+  add(rib(walks, 0, 2.2), S(T.pavingTex(), { macro: 0.16 }));
+  add(rib(kinds(['cycleway']), 0, 4), S(T.asphaltTex(), { color: 0xf0a894, macro: 0.12 }));
+  add(rib(cars, 0, 4), asphalt);
+
+  // 标线
+  const white = new Mesher(), yellow = new Mesher();
+  for (const r of cars) {
+    if (r.kind === 'primary') { dashes(white, r.pts, 0.15, 4, 6); white.ribbon(lineOff(r.pts, r.w / 2 - 0.35), 0.14, 0, 1, false); yellow.ribbon(lineOff(r.pts, -(r.w / 2 - 0.35)), 0.14, 0, 1, false); }
+    else if (r.kind === 'secondary') { yellow.ribbon(lineOff(r.pts, 0.12), 0.11, 0, 1, false); yellow.ribbon(lineOff(r.pts, -0.12), 0.11, 0, 1, false); }
+    else if (r.kind === 'tertiary') dashes(yellow, r.pts, 0.13, 2.5, 4);
+  }
+  for (const r of c.roads) if (r.crossing) { // 斑马线：条纹平行于车行方向
+    const p = r.pts;
+    for (let i = 2; i < p.length; i += 2) {
+      const ax = p[i - 2], az = p[i - 1], dx = p[i] - ax, dz = p[i + 1] - az, L = Math.hypot(dx, dz), ux = dx / L, uz = dz / L;
+      for (let t = 0.5; t < L - 0.2; t += 0.95) { const x = ax + ux * t, z = az + uz * t; white.ribbon(Float32Array.of(x - uz * 1.8, z + ux * 1.8, x + uz * 1.8, z - ux * 1.8), 0.46, 0, 1, false); }
+    }
+  }
+  const paint = (col: number) => S(T.courtTex(), { color: col, macro: 0.1, rough: 0.7 });
+  add(white, paint(0xe8e8e4)); add(yellow, paint(0xd9a92e));
+
+  // 运动场
+  const courts: Court[] = [];
+  add(areaMesh('track', 3), S(T.rubberTex(), { macro: 0.1 }));
+  const turf = new Mesher(), blue = new Mesher(), green = new Mesher(), clay = new Mesher(), lines = new Mesher(), inner = new Mesher();
+  for (const t of c.tracks) for (const r of t.lanes) lines.ribbon(Float32Array.of(...r, r[0], r[1]), 0.06, 0, 1, false);
+  for (const a of c.areas) {
+    if (a.kind !== 'pitch') continue;
+    const target = /soccer|cricket/.test(a.sport) ? turf : a.sport.includes('basketball') ? green : a.sport.includes('tennis') && !a.sport.includes('table') ? blue : a.sport === 'fitness' ? clay : green;
+    for (const p of a.polys) { target.flat(p, 0, 5); layCourts(a.sport, p, courts); }
+  }
+  for (const k of courts) courtLines(k, lines, inner);
+  add(turf, S(T.turfTex(), { macro: 0.12 })); add(green, paint(0x3f7d5c)); add(blue, paint(0x3b6fa0)); add(clay, paint(0xb0705a)); add(inner, paint(0xa8543f)); add(lines, paint(0xf2f2ec));
+
+  // 黄岗：独立的立体网格，正常参与深度测试
+  const h = c.hill, hg = new THREE.BufferGeometry(), pos: number[] = [], uv: number[] = [], idx: number[] = [];
+  for (let j = 0; j < h.nz; j++) for (let i = 0; i < h.nx; i++) { const x = h.x0 + i * h.cell, z = h.z0 + j * h.cell, y = h.h[j * h.nx + i]; pos.push(x, y > 0.02 ? y : -0.3, z); uv.push(x / 5, z / 5); }
+  for (let j = 0; j < h.nz - 1; j++) for (let i = 0; i < h.nx - 1; i++) { const a = j * h.nx + i, q = [a, a + 1, a + h.nx, a + h.nx + 1]; if (q.every((k) => h.h[k] < 0.02)) continue; idx.push(q[0], q[2], q[1], q[1], q[2], q[3]); }
+  hg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); hg.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); hg.setIndex(idx); hg.computeVertexNormals();
+  const hm = new THREE.Mesh(hg, S(T.forestTex(), { overlay: false, macro: 0.35 })); hm.receiveShadow = true; hm.castShadow = true; group.add(hm);
+  return { group, courts };
+}
+
+const SIZE: Record<string, [number, number, number, number]> = { // 长 宽 长向间距 宽向间距
+  basketball: [28, 15, 4, 3], tennis: [23.77, 10.97, 10, 5], badminton: [13.4, 6.1, 2.5, 2], soccer: [0, 0, 0, 0],
+};
+function layCourts(sport: string, p: Poly, out: Court[]) {
+  const key = Object.keys(SIZE).find((k) => sport.split(';')[0] === k); if (!key) return;
+  const o = obb(p[0]);
+  if (key === 'soccer') { if (o.w > 30) out.push({ sport: key, x: o.cx, z: o.cz, ax: o.ax, az: o.az, L: o.w - 5, W: o.h - 5 }); return; }
+  const [L, W, gl, gw] = SIZE[key]; let best: Court[] = [];
+  for (const turn of [false, true]) {
+    const ux = turn ? -o.az : o.ax, uz = turn ? o.ax : o.az, w = turn ? o.h : o.w, h = turn ? o.w : o.h;
+    const nx = Math.max(w >= L ? 1 : 0, Math.floor((w + gl) / (L + gl))), nz = Math.max(h >= W ? 1 : 0, Math.floor((h + gw) / (W + gw))), cur: Court[] = [];
+    for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
+      const a = ((i + 0.5) / nx - 0.5) * w, b = ((j + 0.5) / nz - 0.5) * h, x = o.cx + a * ux - b * uz, z = o.cz + a * uz + b * ux;
+      let ok = true; for (const s of [-1, 1]) for (const t of [-1, 1]) if (!inside(x + (s * L * ux) / 2 - (t * W * uz) / 2, z + (s * L * uz) / 2 + (t * W * ux) / 2, p[0])) ok = false;
+      if (ok) cur.push({ sport: key, x, z, ax: ux, az: uz, L, W });
+    }
+    if (cur.length > best.length) best = cur;
+  }
+  out.push(...best);
+}
+function inside(x: number, z: number, r: Ring) { let c = false; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) if (r[i + 1] > z !== r[j + 1] > z && x < ((r[j] - r[i]) * (z - r[i + 1])) / (r[j + 1] - r[i + 1]) + r[i]) c = !c; return c; }
+
+function courtLines(k: Court, m: Mesher, inner: Mesher) {
+  const P = (a: number, b: number): [number, number] => [k.x + a * k.ax - b * k.az, k.z + a * k.az + b * k.ax];
+  const seg = (a: number, b: number, c: number, d: number, w = 0.06) => m.ribbon(Float32Array.of(...P(a, b), ...P(c, d)), w, 0, 1, false);
+  const rect = (a: number, b: number, c: number, d: number, w = 0.06) => { seg(a, b, c, b, w); seg(c, b, c, d, w); seg(c, d, a, d, w); seg(a, d, a, b, w); };
+  const arc = (cx: number, cz: number, r: number, a0: number, a1: number, w = 0.06) => { const n = 28, o: number[] = []; for (let i = 0; i <= n; i++) { const t = a0 + ((a1 - a0) * i) / n; o.push(...P(cx + Math.cos(t) * r, cz + Math.sin(t) * r)); } m.ribbon(Float32Array.from(o), w, 0, 1, false); };
+  const L = k.L / 2, W = k.W / 2;
+  if (k.sport === 'basketball') {
+    const q = [P(-L, -W), P(L, -W), P(L, W), P(-L, W)].flat(); inner.flat([Float32Array.from(q)], 0, 3);
+    rect(-L, -W, L, W, 0.08); seg(0, -W, 0, W); arc(0, 0, 1.8, 0, Math.PI * 2);
+    for (const s of [-1, 1]) { rect(s * L, -2.45, s * (L - 5.8), 2.45); arc(s * (L - 5.8), 0, 1.8, 0, Math.PI * 2); const c = s > 0 ? Math.PI : 0; arc(s * (L - 1.575), 0, 6.75, c - 1.36, c + 1.36); for (const t of [-1, 1]) seg(s * L, t * 6.6, s * (L - 2.99), t * 6.6); }
+  } else if (k.sport === 'tennis') {
+    rect(-L, -W, L, W, 0.08); for (const t of [-1, 1]) { seg(-L, t * 4.115, L, t * 4.115); seg(t * 6.4, -4.115, t * 6.4, 4.115); } seg(-6.4, 0, 6.4, 0);
+  } else if (k.sport === 'badminton') { rect(-L, -W, L, W); for (const t of [-1, 1]) { seg(-L, t * 2.59, L, t * 2.59); seg(t * 1.98, -W, t * 1.98, W); seg(t * 1.98, 0, t * L, 0); } }
+  else if (k.sport === 'soccer') { rect(-L, -W, L, W, 0.12); seg(0, -W, 0, W, 0.12); arc(0, 0, Math.min(9.15, W * 0.4), 0, Math.PI * 2, 0.12); const pw = Math.min(20.15, W * 0.7), pd = Math.min(16.5, L * 0.3); for (const s of [-1, 1]) { rect(s * L, -pw, s * (L - pd), pw, 0.12); rect(s * L, -pw * 0.45, s * (L - pd * 0.33), pw * 0.45, 0.12); } }
+}

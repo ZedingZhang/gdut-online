@@ -1,0 +1,305 @@
+// 校园地图数据：解码、空间查询（高度 / 碰撞 / 地表类型）和步行寻路。
+import { clamp } from '../util/math';
+
+export type Ring = Float32Array; // x0,z0,x1,z1,...
+export type Poly = Ring[]; // [外环, 内环...]
+export interface Door { x: number; z: number; nx: number; nz: number; y: number }
+export interface Slab { y0: number; y1: number; polys: Poly[] }
+export interface Building {
+  name: string; short: string; kind: string; h: number; fh: number; levels: number; campus: boolean;
+  slabs: Slab[]; roof?: Poly[]; ledge?: Poly[]; doors: Door[]; cx: number; cz: number; box: [number, number, number, number];
+}
+export interface Road { kind: string; w: number; pts: Ring; crossing: boolean; sidewalk: boolean; name: string }
+export interface Area { kind: string; polys: Poly[]; name: string; sport: string }
+export interface Stair { w: number; pts: Ring; y: number[]; lib: boolean }
+export interface MapPoint { k: 'bus' | 'metro' | 'shop'; x: number; z: number; n: string }
+export interface Hill { x0: number; z0: number; nx: number; nz: number; cell: number; h: Float32Array }
+
+export const enum Surf { Grass = 0, Road = 1, Pave = 2, Pitch = 3, Water = 4, Forest = 5, Building = 6, Track = 7 }
+
+const ring = (a: number[]): Ring => Float32Array.from(a, (v) => v / 100);
+const polys = (p: number[][][]): Poly[] => p.map((rs) => rs.map(ring));
+
+export function pointInRing(x: number, z: number, r: Ring): boolean {
+  let c = false;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const zi = r[i + 1], zj = r[j + 1];
+    if (zi > z !== zj > z && x < ((r[j] - r[i]) * (z - zi)) / (zj - zi) + r[i]) c = !c;
+  }
+  return c;
+}
+export function pointInPoly(x: number, z: number, p: Poly): boolean {
+  if (!pointInRing(x, z, p[0])) return false;
+  for (let i = 1; i < p.length; i++) if (pointInRing(x, z, p[i])) return false;
+  return true;
+}
+const boxOf = (r: Ring): [number, number, number, number] => {
+  let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
+  for (let i = 0; i < r.length; i += 2) { a = Math.min(a, r[i]); c = Math.max(c, r[i]); b = Math.min(b, r[i + 1]); d = Math.max(d, r[i + 1]); }
+  return [a, b, c, d];
+};
+
+const CELL = 16;
+/** 线段 + 圆柱的二维碰撞网格，每个障碍带高度区间 */
+export class Collider {
+  private segs: number[] = []; // x0 z0 x1 z1 y0 y1
+  private see: boolean[] = []; // 该线段是否可以被镜头看穿（栏杆、护岸）
+  private circ: number[] = []; // x z r y1
+  private gs = new Map<number, number[]>();
+  private gc = new Map<number, number[]>();
+  private key(cx: number, cz: number) { return (cx + 2048) * 4096 + cz + 2048; }
+  private put(g: Map<number, number[]>, k: number, i: number) { const a = g.get(k); if (a) a.push(i); else g.set(k, [i]); }
+  addSeg(x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, see = false) {
+    const i = this.segs.length; this.segs.push(x0, z0, x1, z1, y0, y1); this.see.push(see);
+    const L = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.ceil(L / 4)); let last = -1;
+    for (let k = 0; k <= n; k++) {
+      const key = this.key(Math.floor((x0 + ((x1 - x0) * k) / n) / CELL), Math.floor((z0 + ((z1 - z0) * k) / n) / CELL));
+      if (key !== last) { const a = this.gs.get(key); if (!a || a[a.length - 1] !== i) this.put(this.gs, key, i); last = key; }
+    }
+  }
+  addRing(r: Ring, y0: number, y1: number) { for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) this.addSeg(r[j], r[j + 1], r[i], r[i + 1], y0, y1); }
+  addLine(r: Ring, y0: number, y1: number, see = false) { for (let i = 2; i < r.length; i += 2) this.addSeg(r[i - 2], r[i - 1], r[i], r[i + 1], y0, y1, see); }
+  addCircle(x: number, z: number, r: number, y1 = 3) { const i = this.circ.length; this.circ.push(x, z, r, y1); this.put(this.gc, this.key(Math.floor(x / CELL), Math.floor(z / CELL)), i); }
+
+  /** 把半径 r 的圆柱推出所有障碍，返回是否发生碰撞 */
+  resolve(p: { x: number; z: number }, y: number, r: number): boolean {
+    let hit = false;
+    for (let it = 0; it < 4; it++) {
+      let moved = false;
+      const cx0 = Math.floor((p.x - r - 0.5) / CELL), cx1 = Math.floor((p.x + r + 0.5) / CELL), cz0 = Math.floor((p.z - r - 0.5) / CELL), cz1 = Math.floor((p.z + r + 0.5) / CELL);
+      for (let cx = cx0; cx <= cx1; cx++) for (let cz = cz0; cz <= cz1; cz++) {
+        const k = this.key(cx, cz), sl = this.gs.get(k), cl = this.gc.get(k), s = this.segs, c = this.circ;
+        if (sl) for (const i of sl) {
+          if (y + 1.65 < s[i + 4] || y + 0.35 > s[i + 5]) continue;
+          const ax = s[i], az = s[i + 1], dx = s[i + 2] - ax, dz = s[i + 3] - az, L2 = dx * dx + dz * dz;
+          const t = L2 > 0 ? clamp(((p.x - ax) * dx + (p.z - az) * dz) / L2) : 0;
+          const ox = p.x - ax - dx * t, oz = p.z - az - dz * t, d2 = ox * ox + oz * oz;
+          if (d2 < r * r) {
+            const d = Math.sqrt(d2);
+            if (d > 1e-5) { p.x += (ox / d) * (r - d + 1e-4); p.z += (oz / d) * (r - d + 1e-4); } else { const L = Math.sqrt(L2) || 1; p.x += (-dz / L) * r; p.z += (dx / L) * r; }
+            moved = hit = true;
+          }
+        }
+        if (cl) for (const i of cl) {
+          if (y > c[i + 3]) continue;
+          const ox = p.x - c[i], oz = p.z - c[i + 1], R = r + c[i + 2], d2 = ox * ox + oz * oz;
+          if (d2 < R * R) { const d = Math.sqrt(d2) || 1e-3; p.x += (ox / d) * (R - d + 1e-4); p.z += (oz / d) * (R - d + 1e-4); moved = hit = true; }
+        }
+      }
+      if (!moved) break;
+    }
+    return hit;
+  }
+  /** 从 a 到 b 的首个墙面交点参数 t（0..1，无遮挡为 1） */
+  ray(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
+    let best = 1;
+    const s = this.segs, rx = bx - ax, rz = bz - az;
+    for (let cx = Math.floor(Math.min(ax, bx) / CELL); cx <= Math.floor(Math.max(ax, bx) / CELL); cx++)
+      for (let cz = Math.floor(Math.min(az, bz) / CELL); cz <= Math.floor(Math.max(az, bz) / CELL); cz++) {
+        const sl = this.gs.get(this.key(cx, cz)); if (!sl) continue;
+        for (const i of sl) {
+          if (this.see[i / 6]) continue;
+          const sx = s[i + 2] - s[i], sz = s[i + 3] - s[i + 1], den = rx * sz - rz * sx; if (Math.abs(den) < 1e-9) continue;
+          const qx = s[i] - ax, qz = s[i + 1] - az, t = (qx * sz - qz * sx) / den, u = (qx * rz - qz * rx) / den;
+          if (t < 0 || t >= best || u < 0 || u > 1) continue;
+          const y = ay + (by - ay) * t;
+          if (y >= s[i + 4] && y <= s[i + 5]) best = t;
+        }
+      }
+    return best;
+  }
+}
+
+/** 角色所处环境的统一接口：校园和室内房间都实现它 */
+export interface Space {
+  collider: Collider;
+  heightAt(x: number, z: number, yRef: number): number;
+  ceilingAt(x: number, z: number, y: number): number;
+  surfaceAt(x: number, z: number, y: number): Surf;
+}
+
+export class Campus implements Space {
+  bounds!: [number, number, number, number];
+  floor = 4.2;
+  ground!: Poly[]; water!: Poly[];
+  banks!: { p: Ring; rail: boolean }[];
+  areas!: Area[]; roads!: Road[]; buildings!: Building[]; stairs!: Stair[];
+  decks!: { y: number; polys: Poly[]; boxes: [number, number, number, number][]; rails: Ring[] }[];
+  canopies!: { polys: Poly[]; lv: number; ly: number; n: string }[];
+  columns!: [number, number, number][]; trees!: [number, number, number, number][];
+  hill!: Hill; lanes!: Ring[]; points!: MapPoint[]; outline!: Ring[];
+  tracks!: { name: string; mid: Ring; lanes: Ring[] }[];
+  collider = new Collider();
+  gn!: Float32Array; adj!: number[][]; // 导航图：节点 xyz / 邻接 [节点, 类型, ...]
+  private surf!: Uint8Array; private sw = 0; private sh = 0;
+  private byName = new Map<string, Building>();
+  private nodeGrid = new Map<number, number[]>();
+
+  static async load(url: string): Promise<Campus> {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`地图数据加载失败 (${res.status})`);
+    const c = new Campus(); c.decode(await res.json()); return c;
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private decode(d: any) {
+    this.bounds = d.bounds; this.floor = d.floor;
+    this.ground = polys(d.ground); this.water = polys(d.water);
+    this.banks = d.banks.map((b: { p: number[]; r?: number }) => ({ p: ring(b.p), rail: !!b.r }));
+    this.areas = d.areas.map((a: { k: string; p: number[][][]; n?: string; sp?: string }) => ({ kind: a.k, polys: polys(a.p), name: a.n ?? '', sport: a.sp ?? '' }));
+    this.roads = d.roads.map((r: { k: string; w: number; p: number[]; x?: number; sw?: number; n?: string }) => ({ kind: r.k, w: r.w / 100, pts: ring(r.p), crossing: !!r.x, sidewalk: !!r.sw, name: r.n ?? '' }));
+    this.decks = d.decks.map((k: { y: number; p: number[][][]; rails: number[][] }) => { const p = polys(k.p); return { y: k.y / 100, polys: p, boxes: p.map((q) => boxOf(q[0])), rails: k.rails.map(ring) }; });
+    this.stairs = d.stairs.map((s: { w: number; p: number[]; y: number[]; lib?: number }) => ({ w: s.w / 100, pts: ring(s.p), y: s.y.map((v) => v / 100), lib: !!s.lib }));
+    this.canopies = d.canopies.map((c: { p: number[][][]; lv: number; ly: number; n?: string }) => ({ polys: polys(c.p), lv: c.lv, ly: c.ly, n: c.n ?? '' }));
+    this.columns = d.columns.map((c: number[]) => [c[0] / 100, c[1] / 100, c[2] / 100]);
+    this.trees = d.trees.map((t: number[]) => [t[0] / 100, t[1] / 100, t[2], t[3] / 100]);
+    this.trees = this.trees.filter(([x, z]) => { const dx = x + 300, dz = z - 273, r = Math.hypot(dx, dz); return !(r < 17 || (r < 75 && (dx - dz) / (r * Math.SQRT2) > 0.86)); }); // 黄岗山顶留一块空地，朝东北（校园方向）开一道视野
+    this.hill = { ...d.hill, h: Float32Array.from(d.hill.h as number[], (v) => v / 100) };
+    this.lanes = d.lanes.map(ring);
+    this.tracks = d.tracks.map((t: { n: string; mid: number[]; ln: number[][] }) => ({ name: t.n, mid: ring(t.mid), lanes: t.ln.map(ring) }));
+    this.points = d.points.map((p: MapPoint) => ({ ...p, x: p.x / 100, z: p.z / 100, n: p.n ?? '' }));
+    this.outline = d.campus.map(ring);
+    this.buildings = d.buildings.map((b: Record<string, never>) => {
+      const r = b as unknown as { k: string; h: number; fh: number; lv: number; c?: number; n?: string; s?: string; sl: { y: number[]; p: number[][][] }[]; rf?: number[][][]; lg?: number[][][]; d?: number[][] };
+      const slabs = r.sl.map((s) => ({ y0: s.y[0] / 100, y1: s.y[1] / 100, polys: polys(s.p) }));
+      let box: [number, number, number, number] = [1e9, 1e9, -1e9, -1e9];
+      for (const p of slabs[slabs.length - 1].polys) { const q = boxOf(p[0]); box = [Math.min(box[0], q[0]), Math.min(box[1], q[1]), Math.max(box[2], q[2]), Math.max(box[3], q[3])]; }
+      const o: Building = {
+        name: (r.n ?? '').replace('广东工业大学大学城校区', '').replace('广东工业大学', ''), short: r.s ?? '', kind: r.k, h: r.h / 100, fh: r.fh / 100, levels: r.lv, campus: !!r.c, slabs,
+        roof: r.rf && polys(r.rf), ledge: r.lg && polys(r.lg), box, cx: (box[0] + box[2]) / 2, cz: (box[1] + box[3]) / 2,
+        doors: (r.d ?? []).map((q) => ({ x: q[0] / 100, z: q[1] / 100, nx: q[2] / 1000, nz: q[3] / 1000, y: q[4] / 100 })),
+      };
+      return o;
+    });
+    for (const b of this.buildings) if (b.name && b.campus) this.byName.set(b.name, b);
+    // 导航图
+    const n = d.graph.n as number[][]; this.gn = new Float32Array(n.length * 3); this.adj = n.map(() => []);
+    n.forEach((p, i) => { this.gn.set([p[0] / 100, p[2] / 100, p[1] / 100], i * 3); const k = this.nkey(p[0] / 100, p[1] / 100); const a = this.nodeGrid.get(k); if (a) a.push(i); else this.nodeGrid.set(k, [i]); });
+    for (const [a, b, w] of d.graph.e as number[][]) { this.adj[a].push(b, w); this.adj[b].push(a, w); }
+    this.buildColliders(); this.rasterSurfaces();
+  }
+  private nkey(x: number, z: number) { return (Math.floor(x / 32) + 512) * 1024 + Math.floor(z / 32) + 512; }
+
+  building(name: string): Building { const b = this.byName.get(name); if (!b) throw new Error('地图里没有建筑：' + name); return b; }
+  hasBuilding(name: string) { return this.byName.has(name); }
+
+  private buildColliders() {
+    const c = this.collider;
+    for (const b of this.buildings) for (const s of b.slabs) for (const p of s.polys) for (const r of p) c.addRing(r, s.y0, s.y1);
+    for (const b of this.buildings) for (const d of b.doors) c.addSeg(d.x + d.nz * 1.4 + d.nx * 0.25, d.z - d.nx * 1.4 + d.nz * 0.25, d.x - d.nz * 1.4 + d.nx * 0.25, d.z + d.nx * 1.4 + d.nz * 0.25, d.y - 0.1, d.y + 2.8); // 门扇突出墙面，别让镜头钻进去
+    for (const b of this.banks) c.addLine(b.p, -3, 1.05, true);
+    for (const d of this.decks) for (const r of d.rails) c.addLine(r, d.y - 0.3, d.y + 1.1, true);
+    for (const [x, z, y] of this.columns) c.addCircle(x, z, 0.26, y - 0.6);
+    for (const [x, z, k, s] of this.trees) c.addCircle(x, z, (k === 1 ? 0.55 : 0.24) * s, 3);
+    for (const s of this.stairs) {
+      const base = Math.min(...s.y);
+      for (let i = 2; i < s.pts.length; i += 2) {
+        const ax = s.pts[i - 2], az = s.pts[i - 1], bx = s.pts[i], bz = s.pts[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 0.05) continue;
+        const nx = (-(bz - az) / L) * s.w * 0.5, nz = ((bx - ax) / L) * s.w * 0.5, ya = s.y[i / 2 - 1], yb = s.y[i / 2], n = Math.max(1, Math.round(L));
+        for (let k = 0; k < n; k++) {
+          if ((i === 2 && k === 0) || (i === s.pts.length - 2 && k === n - 1)) if (n > 2) continue; // 两端各留一米，方便斜着上下楼梯
+          const t0 = k / n, t1 = (k + 1) / n, y = ya + (yb - ya) * (t0 + t1) * 0.5, y0 = y - base < 2.1 ? base - 0.2 : y - 0.4;
+          for (const e of [-1, 1]) c.addSeg(ax + (bx - ax) * t0 + nx * e, az + (bz - az) * t0 + nz * e, ax + (bx - ax) * t1 + nx * e, az + (bz - az) * t1 + nz * e, y0, y + 1.0, true);
+        }
+      }
+    }
+  }
+
+  hillAt(x: number, z: number): number {
+    const h = this.hill, u = (x - h.x0) / h.cell, v = (z - h.z0) / h.cell, i = Math.floor(u), j = Math.floor(v);
+    if (i < 0 || j < 0 || i >= h.nx - 1 || j >= h.nz - 1) return 0;
+    const f = u - i, g = v - j, H = h.h, k = j * h.nx + i;
+    return (H[k] * (1 - f) + H[k + 1] * f) * (1 - g) + (H[k + h.nx] * (1 - f) + H[k + h.nx + 1] * f) * g;
+  }
+  /** 脚下可站立的最高面；yRef 是当前高度，只允许抬升一个台阶 */
+  heightAt(x: number, z: number, yRef: number): number {
+    let best = this.hillAt(x, z);
+    const lim = yRef + 0.65;
+    for (const d of this.decks) {
+      if (d.y > lim || d.y <= best) continue;
+      for (let i = 0; i < d.polys.length; i++) { const b = d.boxes[i]; if (x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && pointInPoly(x, z, d.polys[i])) { best = d.y; break; } }
+    }
+    for (const s of this.stairs) {
+      const p = s.pts, hw = s.w / 2;
+      for (let i = 2; i < p.length; i += 2) {
+        const ax = p[i - 2], az = p[i - 1], dx = p[i] - ax, dz = p[i + 1] - az;
+        if (Math.abs(x - ax - dx / 2) > Math.abs(dx) / 2 + hw + 0.5 || Math.abs(z - az - dz / 2) > Math.abs(dz) / 2 + hw + 0.5) continue;
+        const L2 = dx * dx + dz * dz; if (L2 < 1e-4) continue;
+        const L = Math.sqrt(L2), t = ((x - ax) * dx + (z - az) * dz) / L2;
+        if (t < -0.85 / L || t > 1 + 0.85 / L || Math.abs((x - ax) * dz - (z - az) * dx) / L > hw) continue;
+        const y = s.y[i / 2 - 1] + (s.y[i / 2] - s.y[i / 2 - 1]) * clamp(t);
+        if (y <= lim && y > best) best = y;
+      }
+    }
+    return best;
+  }
+  /** 头顶最近的楼板高度（没有则为无穷大），给镜头避让和雨声遮挡用 */
+  ceilingAt(x: number, z: number, y: number): number {
+    let c = Infinity;
+    for (const d of this.decks) {
+      if (d.y < y + 1.7 || d.y > c) continue;
+      for (let i = 0; i < d.polys.length; i++) { const b = d.boxes[i]; if (x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && pointInPoly(x, z, d.polys[i])) { c = d.y - 0.45; break; } }
+    }
+    for (const b of this.buildings) {
+      if (x < b.box[0] || x > b.box[2] || z < b.box[1] || z > b.box[3]) continue;
+      for (const s of b.slabs) if (s.y0 > y + 1.5 && s.y0 < c && s.polys.some((p) => pointInPoly(x, z, p))) c = s.y0;
+    }
+    return c;
+  }
+  private rasterSurfaces() {
+    const [x0, z0, x1, z1] = this.bounds; this.sw = x1 - x0; this.sh = z1 - z0;
+    const cv = document.createElement('canvas'); cv.width = this.sw; cv.height = this.sh;
+    const g = cv.getContext('2d', { willReadFrequently: true })!;
+    const trace = (r: Ring) => { for (let i = 0; i < r.length; i += 2) (i ? g.lineTo : g.moveTo).call(g, r[i] - x0, r[i + 1] - z0); };
+    const col = (s: Surf) => { g.fillStyle = g.strokeStyle = `rgb(${s * 30},0,0)`; };
+    const fill = (ps: Poly[], s: Surf) => { col(s); g.beginPath(); for (const p of ps) for (const r of p) { trace(r); g.closePath(); } g.fill('evenodd'); };
+    g.fillStyle = '#000'; g.fillRect(0, 0, this.sw, this.sh);
+    const A = (k: string, s: Surf) => { for (const a of this.areas) if (a.kind === k) fill(a.polys, s); };
+    A('forest', Surf.Forest); A('plaza', Surf.Pave); A('parking', Surf.Road);
+    g.lineCap = g.lineJoin = 'round';
+    for (const r of this.roads) { col(['footway', 'pedestrian', 'cycleway', 'steps', 'path'].includes(r.kind) ? Surf.Pave : Surf.Road); g.lineWidth = r.w + 0.6; g.beginPath(); trace(r.pts); g.stroke(); }
+    A('track', Surf.Track); A('pitch', Surf.Pitch); fill(this.water, Surf.Water);
+    for (const b of this.buildings) fill(b.slabs[0].polys, Surf.Building);
+    const px = g.getImageData(0, 0, this.sw, this.sh).data; this.surf = new Uint8Array(this.sw * this.sh);
+    for (let i = 0; i < this.surf.length; i++) this.surf[i] = Math.round(px[i * 4] / 30);
+  }
+  groundSurface(x: number, z: number): Surf {
+    const i = Math.floor(x - this.bounds[0]), j = Math.floor(z - this.bounds[1]);
+    return i < 0 || j < 0 || i >= this.sw || j >= this.sh ? Surf.Building : this.surf[j * this.sw + i];
+  }
+  surfaceAt(x: number, z: number, y: number): Surf { return y > 1 && this.hillAt(x, z) < y - 0.5 ? Surf.Pave : this.groundSurface(x, z); }
+
+  nearestNode(x: number, z: number, y = 0, maxR = 200): number {
+    let best = -1, bd = maxR * maxR; const cx = Math.floor(x / 32), cz = Math.floor(z / 32);
+    for (let r = 0; r <= Math.ceil(maxR / 32); r++) {
+      for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) {
+        if (Math.max(Math.abs(i), Math.abs(j)) !== r) continue;
+        for (const n of this.nodeGrid.get((cx + i + 512) * 1024 + cz + j + 512) ?? []) {
+          const dy = (this.gn[n * 3 + 1] - y) * 5, d = (this.gn[n * 3] - x) ** 2 + (this.gn[n * 3 + 2] - z) ** 2 + dy * dy;
+          if (d < bd) { bd = d; best = n; }
+        }
+      }
+      if (best >= 0 && r * 32 > Math.sqrt(bd)) break;
+    }
+    return best;
+  }
+  /** A* 步行寻路，返回 [x,y,z] 序列 */
+  path(from: number, to: number): [number, number, number][] {
+    if (from < 0 || to < 0) return [];
+    const N = this.adj.length, g = this.gn, cost = new Float32Array(N).fill(Infinity), prev = new Int32Array(N).fill(-1), heap: [number, number][] = [];
+    const h = (n: number) => Math.hypot(g[n * 3] - g[to * 3], g[n * 3 + 2] - g[to * 3 + 2]);
+    const push = (f: number, n: number) => { let i = heap.push([f, n]) - 1; while (i > 0) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+    const pop = () => { const top = heap[0], last = heap.pop()!; if (heap.length) { heap[0] = last; let i = 0; for (;;) { let m = i; const l = i * 2 + 1; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (l + 1 < heap.length && heap[l + 1][0] < heap[m][0]) m = l + 1; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+    cost[from] = 0; push(h(from), from);
+    while (heap.length) {
+      const [f, n] = pop(); if (n === to) break; if (f > cost[n] + h(n) + 1e-3) continue;
+      const a = this.adj[n];
+      for (let k = 0; k < a.length; k += 2) {
+        const m = a[k], d = Math.hypot(g[m * 3] - g[n * 3], (g[m * 3 + 1] - g[n * 3 + 1]) * 1.5, g[m * 3 + 2] - g[n * 3 + 2]) * (a[k + 1] ? 1.15 : 1), c = cost[n] + d;
+        if (c < cost[m]) { cost[m] = c; prev[m] = n; push(c + h(m), m); }
+      }
+    }
+    if (prev[to] < 0 && from !== to) return [];
+    const out: [number, number, number][] = []; for (let n = to; n >= 0; n = prev[n]) out.push([g[n * 3], g[n * 3 + 1], g[n * 3 + 2]]);
+    return out.reverse();
+  }
+}

@@ -1,0 +1,180 @@
+// 游戏主控：循环、交互、时间推进、任务与存档。场所里能做的事在 places.ts，小游戏在 play.ts。
+import * as THREE from 'three';
+import type { Engine } from '../engine/renderer';
+import { QUALITY, type Quality } from '../engine/renderer';
+import type { Input } from '../engine/input';
+import type { Audio } from '../audio/audio';
+import type { UI, MapMark } from '../ui/ui';
+import type { World } from '../world/world';
+import { Surf, type Campus, type Building, type Door } from '../world/campus';
+import { Guide } from '../world/guide';
+import { buildKiosk } from '../world/kiosk';
+import { FollowCam, Player } from '../actors/player';
+import { Human, buildHumanGeometry, type Look } from '../actors/humanoid';
+import { Crowd, umbrella } from '../actors/crowd';
+import { Cat } from '../actors/cat';
+import type { Room } from '../interior/room';
+import { ACHIEVEMENTS, CATS, CHATS, CHATS_CAMO, CHATS_NIGHT, CHATS_RAIN, MAJORS, SPOTS, WEEKDAYS, COURSES, type CatDef } from './data';
+import { GameState, TIME_SCALE, hhmm, weekOf, weekday, type SaveData } from './state';
+import { DONE, PEOPLE, QUESTS, lookOf, questOf, type PersonDef } from './quests';
+import { Play } from './play';
+import { Places } from './places';
+import { clamp, dampAngle, pick } from '../util/math';
+
+type V3 = [number, number, number];
+export interface Person { def: PersonDef; h: Human; x: number; y: number; z: number; yaw: number }
+interface Act { d: number; label: string; run: () => void | Promise<void>; key?: string }
+export interface Settings { quality: Quality; volume: number; music: number; sens: number }
+const SKEY = 'gdut-day-settings';
+export const loadSettings = (): Settings => { const d: Settings = { quality: 'high', volume: 0.8, music: 0.5, sens: 1 }; try { return { ...d, ...(JSON.parse(localStorage.getItem(SKEY) ?? '{}') as Partial<Settings>) }; } catch { return d; } };
+
+export class Game {
+  s!: GameState; player!: Player; cam: FollowCam; crowd: Crowd; people: Person[] = []; cats: { def: CatDef; cat: Cat }[] = []; play: Play; places: Places; guide: Guide; room: Room | null = null; roomPeople: Human[] = [];
+  time = 0; running = false; doing = false; settings: Settings; courier: V3; cardPos: V3; private card: THREE.Mesh; private parcel: THREE.Mesh; private umb: THREE.Group; private nav: { x: number; y: number; z: number; name: string } | null = null; route: V3[] = []; private routeT = 0; private hudT = 0; private saveT = 0; private photo = false; private finder: HTMLElement | null = null; private fov = 58; private sheltered = false; private shelterT = 0; private warned: Record<string, number> = {}; private roadD = 99; private back: { x: number; y: number; z: number; yaw: number } | null = null; titleCam = true; titleHour = 17.7; private lastBell = -1; private shotReq = false; private idle = 0; private held = false;
+
+  constructor(readonly engine: Engine, readonly input: Input, readonly ui: UI, readonly audio: Audio, readonly campus: Campus, readonly world: World) {
+    this.settings = loadSettings(); this.cam = new FollowCam(engine.camera); this.crowd = new Crowd(campus, world.props, QUALITY.high.crowd); world.scene.add(this.crowd.group); this.play = new Play(this); this.places = new Places(this); this.guide = new Guide(campus); world.scene.add(this.guide.group); this.guide.group.visible = false;
+    const node = (x: number, z: number): V3 => { const n = campus.nearestNode(x, z), g = campus.gn; return [g[n * 3], g[n * 3 + 1], g[n * 3 + 2]]; }, dry = (x: number, z: number): V3 => { for (let r = 0; r < 60; r += 1.5) for (let a = 0; a < 12; a++) { const p = { x: x + Math.cos(a / 1.9) * r, z: z + Math.sin(a / 1.9) * r }, s = campus.groundSurface(p.x, p.z); if (s !== Surf.Grass && s !== Surf.Pave && s !== Surf.Forest) continue; const q = { ...p }; if (campus.collider.resolve(q, 0, 0.5)) continue; return [p.x, campus.hillAt(p.x, p.z), p.z]; } return node(x, z); };
+    const pt = campus.points.find((p) => p.n.includes('菜鸟')); this.courier = node(pt?.x ?? -445, pt?.z ?? 103); this.cardPos = dry(262, 60); world.scene.add(buildKiosk(campus, this.courier[0], this.courier[2]));
+    for (const def of PEOPLE) { const h = new Human(buildHumanGeometry(lookOf(def)), def.look.height ?? 1); h.action = def.act; let p: V3, yaw = def.yaw; if (def.id === 'coach') { const s = this.play.start; p = [s.x + Math.cos(s.yaw) * 5.2, 0, s.z - Math.sin(s.yaw) * 5.2]; yaw = s.yaw - Math.PI / 2; } else if (def.id === 'drill') { const f = this.play.field; p = [f.x + 1, 0, f.z + 7]; yaw = Math.PI; } else p = def.exact ? [def.x, 0, def.z] : dry(...((n) => [n[0] + 1.3, n[2] + 0.8] as [number, number])(node(def.x, def.z))); h.group.position.set(...p); h.group.rotation.y = yaw; world.scene.add(h.group); this.people.push({ def, h, x: p[0], y: p[1], z: p[2], yaw }); }
+    for (const def of CATS) { const cat = new Cat(def.col[0], def.col[1], def.id === 'tabby' || def.id === 'orange'), p = dry(def.x, def.z); cat.group.position.set(...p); cat.group.rotation.y = def.x; world.scene.add(cat.group); this.cats.push({ def, cat }); }
+    this.card = new THREE.Mesh(new THREE.BoxGeometry(0.086, 0.004, 0.054), new THREE.MeshStandardMaterial({ color: 0xc4283a, emissive: 0x9e1626, emissiveIntensity: 0.8 })); this.card.position.set(this.cardPos[0], this.cardPos[1] + 0.12, this.cardPos[2]); this.card.scale.setScalar(2.2); this.card.visible = false; world.scene.add(this.card);
+    this.parcel = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.3, 0.32), new THREE.MeshStandardMaterial({ color: 0xb98a55, roughness: 0.9 })); this.parcel.position.set(0, 1.08, 0.36); this.parcel.castShadow = true; this.umb = umbrella(1); this.umb.visible = false;
+    world.water.hide.push(this.crowd.group, this.guide.group); this.applySettings();
+  }
+  get majorName() { return MAJORS[this.s.d.major].name; }
+  get outdoors() { return !this.room; }
+
+  // ---------------------------------------------------------------- 开始与存档
+  begin(d: SaveData, fresh: boolean) {
+    this.s = new GameState(d); this.setLook(d.look); this.leaveRoom(true); const [x, y, z, yaw] = d.pos; this.player.place(x, y, z, yaw); this.cam.pitch = 0.16; this.cam.face(yaw, this.player); this.titleCam = false; this.running = true; this.world.sky.weather = d.weather; this.crowd.populate(x, z, d.hour, d.day, d.weather === 'rain'); this.route = []; this.nav = null; this.ui.showHud(true); this.refreshCarry(); this.lastBell = -1;
+    if (fresh) { this.startQuest('enrol', false); setTimeout(() => this.ui.banner('报到日', '广东工业大学 · 大学城校区'), 500); } else this.ui.toast(`欢迎回来，${d.name}`);
+  }
+  setLook(look: Look) { const h = this.player.human; h.mesh.geometry.dispose(); h.mesh.geometry = buildHumanGeometry(look); h.group.scale.setScalar(look.height); }
+  createPlayer(look: Look) { this.player = new Player(this.campus, look); this.world.scene.add(this.player.human.group); const g = this.player.human.group; g.add(this.umb, this.parcel); this.parcel.visible = false; this.player.onStep = (run) => { const p = this.player.pos, s = this.room ? Surf.Building : this.campus.surfaceAt(p.x, p.z, p.y); this.audio.step(s, run, !this.room && !this.sheltered && this.world.sky.wet.uWet.value > 0.4); }; this.player.onLand = () => this.audio.land(); this.player.extraCollide = (p, y, r) => { if (this.room) return; this.crowd.collide(p, y, r); this.world.traffic.collide(p, y, r); for (const q of this.people) if (q.h.group.visible && Math.abs(q.y - y) < 1.5) { const dx = p.x - q.x, dz = p.z - q.z, d = Math.hypot(dx, dz), R = r + 0.25; if (d < R && d > 1e-3) { p.x += (dx / d) * (R - d); p.z += (dz / d) * (R - d); } } }; }
+  save(silent = true) { if (!this.s) return; const p = this.back ?? { x: this.player.pos.x, y: this.player.pos.y, z: this.player.pos.z, yaw: this.player.yaw }; this.s.d.pos = [p.x, p.y, p.z, p.yaw]; this.s.d.weather = this.world.sky.weather; const ok = this.s.save(); if (!silent || !ok) this.ui.toast(ok ? '进度已保存' : '浏览器存储空间不足，没能保存', ok ? 'good' : 'bad'); }
+  applySettings() { const s = this.settings; if (this.engine.quality !== s.quality) this.engine.setQuality(s.quality); this.world.applyQuality(); this.engine.resize(); this.crowd.setMax(QUALITY[s.quality].crowd); this.audio.setVolume(s.volume, s.music); this.input.sensitivity = s.sens; try { localStorage.setItem(SKEY, JSON.stringify(s)); } catch { /* 隐私模式下不保存设置 */ } }
+
+  // ---------------------------------------------------------------- 任务、成就、钱
+  questStep(id: string): number | undefined { return this.s.d.quests[id]; }
+  startQuest(id: string, note = true) { if (this.s.d.quests[id] !== undefined) return; this.s.d.quests[id] = 0; const q = questOf(id); if (!this.s.d.tracked || this.s.d.quests[this.s.d.tracked] === DONE) this.s.d.tracked = id; if (note) { this.audio.quest(); this.ui.toast(`新任务：${q.title}`, 'good'); } this.route = []; this.routeT = 0; }
+  advance(id: string) { const d = this.s.d, q = questOf(id), n = (d.quests[id] ?? 0) + 1; this.route = []; this.routeT = 0; if (n >= q.steps.length) { d.quests[id] = DONE; this.audio.quest(); this.ui.banner('任务完成', q.title); if (d.tracked === id) d.tracked = ''; q.done(this); if (!d.tracked) d.tracked = QUESTS.find((k) => d.quests[k.id] !== undefined && d.quests[k.id] !== DONE)?.id ?? ''; } else { d.quests[id] = n; this.audio.good(); this.ui.toast(q.steps[n].text(this)); } this.refreshCarry(); this.save(); }
+  achieve(id: string) { if (this.s.d.ach.includes(id)) return; this.s.d.ach.push(id); const a = ACHIEVEMENTS.find((x) => x.id === id)!; this.audio.quest(); this.ui.toast(`成就达成：${a.name}（${a.desc}）`, 'good'); }
+  /** 正数为支出，负数为收入；余额不足返回 false */
+  pay(v: number, what: string): boolean { if (v > 0 && this.s.d.money < v) { this.ui.toast('校园卡余额不足', 'bad'); this.audio.bad(); return false; } this.s.d.money = Math.round((this.s.d.money - v) * 10) / 10; this.audio.coin(); this.ui.toast(`${what}：${v > 0 ? '−' : '+'}¥${Math.abs(v)}`); return true; }
+  refreshCarry() { this.parcel.visible = this.questStep('parcel') === 1; this.card.visible = this.questStep('card') === 0; }
+
+  // ---------------------------------------------------------------- 时间
+  /** 推进 h 小时，处理途中错过的课 */
+  async skipHours(h: number, act: 'normal' | 'rest' | 'study' | 'sleep' | 'run') { const d = this.s.d; this.s.drain(h, act); d.hour += h; this.rollDay(); this.checkMissed(); }
+  async skipTo(hour: number, act: 'normal' | 'rest' | 'study' | 'sleep' | 'run', text: string) { const h = Math.max(0, hour - this.s.d.hour); await this.ui.fade(`${text}\n${hhmm(hour)}`, async () => { await this.skipHours(h, act); if (this.outdoors) this.repopulate(); }, 500); }
+  repopulate() { const p = this.player.pos; this.crowd.populate(p.x, p.z, this.s.d.hour, this.s.d.day, this.world.sky.weather === 'rain'); }
+  private rollDay() { const d = this.s.d; while (d.hour >= 24) { d.hour -= 24; d.day++; this.lastBell = -1; } }
+  private checkMissed() { const d = this.s.d; for (const day of [d.day - 1, d.day]) for (const c of this.s.classesOn(day)) if (!this.s.marked(c) && (day < d.day || d.hour >= c.start + 0.5)) { if (this.play.busy && c.id === 'pe') continue; this.s.mark(c, 'absent', 0); this.s.add('mood', -6); this.ui.toast(`缺勤：${COURSES[c.id].name}`, 'bad'); } }
+  rollWeather() { const r = Math.random(), w = r < 0.58 ? 'sunny' : r < 0.82 ? 'cloudy' : 'rain'; this.world.sky.weather = w; this.s.d.weather = w; }
+  /** 睡到第二天早上 */
+  async sleep(hour = 7) { const d = this.s.d, late = d.hour < 6 ? d.hour + 24 : d.hour, h = 24 + hour - late; await this.ui.fade('晚安', async () => { this.s.drain(Math.min(h, 9), 'sleep'); if (h < 6) { this.s.add('energy', -(6 - h) * 9); this.s.add('mood', -8); } if (d.hour >= 6) d.day++; d.hour = hour; this.lastBell = -1; this.checkMissed(); this.rollWeather(); if (weekday(d.day) === 0) this.pay(-350, '这周的生活费'); }, 1100); this.ui.banner(`${WEEKDAYS[weekday(d.day)]}`, `第 ${weekOf(d.day)} 周 · ${hhmm(d.hour)}`); if (this.questStep('enrol') === 5) this.advance('enrol'); this.save(); if (weekday(d.day) === 0 && d.day > 0) await this.places.weekReport(weekOf(d.day)); }
+  /** 体力耗尽：醒来在校医院 */
+  private async collapse(text: string) { if (this.doing) return; this.doing = true; this.play.stop(); await this.ui.fade(text, async () => { this.leaveRoom(true); this.player.setRiding(false); const d = this.campus.building('校医院').doors[0]; this.player.place(d.x + d.nx * 1.8, d.y, d.z + d.nz * 1.8, Math.atan2(d.nx, d.nz)); this.cam.face(this.player.yaw, this.player); await this.skipHours(3, 'rest'); this.s.d.energy = Math.max(this.s.d.energy, 45); this.s.d.sat = Math.max(this.s.d.sat, 35); this.s.add('mood', -12); this.repopulate(); }, 1200); this.pay(Math.min(20, this.s.d.money), '校医院葡萄糖'); await this.ui.talk('校医', ['醒啦？低血糖加疲劳，被同学扶过来的。', '年轻也不能这么熬，按时吃饭，按时睡觉。']); this.doing = false; }
+
+  // ---------------------------------------------------------------- 进出房间
+  enterRoom(r: Room, door: Door) { const bp = { x: door.x + door.nx * 2, z: door.z + door.nz * 2 }; this.campus.collider.resolve(bp, door.y, 0.35); this.back = { x: bp.x, y: door.y, z: bp.z, yaw: Math.atan2(door.nx, door.nz) }; this.leaveRoom(false); this.player.setRiding(false); this.room = r; r.scene.add(this.player.human.group); this.player.space = r; this.umb.visible = false; this.player.human.hold = this.parcel.visible ? 2 : 0; const sp = { x: r.spawn.x, z: r.spawn.z }; r.collider.resolve(sp, 0, 0.35); this.player.place(sp.x, r.heightAt(sp.x, sp.z), sp.z, r.spawn.yaw); this.cam.pitch = 0.18; this.cam.face(r.spawn.yaw, this.player, 1.8); }
+  leaveRoom(restore: boolean) { const r = this.room; if (!r) return; this.room = null; for (const h of this.roomPeople) r.scene.remove(h.group); this.roomPeople = []; this.world.scene.add(this.player.human.group); this.player.space = this.campus; this.player.human.action = 'move'; this.player.frozen = false; r.dispose(); if (restore && this.back) { const b = this.back; this.player.place(b.x, b.y, b.z, b.yaw); this.cam.pitch = 0.16; this.cam.face(b.yaw, this.player); } this.back = null; }
+  async exitRoom() { await this.ui.fade('', () => { this.leaveRoom(true); this.repopulate(); }); }
+
+  // ---------------------------------------------------------------- 导航
+  target(): { p: V3; name: string } | null {
+    if (this.nav) return { p: [this.nav.x, this.nav.y, this.nav.z], name: this.nav.name }; const c = this.s.nextClass(), d = this.s.d; if (c && d.enrolled && c.start - d.hour < 0.9) { const p = this.classPos(c.place); if (p) return { p, name: `${COURSES[c.id].name} · ${c.place}` }; }
+    const id = d.tracked; if (id && d.quests[id] !== undefined && d.quests[id] !== DONE) { const st = questOf(id).steps[d.quests[id]], p = st?.at?.(this); if (p) return { p, name: questOf(id).title }; } return null;
+  }
+  classPos(place: string): V3 | null { if (place === '中心体育场') { const c = this.people.find((p) => p.def.id === 'coach')!; return [c.x, 0, c.z]; } if (!this.campus.hasBuilding(place)) return null; const d = this.campus.building(place).doors[0]; return [d.x + d.nx * 1.4, d.y, d.z + d.nz * 1.4]; }
+  setNav(x: number, z: number, name: string) { const n = this.campus.nearestNode(x, z), g = this.campus.gn; if (n < 0) return; const exact = Math.hypot(g[n * 3] - x, g[n * 3 + 2] - z) < 9; this.nav = { x: exact ? x : g[n * 3], y: g[n * 3 + 1], z: exact ? z : g[n * 3 + 2], name }; this.route = []; this.routeT = 0; this.ui.toast(`目的地：${name}`); }
+  clearNav() { this.nav = null; this.route = []; this.routeT = 0; }
+  private updateRoute(dt: number) {
+    const t = this.target(), p = this.player.pos; if (!t) { this.route = []; return null; } if (this.nav && Math.hypot(this.nav.x - p.x, this.nav.z - p.z) < 3.2) { this.ui.toast(`已到达：${this.nav.name}`, 'good'); this.clearNav(); return null; }
+    this.routeT -= dt; const r = this.route; let off = 1e9; if (r.length > 1) { let bi = 0; for (let i = 0; i < Math.min(r.length - 1, 14); i++) { const [ax, , az] = r[i], dx = r[i + 1][0] - ax, dz = r[i + 1][2] - az, L2 = dx * dx + dz * dz || 1, k = clamp(((p.x - ax) * dx + (p.z - az) * dz) / L2), d = Math.hypot(p.x - ax - dx * k, p.z - az - dz * k) + Math.abs(r[i][1] + (r[i + 1][1] - r[i][1]) * k - p.y) * 2; if (d < off) { off = d; bi = i + (k > 0.98 ? 1 : 0); } } if (bi > 0) r.splice(0, bi); }
+    if (this.routeT <= 0 && (off > 9 || r.length < 2 || Math.hypot(r[r.length - 1][0] - t.p[0], r[r.length - 1][2] - t.p[2]) > 1)) { this.routeT = 1.2; const path = this.campus.path(this.campus.nearestNode(p.x, p.z, p.y), this.campus.nearestNode(t.p[0], t.p[2], t.p[1])); this.route = path.length ? [...path, t.p] : [[p.x, p.y, p.z], t.p]; }
+    return t;
+  }
+
+  // ---------------------------------------------------------------- 交互
+  private outdoorActs(): Act[] {
+    const p = this.player.pos, out: Act[] = [], add = (x: number, z: number, r: number, label: string, run: () => void | Promise<void>, y = 0, bias = 0) => { const d = Math.hypot(x - p.x, z - p.z); if (d < r && Math.abs(y - p.y) < 1.4) out.push({ d: d + bias, label, run }); };
+    if (this.player.riding) { if (Math.abs(this.player.speed) < 5) return [{ d: 0, label: '下车还车', run: () => this.dismount() }]; return []; }
+    for (const b of this.campus.buildings) { if (!b.campus || Math.abs(b.cx - p.x) > 110 || Math.abs(b.cz - p.z) > 110) continue; for (const d of b.doors) { const x = d.x + d.nx, z = d.z + d.nz; if (Math.hypot(x - p.x, z - p.z) < 2.6) { const a = this.places.door(b, d); if (a) add(x, z, 2.6, a.label, a.run, d.y); } } }
+    for (const q of this.people) if (q.h.group.visible) add(q.x, q.z, 2.3, `和${q.def.name}交谈`, () => { this.player.yaw = Math.atan2(q.x - p.x, q.z - p.z); return q.def.talk(this); }, q.y, -0.6);
+    for (const c of this.cats) { const g = c.cat.group.position; add(g.x, g.z, 1.9, this.s.d.cats.includes(c.def.id) ? `摸摸${c.def.name}` : '蹲下来摸摸猫', () => this.petCat(c), g.y, -0.5); }
+    if (this.card.visible) add(this.cardPos[0], this.cardPos[2], 1.9, '捡起校园卡', () => { this.player.human.action = 'pet'; setTimeout(() => { this.player.human.action = 'move'; this.card.visible = false; this.advance('card'); }, 700); }, this.cardPos[1], -1);
+    if (this.questStep('parcel') === 0) add(this.courier[0], this.courier[2], 4, '取包裹', async () => { await this.ui.talk('驿站店员', ['取件码？……好，三号架，这个大箱子，拿稳。']); this.advance('parcel'); }, this.courier[1], -1);
+    for (const h of this.world.props.hoops) { const x = h.x + h.dx * 3, z = h.z + h.dz * 3; if (this.world.sky.rain < 0.5) add(x, z, 3.4, '投篮练习（10 球）', () => this.play.hoops(h), 0, 0.5); }
+    for (const r of this.world.props.racks) add(r.x, r.z, 2.9, '扫码骑单车 ¥1.5', () => this.mount(), 0, 0.4); for (const b of this.world.props.benches) add(b.x, b.z, 1.6, '坐下休息', () => this.places.bench(b), b.y, 0.3); for (const s of this.world.props.stops) add(s.x, s.z, 3.6, `在${s.name}等公交`, () => this.places.bus(s), 0, 0.2);
+    const w = this.crowd.nearest(p.x, p.y, p.z, 1.9); if (w && !w.hello) out.push({ d: Math.hypot(w.x - p.x, w.z - p.z) + 0.7, label: '打个招呼', run: () => { w.hello = 2.6; const h = this.s.d.hour, rain = this.world.sky.rain > 0.5; this.player.human.action = 'wave'; setTimeout(() => { if (this.player.human.action === 'wave') this.player.human.action = 'move'; }, 1100); this.ui.toast(`同学：${pick(w.camo ? CHATS_CAMO : rain ? CHATS_RAIN : h > 20.5 || h < 5 ? CHATS_NIGHT : CHATS)}`); this.s.xp('social', 0.6); this.s.add('mood', 0.8); } });
+    return out;
+  }
+  mount() { if (!this.pay(1.5, '共享单车')) return; this.player.setRiding(true); this.audio.bikeBell(); if (!this.s.d.flags.rideTip) { this.s.d.flags.rideTip = 1; this.ui.toast('W 踩踏，A/D 转向，Shift 加速，B 打铃，E 下车'); } }
+  dismount() { this.player.setRiding(false); this.ui.toast('已锁车'); }
+  private async petCat(c: { def: CatDef; cat: Cat }) { const h = this.player.human, g = c.cat.group.position; this.player.yaw = Math.atan2(g.x - this.player.pos.x, g.z - this.player.pos.z); this.player.frozen = true; h.action = 'pet'; c.cat.happy = 4; this.audio.meow(); await this.ui.wait(1700); this.s.add('mood', 6); const fed = (this.s.d.bag.catfood ?? 0) > 0; if (fed) { this.s.d.bag.catfood--; this.s.add('mood', 6); this.ui.toast('喂了一根猫条，它蹭了蹭你'); } await this.ui.wait(700); this.player.frozen = false; h.action = 'move'; if (!this.s.d.cats.includes(c.def.id)) { this.s.d.cats.push(c.def.id); this.ui.banner(c.def.name, c.def.line); this.s.xp('social', 3); if (this.s.d.cats.length >= CATS.length) this.achieve('cats'); this.save(); } }
+  private roomActs(): Act[] {
+    const r = this.room!, p = this.player.pos, out: Act[] = []; for (const s of r.spots) { const d = Math.hypot(s.x - p.x, s.z - p.z); if (d < s.r) out.push({ d, label: s.label, run: () => this.places.roomAct(s.act) }); } const seat = this.places.seatNear(p.x, p.z); if (seat) out.push({ d: Math.hypot(seat.x - p.x, seat.z - p.z) + 0.15, label: this.places.seatLabel(), run: () => this.places.sit(seat) }); return out;
+  }
+  private async exec(a: Act) { this.doing = true; this.ui.prompt(null); try { await a.run(); } catch (e) { console.error(e); this.ui.toast('这个操作出错了，已取消', 'bad'); this.player.frozen = false; } this.doing = false; }
+
+  // ---------------------------------------------------------------- 拍照
+  private spotInView(): (typeof SPOTS)[number] | null { const c = this.engine.camera; let best: (typeof SPOTS)[number] | null = null, bd = 0.62; for (const s of SPOTS) { const d = Math.hypot(s.x - c.position.x, s.z - c.position.z); if (d > s.far) continue; const v = new THREE.Vector3(s.x, s.ty, s.z).project(c); if (d > s.r * 0.6 && (v.z > 1 || Math.abs(v.x) > 0.75 || Math.abs(v.y) > 0.95)) continue; const k = Math.max(0, d - s.r) / (d || 1), t = this.campus.collider.ray(c.position.x, c.position.y, c.position.z, c.position.x + (s.x - c.position.x) * k, c.position.y + (s.ty - c.position.y) * k, c.position.z + (s.z - c.position.z) * k); if (t < 0.97) continue; const q = d > s.r * 0.6 ? Math.hypot(v.x, v.y * 0.6) : 0.5; if (q < bd) { bd = q; best = s; } } return best; }
+  private togglePhoto(on: boolean) { this.photo = on; this.ui.showHud(!on); this.player.frozen = on; this.player.human.action = 'move'; if (on) { this.fov = 58; this.finder = this.ui.overlay('finder', '<div><p class="hit"></p>左键 / 空格 拍照　滚轮变焦　F 收起相机</div>'); this.audio.open(); } else { this.finder?.remove(); this.finder = null; } }
+  private updatePhoto(dt: number) { const i = this.input, c = this.engine.camera, p = this.player; void dt; this.fov = clamp(this.fov * Math.pow(1.08, i.wheel), 16, 80); this.cam.yaw -= i.dx * 0.0024 * i.sensitivity * (this.fov / 58); this.cam.pitch = clamp(this.cam.pitch + i.dy * 0.0024 * i.sensitivity * (this.fov / 58), -1.2, 1.2); const y = this.cam.yaw, q = Math.cos(this.cam.pitch); c.position.set(p.pos.x + Math.sin(y) * 0.25, p.pos.y + 1.62 * p.human.group.scale.y, p.pos.z + Math.cos(y) * 0.25); c.lookAt(c.position.x + Math.sin(y) * q, c.position.y - Math.sin(this.cam.pitch), c.position.z + Math.cos(y) * q); c.fov = this.fov; c.updateProjectionMatrix(); c.updateMatrixWorld(); p.human.group.visible = false; const s = this.outdoors ? this.spotInView() : null; (this.finder!.querySelector('.hit') as HTMLElement).textContent = s ? `${s.name}${this.s.d.spots.includes(s.id) ? '（已打卡）' : ''}` : ''; if (i.hit('Mouse0') || i.hit('Space')) this.shotReq = true; if (i.hit('KeyF') || i.hit('Escape')) { this.togglePhoto(false); c.fov = 58; c.updateProjectionMatrix(); this.cam.snap(); } }
+  /** 必须紧跟在渲染之后调用，此时画布内容还在 */
+  private capture() { this.shotReq = false; const src = this.engine.renderer.domElement, cv = document.createElement('canvas'); cv.width = 480; cv.height = 300; const g = cv.getContext('2d')!, k = Math.min(src.width / 480, src.height / 300), w = 480 * k, h = 300 * k; g.drawImage(src, (src.width - w) / 2, (src.height - h) / 2, w, h, 0, 0, 480, 300); const s = this.outdoors ? this.spotInView() : null, d = this.s.d; d.photos.push({ spot: s?.id ?? null, day: d.day, hour: d.hour, img: cv.toDataURL('image/jpeg', 0.72) }); while (d.photos.length > 24) d.photos.shift(); this.audio.shutter(); const f = this.ui.overlay('flash', ''); setTimeout(() => f.remove(), 480); this.s.add('mood', 1);
+    if (s?.id === 'lake' && this.world.sky.night > 0.7) this.achieve('night'); if (s && !d.spots.includes(s.id)) { d.spots.push(s.id); this.ui.banner(s.name, `校园打卡 ${d.spots.length} / ${SPOTS.length}`); this.audio.good(); this.s.add('mood', 5); if (d.spots.length >= 5) this.achieve('photo5'); if (d.spots.length >= 10) this.achieve('photo10'); } else this.ui.toast('照片已存进手机相册'); this.save(); }
+
+  /** 鼠标锁定被 Esc 解除：浏览器此时不会送来 Esc 按键，要在这里接手 */
+  lockLost() { if (!this.running || this.ui.busy || this.doing || this.play.busy) return; if (this.photo) { this.togglePhoto(false); this.engine.camera.fov = 58; this.engine.camera.updateProjectionMatrix(); this.cam.snap(); } else this.places.pause(); }
+
+  // ---------------------------------------------------------------- 主循环
+  private marks(): MapMark[] { const m: MapMark[] = [], d = this.s.d; for (const p of this.people) if (p.h.group.visible && ['photo', 'cat', 'rain', 'ball'].includes(p.def.id)) { const q = { photo: 'photo', cat: 'cats', rain: 'card', ball: 'hoop' }[p.def.id as 'photo']; if (d.quests[q] === undefined && d.enrolled) m.push({ x: p.x, z: p.z, icon: '!', col: '#c9953c' }); } const t = this.target(); if (t) m.push({ x: t.p[0], z: t.p[2], icon: '●', col: '#c4283a', label: t.name }); return m; }
+  openMap() { const p = this.back ?? this.player.pos, places = this.campus.buildings.filter((b) => b.campus && b.doors.length).map((b) => ({ name: b.name, x: b.doors[0].x + b.doors[0].nx * 1.4, z: b.doors[0].z + b.doors[0].nz * 1.4 })), extra = [{ name: '工大广场（正门）', x: 357, z: 455 }, { name: '中心体育场跑道', x: this.play.start.x, z: this.play.start.z }, { name: 'A 区篮球场', x: -92, z: 6 }, { name: '菜鸟驿站', x: this.courier[0], z: this.courier[2] }, { name: '漠阳园', x: -15, z: -613 }, { name: '黄岗山顶', x: -300, z: 273 }, { name: '军训场', x: this.play.field.x, z: this.play.field.z }], order = ['图书馆', '教学', '号大教室', '工学', '实验', '饭堂', '食堂', '服务中心', '东区', '西']; const rank = (n: string) => { const i = order.findIndex((o) => n.includes(o)); return i < 0 ? 6.5 : i; }; const num = (n: string) => { const m = /[一二三四五六七八九十]+/.exec(n)?.[0] ?? '', D = '一二三四五六七八九', v = (c: string) => D.indexOf(c) + 1; const i = m.indexOf('十'); return i < 0 ? v(m) : (i ? v(m[0]) : 1) * 10 + v(m.slice(i + 1)); }; places.sort((a, b) => rank(a.name) - rank(b.name) || num(a.name) - num(b.name)); this.ui.bigmap(p.x, p.z, this.player.yaw, this.marks(), [...extra, ...places], this.route, (x, z, n) => this.setNav(x, z, n), () => this.clearNav(), '地图数据 © OpenStreetMap 贡献者（ODbL）'); }
+
+  private hud(t: { p: V3; name: string } | null) {
+    const d = this.s.d, c = this.s.nextClass(), W = { sunny: this.world.sky.night > 0.6 ? '晴夜' : '晴', cloudy: '多云', rain: '下雨' }[this.world.sky.weather]; let next: { text: string; hot: boolean } | null = null; if (d.enrolled && c) { const m = Math.round((c.start - d.hour) * 60); next = { text: `${hhmm(c.start)} ${COURSES[c.id].name} · ${c.place} ${c.room}${m > 0 ? `　还有 ${m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : `${m} 分钟`}` : '　已开始上课！'}`, hot: m < 25 }; }
+    const id = d.tracked, n = id ? d.quests[id] : undefined, st = id && n !== undefined && n !== DONE ? questOf(id).steps[n] : null; let len = 0; if (t && this.outdoors) { let [ax, az] = [this.player.pos.x, this.player.pos.z]; for (const q of this.route) { len += Math.hypot(q[0] - ax, q[2] - az); ax = q[0]; az = q[2]; } } const dist = t ? (this.outdoors ? `${Math.round(len)} 米` : '') : '';
+    this.ui.hud({ time: hhmm(d.hour), date: `${d.day ? `第 ${weekOf(d.day)} 周 ` : ''}${d.day ? WEEKDAYS[weekday(d.day)] : '报到日'} · ${W}`, next, quest: st ? { title: questOf(id).title, step: st.text(this), dist: t && t.name === questOf(id).title ? dist : '' } : null, sat: d.sat, energy: d.energy, mood: d.mood, money: d.money, stamina: this.player.stamina, exhausted: this.player.exhausted, keys: this.idle > 7 || !d.enrolled ? '<kbd>WASD</kbd>移动<kbd>Shift</kbd>跑<kbd>M</kbd>地图<kbd>Tab</kbd>手机<kbd>F</kbd>相机<kbd>Esc</kbd>菜单' : '<kbd>M</kbd>地图<kbd>Tab</kbd>手机<kbd>F</kbd>相机' });
+    if (this.outdoors) this.ui.minimap(this.player.pos.x, this.player.pos.z, this.cam.yaw, this.player.yaw, this.marks(), this.route, t ? `${t.name}　${dist}` : this.whereAmI()); else this.ui.minimap(this.back!.x, this.back!.z, this.cam.yaw, this.player.yaw, this.marks(), [], this.room!.title);
+  }
+  private whereAmI() { const p = this.player.pos; let best = '大学城校区', bd = 55; for (const b of this.campus.buildings) if (b.campus) { const d = Math.hypot(Math.max(b.box[0] - p.x, 0, p.x - b.box[2]), Math.max(b.box[1] - p.z, 0, p.z - b.box[3])); if (d < bd) { bd = d; best = b.name + '附近'; } } return best; }
+
+  tick(dt: number) {
+    const s = this.s, d = s.d, p = this.player, i = this.input, held = this.held; this.held = this.ui.busy || this.doing; // 刚关掉窗口的那一帧不响应按键，免得 Esc、空格连着触发
+    const free = !held && !this.ui.busy && !this.doing && !this.play.busy && !this.photo; this.idle = i.dx || i.dy || i.keys.size ? 0 : this.idle + dt;
+    // 时间
+    if (!this.ui.busy) { const h = (dt * TIME_SCALE) / 3600; d.hour += h; const run = Math.abs(p.speed) > 4.6 && !p.riding; s.drain(h, run ? 'run' : 'normal'); this.rollDay(); this.checkMissed(); if (this.world.sky.rain > 0.5 && this.outdoors && !this.sheltered && !(d.bag.umbrella > 0)) { s.add('mood', -14 * h); if (!this.warned.rain) { this.warned.rain = 1; this.ui.toast('下雨了，没带伞。连廊下面和室内可以避雨，服务中心有伞卖'); } }
+      for (const [k, v, t] of [['sat', d.sat, '肚子饿了，去饭堂吃点东西吧'], ['energy', d.energy, '有点累了，找个长椅坐坐，或者回宿舍睡觉'], ['mood', d.mood, '心情低落，去湖边走走、摸摸猫吧']] as const) { if (v < 20 && !this.warned[k]) { this.warned[k] = 1; this.ui.toast(t, 'bad'); this.audio.bad(); } else if (v > 35) this.warned[k] = 0; }
+      if (d.energy <= 0.5 && !this.doing) void this.collapse('眼前一黑……'); if (d.hour > 2.2 && d.hour < 4 && !this.doing && this.outdoors) void this.collapse('困得在路边睡着了……'); const wk = `gate${d.day}`; if (d.hour > 23 && d.hour < 23.2 && !this.warned[wk]) { this.warned[wk] = 1; this.ui.toast('已经十一点了，早点回宿舍休息'); } }
+    // 上下课铃
+    const M = Math.floor(d.hour * 60 + 1e-6), bells = [510, 605, 625, 720, 830, 925, 945, 1040, 1110, 1205]; if (M !== this.lastBell) { if (this.lastBell >= 0 && bells.includes(M) && d.day > 0 && weekday(d.day) % 6 !== 0) this.audio.bell(); this.lastBell = M; const c = s.nextClass(); if (c && d.enrolled) { const left = Math.round(c.start * 60) - M, k = `c${c.day}-${c.slot}`; if (left === 40 && !this.warned[k]) { this.warned[k] = 1; this.audio.open(); this.ui.toast(`课程提醒：${hhmm(c.start)} ${COURSES[c.id].name}，${c.place} ${c.room}`); } } }
+    if (Math.random() < dt / 700) this.rollWeather(); for (const [id, n] of Object.entries(d.quests)) { if (n === DONE) continue; const st = questOf(id).steps[n]; if (st.when?.(this) && free) this.advance(id); }
+    // 移动
+    const px = p.pos.x, pz = p.pos.z; p.frozen = this.photo || this.places.sitting !== null || (this.play.cur?.freeze ?? false) || (this.doing && !this.play.busy) || this.ui.busy || (held && !this.play.busy); p.energyFactor = s.energyFactor; p.human.lookPitch = clamp(this.cam.pitch * 0.4 - 0.05, -0.4, 0.5); p.update(dt, i, this.cam.yaw); const mv = Math.hypot(p.pos.x - px, p.pos.z - pz); if (mv < 3) { if (p.riding) { d.ridden += mv; if (d.ridden > 3000) this.achieve('rider'); } else { d.walked += mv; if (d.walked > 5000) this.achieve('walker'); } } if (Math.abs(p.speed) > 4.5 && !p.riding) s.xp('fit', dt * 0.012);
+    this.play.update(dt); this.places.update(dt);
+    // 镜头
+    if (this.photo) this.updatePhoto(dt); else if (this.play.cur?.cam) this.play.cur.cam(dt, this.engine.camera); else this.cam.update(dt, i, p, this.room ? this.room.maxCam : 9);
+    // 按键
+    const sit = !!this.places.sitting, acts = free && !sit ? (this.room ? this.roomActs() : this.outdoorActs()).sort((a, b) => a.d - b.d) : []; if (free) { if (acts.length) { this.ui.prompt('E', acts[0].label); if (i.hit('KeyE')) void this.exec(acts[0]); } else if (!sit) this.ui.prompt(null); if (i.hit('KeyM')) this.openMap(); else if (i.hit('Tab')) this.places.phone(); else if (i.hit('KeyF') && !p.riding && !sit) this.togglePhoto(true); else if (i.hit('Escape') || i.hit('KeyP')) this.places.pause(); if (i.hit('KeyB') && p.riding) this.audio.bikeBell(); } else if (!this.play.busy) this.ui.prompt(null);
+    this.saveT += dt; if (this.saveT > 60 && free && this.outdoors) { this.saveT = 0; this.save(); }
+  }
+
+  frame(dt: number) {
+    this.time += dt; const w = this.world, hour = (this.running ? this.s.d.hour : this.titleHour); if (this.running) this.tick(dt); else { this.player.update(dt, this.input, 0); if (this.titleCam) { const a = this.time * 0.035 + 0.5, c = this.engine.camera; c.position.set(205 + Math.sin(a) * 26, 7 + Math.sin(a * 0.7) * 2, 120 + Math.cos(a) * 16); c.lookAt(140, 11, -10); if (c.fov !== 52) { c.fov = 52; c.updateProjectionMatrix(); } } }
+    const p = this.player.pos, cam = this.engine.camera; cam.updateMatrixWorld(); this.shelterT -= dt; if (this.shelterT <= 0) { this.shelterT = 0.25; this.sheltered = !!this.room || this.campus.ceilingAt(p.x, p.z, p.y) < Infinity; let r = 99; for (const l of this.campus.lanes) for (let k = 0; k < l.length; k += 8) { const q = Math.hypot(l[k] - p.x, l[k + 1] - p.z); if (q < r) r = q; } this.roadD = r; }
+    const focus = this.titleCam ? cam.position : p; this.audio.update(dt, { night: w.sky.night, rain: w.sky.rain, indoor: !!this.room, sheltered: this.sheltered, road: this.roadD, crowd: this.roomPeople.length / 20, speed: Math.abs(this.player.speed) });
+    if (this.room) { const r = this.room; w.sky.update(hour, dt, this.time, cam.position, p, true); const u = w.sky.mat.uniforms; r.update(dt, hour, w.sky.night, w.scene.environment, (u.uMid.value as THREE.Color).clone().lerp(u.uHor.value as THREE.Color, 0.5), w.sky.weather === 'sunny' ? 0 : 0.7); for (const h of this.roomPeople) h.update(dt, 0); this.engine.render(r.scene, 1.0, w.sky.night * 0.4); }
+    else {
+      if (w.update(dt, this.time, hour, new THREE.Vector3(focus.x, focus.y, focus.z), this.sheltered) && this.running) this.audio.honk(); const rain = w.sky.rain > 0.4, day = this.s?.d.day ?? 0; this.crowd.update(dt, p.x, p.y, p.z, cam, hour, day, rain);
+      for (const q of this.people) { const d = Math.hypot(q.x - p.x, q.z - p.z), on = hour >= q.def.hours[0] && hour < q.def.hours[1] && !(this.play.busy && q.def.id === 'coach' && d < 1); q.h.group.visible = on && d < 160; if (!q.h.group.visible || d > 60) continue; const face = Math.atan2(p.x - q.x, p.z - q.z), near = d < 5; q.h.group.rotation.y = dampAngle(q.h.group.rotation.y, near ? face : q.yaw, 4, dt); q.h.action = near && this.ui.busy ? 'talk' : near && q.def.act !== 'wave' ? 'move' : q.def.act; q.h.update(dt, 0); }
+      for (const c of this.cats) { const d = Math.hypot(c.cat.group.position.x - p.x, c.cat.group.position.z - p.z); c.cat.group.visible = d < 90; if (d < 40) c.cat.update(dt, p.x, p.z); } if (this.card.visible) { this.card.rotation.y += dt * 1.6; this.card.position.y = this.cardPos[1] + 0.3 + Math.sin(this.time * 2) * 0.06; }
+      if (this.running) { const u = rain && !this.sheltered && (this.s.d.bag.umbrella ?? 0) > 0 && !this.player.riding && !this.photo; this.umb.visible = u; this.player.human.hold = this.parcel.visible ? 2 : u ? 1 : 0; const t = this.play.busy || this.photo ? null : this.updateRoute(dt); this.guide.update(this.time, this.route, p.x, p.y, p.z, t?.p ?? null); }
+      cam.updateMatrixWorld(); w.renderReflection(this.time); this.engine.render(w.scene, w.sky.exposure, w.sky.night);
+    }
+    if (this.shotReq) this.capture(); if (this.running) { this.hudT -= dt; if (this.hudT <= 0) { this.hudT = 0.05; this.hud(this.outdoors ? this.target() : null); } } this.input.endFrame();
+  }
+}
+export type { Building };

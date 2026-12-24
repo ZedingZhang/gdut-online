@@ -1,0 +1,23 @@
+{
+  "name": "gdut-online",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "map": "node tools/build-map.mjs && node tools/check-graph.mjs --write",
+    "check-map": "node tools/check-graph.mjs"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.188.0",
+    "clipper-lib": "^6.4.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}
