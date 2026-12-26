@@ -3,7 +3,9 @@ import type { Input } from '../engine/input';
 import type { Audio } from '../audio/audio';
 import type { Campus } from '../world/campus';
 import { MAP_S, drawCampusMap, toMap } from './map';
-import { clamp } from '../util/math';
+import { mountMap, type MapOptions } from './campusMap';
+import type { MapPlace } from '../game/navigation';
+import { drawIcon } from './mapIcons';
 
 export const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = ''): HTMLElementTagNameMap[K] { const e = document.createElement(tag); if (cls) e.className = cls; if (html) e.innerHTML = html; return e; }
@@ -21,10 +23,13 @@ export class UI {
       <div class="needs"><span>饱食</span><div class="bar"><i data-k="sat"></i></div><em data-n="sat"></em><span>精力</span><div class="bar"><i data-k="energy"></i></div><em data-n="energy"></em><span>心情</span><div class="bar"><i data-k="mood"></i></div><em data-n="mood"></em><div class="cash"></div></div>
       <div class="mini"><canvas width="372" height="372"></canvas><div></div></div><div class="stam bar"><i></i></div><div class="prompt"></div><div class="keys"></div>`);
     for (const k of ['clock b', 'clock span', 'next', 'quest', 'quest h4', 'quest p', 'quest small', 'cash', 'stam', 'stam i', 'prompt', 'keys', 'mini div']) this.q[k] = this.hudEl.querySelector('.' + k)!; this.mini = this.hudEl.querySelector('canvas')!; this.toasts = el('div', 'toasts'); this.fadeEl = el('div', 'fade'); this.root.append(this.hudEl, this.toasts, this.fadeEl);
-    addEventListener('keydown', (e) => { const t = this.stack[this.stack.length - 1]; if (!t || e.repeat || (e.target instanceof HTMLInputElement && e.key !== 'Escape' && e.key !== 'Enter')) return; if (['Tab', 'Escape', 'Space', 'Enter'].includes(e.code)) e.preventDefault(); e.stopImmediatePropagation(); t.key(e); }, true);
+    addEventListener('keydown', (e) => { const t = this.stack[this.stack.length - 1]; if (!t || e.repeat || (e.target instanceof HTMLInputElement && e.key !== 'Escape' && e.key !== 'Enter')) return; if (!this.mapOpen && ['Tab', 'Escape', 'Space', 'Enter'].includes(e.code)) e.preventDefault(); e.stopImmediatePropagation(); t.key(e); }, true);
   }
   setCampus(c: Campus) { this.base = drawCampusMap(c); this.campus = c; } private campus!: Campus;
+  private mapIcons: MapPlace[] = [];
+  setMapPlaces(places: MapPlace[]) { this.mapIcons = places.filter(p => p.icon); }
   get busy() { return this.stack.length > 0; }
+  get mapOpen() { return this.stack.at(-1)?.el.classList.contains('bigmap') ?? false; }
   get dialogue() { return this.stack.at(-1)?.dialogue; }
   private push(e: HTMLElement, key: (e: KeyboardEvent) => void, dialogue?: DialogueLine) { if (!this.stack.length) { this.input.enabled = false; this.input.keys.clear(); this.input.unlock(); this.onModal(true); } this.stack.push({ el: e, key, dialogue }); this.root.insertBefore(e, this.fadeEl); }
   private pop(e: HTMLElement) { e.remove(); this.stack = this.stack.filter((s) => s.el !== e); if (!this.stack.length) { this.input.enabled = true; this.input.lock(); this.onModal(false); } }
@@ -69,8 +74,16 @@ export class UI {
     if (!this.base) return; const cv = this.mini, g = cv.getContext('2d')!, S = cv.width, k = 1.35, [mx, mz] = toMap(this.campus, x, z); this.q['mini div'].textContent = label; g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#dfe3d3'; g.fillRect(0, 0, S, S); g.save(); g.beginPath(); g.arc(S / 2, S / 2, S / 2, 0, 7); g.clip();
     const rot = camYaw - Math.PI; g.translate(S / 2, S / 2); g.rotate(rot); g.scale(k, k); g.translate(-mx, -mz); const r = S / k / 1.3; g.drawImage(this.base, mx - r, mz - r, r * 2, r * 2, mx - r, mz - r, r * 2, r * 2);
     if (route.length > 1) { g.strokeStyle = 'rgba(196,40,58,.9)'; g.lineWidth = 4; g.lineJoin = 'round'; g.beginPath(); g.moveTo(mx, mz); for (const p of route) { const [a, b] = toMap(this.campus, p[0], p[2]); g.lineTo(a, b); } g.stroke(); } g.restore();
-    const c = Math.cos(rot), s = Math.sin(rot), R = S / 2 - 16; for (const m of marks) { const [a, b] = toMap(this.campus, m.x, m.z); let px = ((a - mx) * c - (b - mz) * s) * k, py = ((a - mx) * s + (b - mz) * c) * k; const d = Math.hypot(px, py); if (d > R) { if (!m.label) continue; px *= R / d; py *= R / d; } g.fillStyle = m.col; g.strokeStyle = '#fff'; g.lineWidth = 3; g.beginPath(); g.arc(S / 2 + px, S / 2 + py, m.label ? 13 : 10, 0, 7); g.fill(); g.stroke(); if (m.icon) { g.fillStyle = '#fff'; g.font = 'bold 14px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(m.icon, S / 2 + px, S / 2 + py + 1); } }
-    g.save(); g.translate(S / 2, S / 2); g.rotate(rot - yaw + Math.PI); g.fillStyle = '#9e1626'; g.strokeStyle = '#fff'; g.lineWidth = 3; g.beginPath(); g.moveTo(0, -17); g.lineTo(12, 13); g.lineTo(0, 7); g.lineTo(-12, 13); g.closePath(); g.stroke(); g.fill(); g.restore();
+    const c = Math.cos(rot), s = Math.sin(rot), R = S / 2 - 16;
+    // 图标保持正向，仅显示视野内的常用地点。边缘留给导航和任务标记。
+    for (const { icon, p } of this.mapIcons) {
+      const dx = (p[0] - x) * MAP_S * k, dz = (p[2] - z) * MAP_S * k;
+      const d2 = dx * dx + dz * dz;
+      if (!icon || d2 < 30 ** 2 || d2 > (R - 12) ** 2 || marks.some(m => Math.hypot(m.x - p[0], m.z - p[2]) < 12)) continue;
+      drawIcon(g, icon, S / 2 + dx * c - dz * s, S / 2 + dx * s + dz * c, icon === 'home' ? 18 : 15);
+    }
+    for (const m of marks) { const [a, b] = toMap(this.campus, m.x, m.z); let px = ((a - mx) * c - (b - mz) * s) * k, py = ((a - mx) * s + (b - mz) * c) * k; const d = Math.hypot(px, py); if (d > R) { if (!m.label) continue; px *= R / d; py *= R / d; } g.fillStyle = m.col; g.strokeStyle = '#fff'; g.lineWidth = 3; g.beginPath(); g.arc(S / 2 + px, S / 2 + py, m.label ? 13 : 10, 0, 7); g.fill(); g.stroke(); if (m.icon) { g.fillStyle = '#fff'; g.font = 'bold 14px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(m.icon, S / 2 + px, S / 2 + py + 1); } }
+    g.save(); g.translate(S / 2, S / 2); g.rotate(rot - yaw + Math.PI); g.fillStyle = '#1762b7'; g.strokeStyle = '#fff'; g.lineWidth = 3; g.beginPath(); g.moveTo(0, -17); g.lineTo(12, 13); g.lineTo(0, 7); g.lineTo(-12, 13); g.closePath(); g.stroke(); g.fill(); g.restore();
     g.fillStyle = '#23262b'; g.font = 'bold 22px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; const nx = S / 2 + Math.sin(rot) * (S / 2 - 18), ny = S / 2 - Math.cos(rot) * (S / 2 - 18); g.fillText('北', nx, ny);
   }
 
@@ -116,16 +129,12 @@ export class UI {
   }
 
   // ---------------------------------------------------------------- 大地图
-  bigmap(px: number, pz: number, yaw: number, marks: MapMark[], places: { name: string; x: number; z: number }[], route: [number, number, number][], pick: (x: number, z: number, name: string) => void, clear: () => void, credit: string) {
-    const c = this.campus, v = el('div', 'bigmap', `<canvas></canvas><div class="side"><h2>校园地图</h2><p>点地名或地图任意位置设为目的地。滚轮缩放，拖动平移。</p><div></div></div><button class="btn close">关闭 M</button><span class="credit">${esc(credit)}</span>`), cv = v.querySelector('canvas')!, g = cv.getContext('2d')!, dpr = Math.min(2, devicePixelRatio || 1); let [cx, cy] = toMap(c, px, pz), k = 0.62, drag: [number, number] | null = null, moved = 0;
-    const draw = () => { const W = (cv.width = innerWidth * dpr), H = (cv.height = innerHeight * dpr); g.fillStyle = '#dfe3d3'; g.fillRect(0, 0, W, H); const s = k * dpr; g.setTransform(s, 0, 0, s, W / 2 - cx * s, H / 2 - cy * s); g.imageSmoothingQuality = 'high'; g.drawImage(this.base!, 0, 0);
-      if (route.length > 1) { g.strokeStyle = 'rgba(196,40,58,.9)'; g.lineWidth = 4 / k; g.lineJoin = 'round'; g.beginPath(); const p0 = toMap(c, px, pz); g.moveTo(...p0); for (const p of route) g.lineTo(...toMap(c, p[0], p[2])); g.stroke(); } g.setTransform(1, 0, 0, 1, 0, 0); const P = (x: number, z: number): [number, number] => { const [a, b] = toMap(c, x, z); return [W / 2 + (a - cx) * s, H / 2 + (b - cy) * s]; };
-      g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = `600 ${13 * dpr}px "Microsoft YaHei",sans-serif`; g.lineJoin = 'round'; if (k > 0.42) for (const p of places) { if (k < 0.75 && /栋$|大教室|公寓/.test(p.name)) continue; const [a, b] = P(p.x, p.z); g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = 4 * dpr; g.strokeText(p.name, a, b); g.fillStyle = '#4a2a2e'; g.fillText(p.name, a, b); }
-      for (const m of marks) { const [a, b] = P(m.x, m.z); g.fillStyle = m.col; g.strokeStyle = '#fff'; g.lineWidth = 2 * dpr; g.beginPath(); g.arc(a, b - (m.label ? 18 * dpr : 0), 11 * dpr, 0, 7); g.fill(); g.stroke(); g.fillStyle = '#fff'; g.font = `bold ${12 * dpr}px sans-serif`; g.fillText(m.icon, a, b - (m.label ? 18 * dpr : 0) + dpr); }
-      const [a, b] = P(px, pz); g.save(); g.translate(a, b); g.rotate(Math.PI - yaw); g.fillStyle = '#9e1626'; g.strokeStyle = '#fff'; g.lineWidth = 3 * dpr; g.scale(dpr, dpr); g.lineWidth = 3; g.beginPath(); g.moveTo(0, -13); g.lineTo(9, 10); g.lineTo(0, 5); g.lineTo(-9, 10); g.closePath(); g.stroke(); g.fill(); g.restore(); };
-    const close = () => { removeEventListener('resize', draw); this.pop(v); }, list = v.querySelector('.side div')!; const cl = el('button', '', '<b style="color:var(--red)">清除目的地</b>'); cl.onclick = () => { clear(); close(); }; list.append(cl); for (const p of places) { const b = el('button'); b.textContent = p.name; b.onclick = () => { pick(p.x, p.z, p.name); close(); }; list.append(b); }
-    cv.onmousedown = (e) => { drag = [e.clientX, e.clientY]; moved = 0; }; v.onmousemove = (e) => { if (!drag) return; cx -= (e.clientX - drag[0]) / k; cy -= (e.clientY - drag[1]) / k; moved += Math.abs(e.clientX - drag[0]) + Math.abs(e.clientY - drag[1]); drag = [e.clientX, e.clientY]; draw(); }; cv.onmouseup = (e) => { if (drag && moved < 5) { const mx = cx + (e.clientX - innerWidth / 2) / k, my = cy + (e.clientY - innerHeight / 2) / k; pick(mx / MAP_S + c.bounds[0], my / MAP_S + c.bounds[1], '自选目的地'); close(); } drag = null; };
-    v.onwheel = (e) => { const f = Math.pow(1.15, -Math.sign(e.deltaY)), nk = clamp(k * f, 0.22, 3), ox = (e.clientX - innerWidth / 2) / k, oy = (e.clientY - innerHeight / 2) / k; cx += ox - (ox * k) / nk; cy += oy - (oy * k) / nk; k = nk; draw(); }; (v.querySelector('.close') as HTMLElement).onclick = close; addEventListener('resize', draw); this.push(v, (e) => { if (['Escape', 'KeyM'].includes(e.code)) close(); }); this.audio.open(); draw();
+  bigmap(options: MapOptions) {
+    const v = el('div', 'bigmap');
+    const close = () => { unmount(); this.pop(v); };
+    this.push(v, e => { if (e.code === 'Escape' || e.code === 'KeyM') close(); });
+    const unmount = mountMap(v, this.campus, this.base!, options, this.input.pointer, close);
+    this.audio.open();
   }
 
   // ---------------------------------------------------------------- 标题

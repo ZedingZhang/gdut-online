@@ -335,14 +335,14 @@ export class Campus implements Space {
   }
   surfaceAt(x: number, z: number, y: number): Surf { return y > 1 && this.hillAt(x, z) < y - 0.5 ? Surf.Pave : this.groundSurface(x, z); }
 
-  nearestNode(x: number, z: number, y = 0, maxR = 200): number {
+  nearestNode(x: number, z: number, y = 0, maxR = 200, allowed?: (x: number, y: number, z: number) => boolean): number {
     let best = -1, bd = maxR * maxR; const cx = Math.floor(x / gridSize), cz = Math.floor(z / gridSize);
     for (let r = 0; r <= Math.ceil(maxR / gridSize); r++) {
       for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) {
         if (Math.max(Math.abs(i), Math.abs(j)) !== r) continue;
         for (const n of this.nodeGrid.get((cx + i + 512) * 1024 + cz + j + 512) ?? []) {
           const dy = (this.gn[n * 3 + 1] - y) * 5, d = (this.gn[n * 3] - x) ** 2 + (this.gn[n * 3 + 2] - z) ** 2 + dy * dy;
-          if (d < bd) { bd = d; best = n; }
+          if (d < bd && (!allowed || allowed(this.gn[n * 3], this.gn[n * 3 + 1], this.gn[n * 3 + 2]))) { bd = d; best = n; }
         }
       }
       if (best >= 0 && r * gridSize > Math.sqrt(bd)) break;
