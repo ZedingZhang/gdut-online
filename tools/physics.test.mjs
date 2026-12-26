@@ -12,6 +12,132 @@ const { module: { HANDLE, CRANK } } = await runnerImport('./src/actors/bike.ts')
 const { module: { Mesher } } = await runnerImport('./src/world/geo.ts');
 const { module: { FacadeDetails } } = await runnerImport('./src/world/facadeDetails.ts');
 const { module: { CrowdMesh } } = await runnerImport('./src/actors/crowdmesh.ts');
+const { module: { BASKET, Shot, SPOTS } } = await runnerImport('./src/game/basketball.ts');
+const { module: { Splashes } } = await runnerImport('./src/world/splashes.ts');
+const { module: { reuseReflection } } = await runnerImport('./src/world/water.ts');
+const { module: { NEAR_SHADOW } } = await runnerImport('./src/engine/layers.ts');
+
+const hoop = { x: 105, y: BASKET.height, z: -360, dx: 0.6, dz: 0.8 };
+function takeShot(angle, distance, error, fps, height = 1.9) {
+  const shot = new Shot(hoop), yaw = angle + Math.atan2(hoop.dx, hoop.dz);
+  shot.launch(new Vector3(hoop.x + Math.sin(yaw) * distance, height, hoop.z + Math.cos(yaw) * distance), error);
+  let hits = 0, bounces = 0, scores = 0;
+  for (let i = 0; i < fps * 3; i++) {
+    const made = shot.scored;
+    shot.advance(1 / fps);
+    if (shot.impact) hits++;
+    if (shot.bounce) bounces++;
+    if (shot.scored && !made) scores++;
+    assert.ok(shot.pos.y >= BASKET.ball);
+  }
+  return { shot, hits, bounces, scores };
+}
+
+test('五个投篮位、不同出手高度和绿色蓄力区边缘均可入网，落地后不重复计分', () => {
+  for (const [a, d] of SPOTS) for (const e of [-1, 0, 1]) for (const y of [1.68, 2.04]) {
+    const { scores, bounces } = takeShot(a, d - 0.32, e, 60, y);
+    assert.equal(scores, 1);
+    assert.ok(bounces > 0);
+  }
+});
+
+test('投篮在不同帧率下保持相同轨迹，空心、碰筐、打板、三不沾的碰撞事件各自独立', () => {
+  for (const error of [0, -1.6, 2.8, -4]) {
+    const { shot, hits, scores } = takeShot(0, 4.08, error, 30);
+    for (const fps of [24, 60, 144]) {
+      const other = takeShot(0, 4.08, error, fps);
+      assert.deepEqual(other.shot.pos, shot.pos);
+      assert.deepEqual(other.shot.velocity, shot.velocity);
+      assert.equal(other.hits, hits);
+      assert.equal(other.scores, scores);
+    }
+    if (error === -1.6) assert.ok(shot.rim && hits > 0);
+    if (error === 2.8) assert.ok(shot.board && scores === 1);
+    if (error === 0 || error === -4) {
+      assert.equal(hits, 0);
+      assert.equal(scores, error === 0 ? 1 : 0);
+    }
+  }
+});
+
+test('球从下向上穿过篮圈或从圈外下落不计分', () => {
+  for (const [x, y, vy] of [[0, -0.15, 3], [0.5, 0.15, -3]]) {
+    const shot = new Shot(hoop);
+    shot.pos.set(hoop.x + x, hoop.y + y, hoop.z);
+    shot.velocity.set(0, vy, 0);
+    shot.advance(0.12);
+    assert.equal(shot.scored, false);
+  }
+});
+
+test('水花只在湿润硬地的支撑脚触发，落地覆盖两脚，干地和草地跳过', () => {
+  const fx = new Splashes(), pos = new Vector3(1, 0, 2);
+  const touch = (foot, surface = Surf.Road) => fx.contact(foot, pos, false, 5, 0, surface);
+  fx.step(0); fx.update(1, 0, 0, false); touch(0);
+  assert.equal(fx.mesh.visible, false);
+  fx.step(0); fx.update(2, 1, 0, false); touch(0, Surf.Grass); touch(0);
+  assert.equal(fx.mesh.visible, false);
+  fx.step(Math.PI); fx.update(3, 1, 0, false); touch(0);
+  assert.equal(fx.mesh.visible, false);
+  touch(1);
+  assert.equal(fx.mesh.visible, true);
+  fx.update(3.5, 1, 0, false);
+  assert.equal(fx.mesh.visible, false);
+  fx.land(); fx.update(4, 1, 0, false); touch(0); touch(1);
+  const { origin, motion } = fx.mesh.geometry.attributes;
+  let rings = 0;
+  for (let i = 0; i < origin.count; i++) {
+    if (origin.getW(i) === 4 && motion.getW(i) < 0) rings++;
+  }
+  assert.equal(rings, 2);
+});
+
+test('远湖允许短时复用倒影，靠岸、快速转向、变焦和过期时立即刷新', () => {
+  const allow = (range, age = 1 / 60, fov = 0, rotation = 1) =>
+    reuseReflection(age, 0.1 ** 2, range, fov, rotation);
+  assert.equal(allow(50, 1 / 60, 0.05), true);
+  assert.equal(allow(2), false);
+  assert.equal(allow(50, 1 / 30), false);
+  assert.equal(allow(50, 1 / 60, 2), false);
+  assert.equal(allow(50, 1 / 60, 0, 0.999), false);
+  assert.equal(allow(Infinity, 0.04), true);
+  assert.equal(allow(Infinity, 0.1), false);
+});
+
+test('车轮按行程溅水，传送、刹停不触发，长途骑行复用固定数量的粒子', () => {
+  const fx = new Splashes(), pos = new Vector3(), geometry = fx.mesh.geometry;
+  const ride = (t, z, v) => {
+    fx.update(t, 1, 0, true);
+    for (let i = 0; i < 2; i++) fx.contact(i, pos.set(0, 0, z + i), true, v, 0, Surf.Pave);
+  };
+  ride(1, 0, 6); ride(2, 10, 6);
+  assert.equal(fx.mesh.visible, false);
+  for (let i = 1; i < 300; i++) ride(2 + i / 20, 10 + i * 0.3, 6);
+  assert.equal(fx.mesh.visible, true);
+  assert.equal(fx.mesh.geometry, geometry);
+  assert.ok(geometry.attributes.motion.array.every(Number.isFinite));
+  assert.ok(geometry.attributes.origin.count === geometry.instanceCount);
+  ride(18, 99.7, 0);
+  assert.equal(fx.mesh.visible, false);
+});
+
+test('中景行人的影子使用远景网格，与可见人物共用变换和动作，清空批次后同步隐藏', () => {
+  const mid = buildHumanGeometry(DEFAULT_LOOK, 1), far = buildHumanGeometry(DEFAULT_LOOK, 2);
+  const crowd = new CrowdMesh([mid], [far], [2], 2, 1, buildHumanGeometry(DEFAULT_LOOK));
+  crowd.begin();
+  crowd.person(0, false, 1, 0, 2, 0.5, 1, 0, 1);
+  crowd.person(0, true, 2, 0, 75, 0, 1, 0, 2);
+  crowd.end();
+  const body = crowd.group.children.find(m => m.geometry === mid);
+  const shadow = crowd.group.children.find(m => m.layers.isEnabled(NEAR_SHADOW));
+  assert.ok(shadow.visible && shadow.castShadow && !body.castShadow && !shadow.layers.isEnabled(0));
+  assert.equal(shadow.count, 1);
+  assert.equal(shadow.instanceMatrix, body.instanceMatrix);
+  assert.equal(shadow.geometry.attributes.anim, mid.attributes.anim);
+  assert.equal(shadow.geometry.attributes.position, far.attributes.position);
+  crowd.begin(); crowd.end();
+  assert.equal(shadow.visible, false);
+});
 
 function setup() {
   const space = { collider: new Collider(), heightAt: () => 0, ceilingAt: () => Infinity, surfaceAt: () => Surf.Road };
@@ -26,6 +152,23 @@ function setup() {
   };
   return { p, input, space, run };
 }
+
+test('不同身高托球和蓄力时双掌贴球，随出手抬高并向前伸展', () => {
+  const { p } = setup(), h = p.human;
+  for (const scale of [0.92, 1.06]) {
+    h.group.scale.setScalar(scale);
+    const pose = (action, dt) => {
+      h.action = action; h.update(dt, 0);
+      const palm = bone => h.bones[bone].localToWorld(new Vector3(0, -0.072, 0));
+      const left = palm(B.handL), right = palm(B.handR);
+      if (action !== 'release') assert.ok(Math.abs(left.distanceTo(right) - BASKET.ball * 2) < 0.04);
+      return left.lerp(right, 0.5);
+    };
+    const ready = pose('holdBall', 0.5), aim = pose('shoot', 0.7), release = pose('release', 0.1);
+    assert.ok(aim.y - ready.y > 0.3);
+    assert.ok(release.y > aim.y && release.z > aim.z);
+  }
+});
 
 test('不同身高在步行、慢跑、冲刺时脚底接地稳定，摆动腿抬起且骨盆不骤降', () => {
   const { p } = setup(), h = p.human;

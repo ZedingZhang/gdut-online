@@ -11,6 +11,7 @@ import type { UI, MapMark } from '../ui/ui';
 import type { World } from '../world/world';
 import { Surf, type Campus, type Building, type Door } from '../world/campus';
 import { Guide } from '../world/guide';
+import { Splashes } from '../world/splashes';
 import { buildKiosk } from '../world/kiosk';
 import { FollowCam, Player } from '../actors/player';
 import { Human, buildHumanGeometry, type Look } from '../actors/humanoid';
@@ -44,6 +45,7 @@ export class Game {
   private contact = new THREE.InstancedMesh(
     new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ map: glowTex(), color: 0x0b0b18, transparent: true, depthWrite: false }), 2);
+  private splashes = new Splashes();
   private contactMatrix = new THREE.Matrix4();
   private foot = new THREE.Vector3();
   private contactSize = new THREE.Vector3();
@@ -53,7 +55,7 @@ export class Game {
   constructor(readonly engine: Engine, readonly input: Input, readonly ui: UI, readonly audio: Audio, readonly campus: Campus, readonly world: World) {
     this.contact.frustumCulled = false;
     this.contact.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    world.scene.add(this.contact);
+    world.scene.add(this.contact, this.splashes.mesh);
     this.settings = loadSettings(); this.cam = new FollowCam(engine.camera); this.crowd = new Crowd(campus, world.props, QUALITY.high.crowd, QUALITY.high.rigs); world.scene.add(this.crowd.group); this.play = new Play(this); this.places = new Places(this); this.lesson = new Lesson(this); this.guide = new Guide(campus); world.scene.add(this.guide.group); this.guide.group.visible = false;
     const node = (x: number, z: number): V3 => { const n = campus.nearestNode(x, z), g = campus.gn; return [g[n * 3], g[n * 3 + 1], g[n * 3 + 2]]; }, dry = (x: number, z: number): V3 => { for (let r = 0; r < 60; r += 1.5) for (let a = 0; a < 12; a++) { const p = { x: x + Math.cos(a / 1.9) * r, z: z + Math.sin(a / 1.9) * r }, s = campus.groundSurface(p.x, p.z); if (s !== Surf.Grass && s !== Surf.Pave && s !== Surf.Forest) continue; const q = { ...p }; if (campus.collider.resolve(q, 0, 0.5)) continue; return [p.x, campus.hillAt(p.x, p.z), p.z]; } return node(x, z); };
     const pt = campus.points.find((p) => p.n.includes('菜鸟')); this.courier = node(pt?.x ?? -445, pt?.z ?? 103); this.cardPos = dry(262, 60); world.scene.add(buildKiosk(campus, this.courier[0], this.courier[2]));
@@ -72,7 +74,15 @@ export class Game {
     if (fresh) { this.startQuest('enrol', false); setTimeout(() => this.ui.banner('报到日', '广东工业大学 · 大学城校区'), 500); } else this.ui.toast(`欢迎回来，${d.name}`);
   }
   setLook(look: Look) { const h = this.player.human; h.mesh.geometry.dispose(); h.mesh.geometry = buildHumanGeometry(look); h.group.scale.setScalar(look.height); }
-  createPlayer(look: Look) { this.player = new Player(this.campus, look); this.world.scene.add(this.player.human.group); this.player.human.mesh.layers.enable(1); const g = this.player.human.group; g.add(this.umb, this.parcel); this.parcel.visible = false; this.player.onStep = (run) => { const p = this.player.pos, s = this.room ? Surf.Building : this.campus.surfaceAt(p.x, p.z, p.y); this.audio.step(s, run, !this.room && !this.sheltered && this.world.sky.wet.uWet.value > 0.4); }; this.player.onLand = () => this.audio.land(); this.player.extraCollide = (p, y, r) => { if (this.room) { this.lesson.collide(p, r); return; } this.crowd.collide(p, y, r, this.player.yaw, this.player.riding); this.world.traffic.collide(p, y, r); for (const q of this.people) if (q.h.group.visible && Math.abs(q.y - y) < 1.5) { const dx = p.x - q.x, dz = p.z - q.z, d = Math.hypot(dx, dz), R = r + 0.25; if (d < R && d > 1e-3) { p.x += (dx / d) * (R - d); p.z += (dz / d) * (R - d); } } }; }
+  createPlayer(look: Look) {
+    this.player = new Player(this.campus, look); this.world.scene.add(this.player.human.group); this.player.human.mesh.layers.enable(1); const g = this.player.human.group; g.add(this.umb, this.parcel); this.parcel.visible = false;
+    this.player.onStep = (run) => {
+      if (this.outdoors) this.splashes.step(this.player.human.phase);
+      const p = this.player.pos, s = this.room ? Surf.Building : this.campus.surfaceAt(p.x, p.z, p.y);
+      this.audio.step(s, run, !this.room && !this.sheltered && this.world.sky.wet.uWet.value > 0.4);
+    };
+    this.player.onLand = () => { if (this.outdoors) this.splashes.land(); this.audio.land(); };
+    this.player.extraCollide = (p, y, r) => { if (this.room) { this.lesson.collide(p, r); return; } this.crowd.collide(p, y, r, this.player.yaw, this.player.riding); this.world.traffic.collide(p, y, r); for (const q of this.people) if (q.h.group.visible && Math.abs(q.y - y) < 1.5) { const dx = p.x - q.x, dz = p.z - q.z, d = Math.hypot(dx, dz), R = r + 0.25; if (d < R && d > 1e-3) { p.x += (dx / d) * (R - d); p.z += (dz / d) * (R - d); } } }; }
   save(silent = true) { if (!this.s) return; const p = this.back ?? { x: this.player.pos.x, y: this.player.pos.y, z: this.player.pos.z, yaw: this.player.yaw }; this.s.d.pos = [p.x, p.y, p.z, p.yaw]; this.s.d.weather = this.world.sky.weather; const ok = this.s.save(); if (!silent || !ok) this.ui.toast(ok ? '进度已保存' : '浏览器存储空间不足，没能保存', ok ? 'good' : 'bad'); }
   applySettings(initial = false) {
     const s = this.settings, q = QUALITY[s.quality];
@@ -205,6 +215,9 @@ export class Game {
   private contactShadows() {
     const p = this.player, h = p.human, mesh = this.contact;
     mesh.visible = !this.titleCam && h.group.visible && !this.photo;
+    const sky = this.world.sky;
+    const wet = mesh.visible && p.grounded && !this.sheltered ? sky.wet.uWet.value : 0;
+    this.splashes.update(this.time, wet, sky.night, p.riding);
     if (!mesh.visible) return;
     const floor = this.campus.heightAt(p.pos.x, p.pos.z, p.pos.y);
     const air = clamp(p.pos.y - floor);
@@ -218,6 +231,7 @@ export class Game {
       this.contactSize.set(p.riding ? 0.52 : 0.61, 1, p.riding ? 0.93 : 0.8).multiplyScalar(scale * weight * (1 + air));
       pos.y = this.campus.heightAt(pos.x, pos.z, floor) + 0.018;
       mesh.setMatrixAt(i, this.contactMatrix.makeRotationY(p.yaw).scale(this.contactSize).setPosition(pos));
+      if (wet > 0.27) this.splashes.contact(i, pos, p.riding, p.speed, p.yaw, this.campus.surfaceAt(pos.x, pos.z, pos.y));
     }
     mesh.instanceMatrix.needsUpdate = true;
   }
@@ -231,7 +245,7 @@ export class Game {
       if (w.update(dt, this.time, hour, focus, this.sheltered) && this.running) this.audio.honk(); const rain = w.sky.rain > 0.4, day = this.s?.d.day ?? 0; this.crowd.setPlayer(this.player.yaw, this.player.speed, this.player.riding); this.crowd.update(dt, p.x, p.y, p.z, cam, hour, day, rain);
       for (const q of this.people) { const d = Math.hypot(q.x - p.x, q.z - p.z), on = hour >= q.def.hours[0] && hour < q.def.hours[1] && !(this.play.busy && q.def.id === 'coach' && d < 1); q.h.group.visible = on && d < 160; if (!q.h.group.visible || d > 60) continue; const face = Math.atan2(p.x - q.x, p.z - q.z), near = d < 5; q.h.group.rotation.y = dampAngle(q.h.group.rotation.y, near ? face : q.yaw, 4, dt); q.h.action = near && this.ui.busy ? 'talk' : near && q.def.act !== 'wave' ? 'move' : q.def.act; q.h.update(dt, 0); }
       for (const c of this.cats) { const d = Math.hypot(c.cat.group.position.x - p.x, c.cat.group.position.z - p.z); c.cat.group.visible = d < 90; if (d < 40) c.cat.update(dt, p.x, p.z); } if (this.card.visible) { this.card.rotation.y += dt * 1.6; this.card.position.y = this.cardPos[1] + 0.3 + Math.sin(this.time * 2) * 0.06; }
-      if (this.running) { const u = rain && !this.sheltered && (this.s.d.bag.umbrella ?? 0) > 0 && !this.player.riding && !this.photo; this.umb.visible = u; this.player.human.hold = this.parcel.visible ? 2 : u ? 1 : 0; const t = this.play.busy || this.photo ? null : this.updateRoute(dt); this.guide.update(this.time, this.ahead, p.x, p.y, p.z, t?.p ?? null); }
+      if (this.running) { const u = rain && !this.sheltered && (this.s.d.bag.umbrella ?? 0) > 0 && !this.player.riding && !this.photo && !this.play.busy; this.umb.visible = u; this.player.human.hold = this.parcel.visible ? 2 : u ? 1 : 0; const t = this.play.busy || this.photo ? null : this.updateRoute(dt); this.guide.update(this.time, this.ahead, p.x, p.y, p.z, t?.p ?? null); }
       this.contactShadows();
       w.renderReflection(this.time); this.engine.render(w.scene, w.sky.exposure, w.sky.night, w.sky.atmo);
     }

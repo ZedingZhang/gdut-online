@@ -7,9 +7,10 @@ import type { Water } from './water';
 
 type GroundUniforms = Water['puddles'] & { uWet: { value: number } };
 
-const noiseGLSL = /* glsl */ `
+export const groundNoiseGLSL = /* glsl */ `
 float gh(vec2 p){ p = mod(p, 1024.); vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }
+float puddle(vec2 p){ return smoothstep(.48, .72, gn(p * .33) * .7 + gn(p * 1.1) * .3); }
 `;
 /** 地表材质：贴图 + 大尺度明暗斑驳 + 雨天湿润 */
 function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: number; uniforms: GroundUniforms; overlay?: boolean; ns?: number }): THREE.MeshStandardMaterial {
@@ -20,7 +21,7 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, o.uniforms);
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.)).xyz;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uWet;${noiseGLSL}`)
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uWet;${groundNoiseGLSL}`)
       .replace('#include <map_fragment>', `#include <map_fragment>
         float mac = gn(vWP.xz * .045) * .6 + gn(vWP.xz * .21) * .4;
         ${soft ? `vec3 tb = texture2D(map, vMapUv * .37 + .31).rgb, tc = texture2D(map, vMapUv * mat2(.8,.6,-.6,.8) * 1.63).rgb; diffuseColor.rgb = diffuse * mix(mix(sampledDiffuseColor.rgb, tc, .4), tb, .3 + .4 * gn(vWP.xz * .5)); // 三种尺度混合，看不出重复
@@ -30,7 +31,7 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
         diffuseColor.rgb *= 1. + (mac - .5) * 2. * ${mac};
         diffuseColor.rgb *= mix(1., .62, uWet);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        float pud = ${soft ? '0.' : 'uWet < .01 ? 0. : smoothstep(.48, .72, gn(vWP.xz * .33) * .7 + gn(vWP.xz * 1.1) * .3)'};
+        float pud = ${soft ? '0.' : 'uWet < .01 ? 0. : puddle(vWP.xz)'};
         roughnessFactor = mix(roughnessFactor, mix(${soft ? '.78' : '.42'}, .06, pud), uWet); diffuseColor.rgb *= 1. - .45 * pud * uWet;`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         normal = normalize(mix(normal, normalize((viewMatrix * vec4(0., 1., 0., 0.)).xyz), pud * uWet * .94));`);

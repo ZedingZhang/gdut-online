@@ -38,7 +38,7 @@ export class World {
     this.water.reflect = q.reflect; if (q.grass) this.grass.setDensity(q.grass); this.grass.mesh.visible = q.grass > 0; this.trees.range = q.treeRange;
   }
   update(dt: number, time: number, hour: number, player: THREE.Vector3, sheltered: boolean): boolean {
-    const cam = this.engine.camera; this.sky.update(hour, dt, time, cam.position, player, sheltered); this.trees.update(cam, time); if (this.grass.mesh.visible) this.grass.update(player, time, cam); this.props.update(player, this.sky.night, time);
+    const cam = this.engine.camera; this.sky.update(hour, dt, time, cam.position, player, sheltered); this.trees.update(cam, time, this.sky.rain); if (this.grass.mesh.visible) this.grass.update(player, time, cam); this.props.update(player, this.sky.night, time);
     this.details.update(cam, this.engine.quality);
     // 亮灯比例：傍晚渐亮，深夜渐灭
     const n = this.sky.night; this.fac.uNightK.value = n * 1.25; this.fac.uDay.value = 1 - n; this.fac.uSunD.value.copy(this.sky.lightDir); this.fac.uLit.value = hour > 12 ? smooth(17.6, 20, hour) * (1 - 0.45 * smooth(22.3, 24, hour)) * 0.72 : 0.4 * (1 - smooth(0, 2, hour)) * 0.9 + 0.05 + 0.3 * smooth(5.6, 6.6, hour);

@@ -13,6 +13,16 @@ function shoreMap(c: Campus): THREE.Texture {
   const t = new THREE.CanvasTexture(cv); t.flipY = false; t.colorSpace = THREE.NoColorSpace; return t;
 }
 export const WATER_Y = -0.75;
+
+/** 倒影由上次的镜像投影矩阵采样，远处允许稍大的平移。近岸保留厘米级刷新。 */
+export function reuseReflection(age: number, move2: number, distance: number, fovChange: number, rotationDot: number) {
+  if (age < 0 || age >= 1 / 12 || fovChange > 0.25 || rotationDot < 0.999995) return false;
+  const lake = distance < 300;
+  if (move2 < (lake ? 0.015 ** 2 : 0.18 ** 2)) return true;
+  // 移动时只短暂复用远处湖面的倒影，快速转向和近水运动仍及时刷新。
+  return lake && age < 1 / 30 - 1e-6 && move2 < Math.min(0.24, 0.015 + distance * 0.006) ** 2;
+}
+
 export class Water {
   group = new THREE.Group(); mesh: THREE.Mesh; reflect = true;
   readonly mat: THREE.ShaderMaterial;
@@ -127,7 +137,14 @@ export class Water {
       this.pending = false;
     }
     const fr = this.frustum.setFromProjectionMatrix(this.vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    this.near = this.reflect && camera.position.y > WATER_Y + 0.1 && this.boxes.some((b) => b.distanceToPoint(camera.position) < 300 && fr.intersectsBox(b));
+    let distance = Infinity;
+    if (this.reflect && camera.position.y > WATER_Y + 0.1) {
+      for (const b of this.boxes) {
+        const d = b.distanceToPoint(camera.position);
+        if (d < 300 && d < distance && fr.intersectsBox(b)) distance = d;
+      }
+    }
+    this.near = distance < 300;
     if (!this.near) this.occluded = false;
     const lake = this.near && !this.occluded;
     this.mat.uniforms.uRef.value = lake ? 1 : 0;
@@ -135,10 +152,9 @@ export class Water {
     if (!lake && !u.uMirror.value) { this.lastUpdate = -Infinity; return; }
     const plane = lake ? WATER_Y : 0, v = this.cam, h = camera.position.y - plane;
     const age = time - this.lastUpdate;
-    // 静止时只低频刷新风吹树叶；转动镜头或改变焦距时立即刷新。
-    if (age >= 0 && age < 1 / 12 && u.uMirrorY.value === plane && camera.fov === v.fov &&
-        this.lastPosition.distanceToSquared(camera.position) < (lake ? 0.000225 : 0.0324) &&
-        Math.abs(this.lastRotation.dot(camera.quaternion)) > 0.999995) return;
+    if (u.uMirrorY.value === plane && camera.aspect === v.aspect && camera.zoom === v.zoom &&
+        reuseReflection(age, this.lastPosition.distanceToSquared(camera.position), lake ? distance : Infinity,
+          Math.abs(camera.fov - v.fov), Math.abs(this.lastRotation.dot(camera.quaternion)))) return;
     this.lastUpdate = time;
     this.lastPosition.copy(camera.position);
     this.lastRotation.copy(camera.quaternion);

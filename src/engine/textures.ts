@@ -139,6 +139,24 @@ export function foliageAtlas(): THREE.Texture {
   g.strokeStyle = '#7d8c48'; g.lineWidth = 12; g.beginPath(); g.moveTo(8, H / 2); g.lineTo(H - 40, H / 2 + 12); g.stroke(); g.restore();
   // 树皮：四种各占 512px 高，纵向裂纹加斑块
   ['#6b5c4c', '#776d61', '#968e7e', '#695d50'].forEach((col, k) => { g.fillStyle = col; g.fillRect(1920, k * 512, 128, 512); g.save(); g.beginPath(); g.rect(1920, k * 512, 128, 512); g.clip(); for (let i = 0; i < 40; i++) { g.fillStyle = `rgba(${r() < 0.5 ? '40,34,24' : '190,186,168'},.13)`; g.beginPath(); g.ellipse(1920 + r() * 128, k * 512 + r() * 512, 6 + r() * 16, 10 + r() * 34, 0, 0, 7); g.fill(); } for (let i = 0; i < 130; i++) { const x = 1920 + r() * 128, y = k * 512 + r() * 512, l = 24 + r() * 90; g.strokeStyle = `rgba(${r() < 0.62 ? '24,18,12' : '222,208,186'},${0.16 + r() * 0.26})`; g.lineWidth = 1 + r() * 2.4; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + (r() - 0.5) * 12, y + l / 2, x + (r() - 0.5) * 9, y + l); g.stroke(); } g.restore(); });
+  // 细碎的明暗边缘压住大块树皮的拉伸；棕榈的叶柄脱落后留下环形叶痕。
+  const bark = makeRng(804);
+  for (let row = 0; row < 4; row++) {
+    g.save(); g.translate(1920, row * 512); g.beginPath(); g.rect(0, 0, 128, 512); g.clip();
+    for (let i = 0; i < 2500; i++) {
+      const x = bark() * 128, y = bark() * 512;
+      g.fillStyle = bark() < .5 ? 'rgba(35,30,22,.14)' : 'rgba(248,227,188,.12)';
+      g.fillRect(x, y, .6 + bark() * 1.2, 1 + bark() * 7);
+    }
+    if (row === 2) for (let i = 0; i < 8; i++) {
+      const y = 48 + 59 * i;
+      for (const [offset, color] of [[0, 'rgba(49,38,29,.63)'], [4, 'rgba(230,212,179,.65)']] as const) {
+        g.strokeStyle = color; g.lineWidth = 4; g.beginPath(); g.moveTo(0, y + offset);
+        g.quadraticCurveTo(64, y + offset + 13, 128, y + offset); g.stroke();
+      }
+    }
+    g.restore();
+  }
   // 透明处填上叶色再生成多级贴图，远处叶缘才不会发黑
   const im = g.getImageData(0, 0, S, S), d = im.data, base: RGB[] = [hex('#4f7430'), hex('#3f662b'), hex('#567038'), hex('#6a8a48')];
   for (let i = 0, y = 0; y < S; y++) for (let x = 0; x < S; x++, i += 4) { const al = d[i + 3]; if (al > 250) continue; const b = base[(y < H ? 0 : 2) + (x < H ? 0 : 1)], k = al < 8 ? 0 : al / 255; d[i] = b[0] + (d[i] - b[0]) * k; d[i + 1] = b[1] + (d[i + 1] - b[1]) * k; d[i + 2] = b[2] + (d[i + 2] - b[2]) * k; }

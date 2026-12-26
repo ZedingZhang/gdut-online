@@ -1,4 +1,4 @@
-// 树木：叶簇卡片 + 实例化，按块做视锥剔除和两级细节；草丛跟随玩家动态铺设。
+// 树木按空间格选择四档模型，按树种和精度合批。草丛跟随玩家动态铺设。
 import * as THREE from 'three';
 import { Surf, type Campus } from './campus';
 import { hash2, makeRng } from '../util/math';
@@ -12,8 +12,49 @@ class TreeGeo {
   limb(a: V3, b: V3, r0: number, r1: number, cell: number, seg = 6) {
     const d = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize(), u = new THREE.Vector3(1, 0, 0); if (Math.abs(d.x) > 0.8) u.set(0, 0, 1);
     const s = u.clone().cross(d).normalize(), t = d.clone().cross(s), k = this.pos.length / 3, [bu, bv] = this.bark(cell);
-    for (let i = 0; i <= seg; i++) { const q = (i / seg) * Math.PI * 2, n = s.clone().multiplyScalar(Math.cos(q)).addScaledVector(t, Math.sin(q)); for (const [p, r] of [[a, r0], [b, r1]] as const) { this.pos.push(p[0] + n.x * r, p[1] + n.y * r, p[2] + n.z * r); this.nor.push(n.x, n.y, n.z); this.uv.push(bu + (Math.abs((i / seg) * 2 - 1) - 0.5) * 0.05, bv + (p === a ? -0.11 : 0.11)); this.sway.push(0); this.ao.push(r0 < 0.1 && p !== a ? 0.4 : p === a ? 0.9 : 0.55); } }
+    for (let i = 0; i <= seg; i++) {
+      const q = (i / seg) * Math.PI * 2, n = s.clone().multiplyScalar(Math.cos(q)).addScaledVector(t, Math.sin(q));
+      for (const [p, r] of [[a, r0], [b, r1]] as const) {
+        // 分叉处的两段沿轴线交叠，弯折时也能遮住切口。
+        const pad = (p === a ? -0.37 : 0.37) * r;
+        this.pos.push(p[0] + n.x * r + d.x * pad, p[1] + n.y * r + d.y * pad, p[2] + n.z * r + d.z * pad);
+        this.nor.push(n.x, n.y, n.z);
+        this.uv.push(bu + (Math.abs((i / seg) * 2 - 1) - 0.5) * 0.05, bv + (p === a ? -0.11 : 0.11));
+        this.sway.push(0);
+        this.ao.push(r0 < 0.1 && p !== a ? 0.4 : p === a ? 0.85 : 0.61);
+      }
+    }
     for (let i = 0; i < seg; i++) { const q = k + i * 2; this.idx.push(q, q + 2, q + 1, q + 1, q + 2, q + 3); }
+  }
+  /** 用连续截面塑造树根、树瘤和分枝处，沿树干的沟槽逐渐变浅。 */
+  stem(kind: number, height: number, radius: number) {
+    const rings = [[-0.2, 1.72, 0.38], [0.075, 1.44, 0.53], [0.21, 1.13, 0.75],
+      [0.47, 1, 0.86], [0.66, 0.92, 0.8], [0.86, 1.05, 0.72], [1, 1.08, 0.59], [1.13, 0.58, 0.49]];
+    const seg = kind === 1 ? 20 : 14, [u, v] = this.bark(kind);
+    for (let j = 0; j < rings.length; j++) {
+      const [f, width, shade] = rings[j], index = this.pos.length / 3;
+      const y = f < 0 ? f : f * height, twist = f * 0.32;
+      for (let i = 0; i <= seg; i++) {
+        const a = (i / seg) * 2 * Math.PI, n = a * 5 + twist, groove = Math.cos(n) * 0.11 + Math.sin(a * 3 + twist) * 0.09;
+        const r = radius * width * (1 + groove * (j < 3 ? 1.5 : 0.75));
+        this.pos.push(r * Math.cos(a) + f * 0.08, y, r * Math.sin(a) + 0.05 * Math.sin(f * 6.8));
+        const normal = a + Math.sin(n) * .26;
+        this.nor.push(Math.cos(normal), j < 3 ? 0.32 : 0.03, Math.sin(normal));
+        const barkU = 0.5 - Math.abs(Math.abs((i / seg) * 4 - 2) - 1);
+        this.uv.push(u + barkU * 0.05, v + (f - 0.45) * 0.17);
+        this.sway.push(0); this.ao.push(shade * (1 + groove));
+        if (j > 0 && i < seg) {
+          const k = index + i;
+          this.idx.push(k, k + 1, k - seg - 1, k + 1, k - seg, k - seg - 1);
+        }
+      }
+    }
+    for (let i = 0; i < 7; i++) {
+      const a = i * 2.4 + kind, len = radius * (2.1 + hash2(i, kind) * 1.2);
+      const knee: V3 = [Math.cos(a) * len * .54, radius * .32, Math.sin(a) * len * .54];
+      this.limb([Math.cos(a) * radius * .48, radius * 1.62, Math.sin(a) * radius * .48], knee, radius * .275, radius * .39, kind);
+      this.limb(knee, [Math.cos(a + .15) * len, -.07, Math.sin(a + .15) * len], radius * .39, radius * .13, kind);
+    }
   }
   /** 一张叶簇卡片，法线取自树冠球心方向，整体明暗更柔和 */
   card(c: V3, size: number, center: V3, cell: number, rot: THREE.Euler, h = size, occ = 1) {
@@ -30,65 +71,126 @@ class TreeGeo {
 function treeGeo(kind: number, lod: number): THREE.BufferGeometry {
   const g = new TreeGeo(), r = makeRng(100 + kind);
   if (kind === 2) {
-    const n = lod ? 1 : 5; let p: V3 = [0, 0, 0];
-    for (let i = 1; i <= n; i++) { const t = i / n, q: V3 = [Math.sin(t * 1.4) * 0.25, t * 8.2, 0]; g.limb(p, q, 0.24 - 0.05 * (i - 1) / n + (i === 1 ? 0.05 : 0), 0.22 - (0.05 * i) / n, 2, lod ? 4 : 8); p = q; }
-    const N = lod ? 7 : 15;
+    const n = [8, 4, 1, 1][lod]; let p: V3 = [0, -0.12, 0];
+    for (let i = 1; i <= n; i++) { const t = i / n, q: V3 = [Math.sin(t * 1.4) * 0.25, t * 8.2, 0]; g.limb(p, q, 0.24 - 0.05 * (i - 1) / n + (i === 1 ? 0.05 : 0), 0.24 - (0.05 * i) / n, 2, [12, 6, 4, 3][lod]); p = q; }
+    const N = [18, 13, 7, 6][lod];
     for (let i = 0; i < N; i++) {
-      const a = (i / N) * Math.PI * 2 + r() * 0.3, el = 0.5 - (i % 3) * 0.42, L = 3.7, k = g.pos.length / 3, S = lod ? 2 : 4;
-      for (let s = 0; s <= S; s++) { const t = s / S, d = t * L, y = 8.2 + Math.sin(el) * d - t * t * 1.9, h = Math.cos(el * 0.7) * d; for (const w of [-1, 1]) { const W = 0.85 * w; g.pos.push(p[0] + Math.cos(a) * h - Math.sin(a) * W, y - Math.abs(w) * 0.18, Math.sin(a) * h + Math.cos(a) * W); g.nor.push(Math.cos(a) * 0.3, 0.95, Math.sin(a) * 0.3); g.uv.push(0.006 + t * 0.455, 1 - T.ATLAS_CELL * 1.5 + w * 0.225); g.sway.push(t * 1.6); g.ao.push(0.55 + 0.45 * t); } }
+      const a = (i / N) * Math.PI * 2 + r() * 0.3, el = 0.5 - (i % 3) * 0.42, L = 3.7, k = g.pos.length / 3, S = [6, 3, 2, 1][lod];
+      for (let s = 0; s <= S; s++) { const t = s / S, d = t * L, y = 8.2 + Math.sin(el) * d - t * t * 1.9, h = Math.cos(el * 0.7) * d; for (const w of [-1, 1]) { const W = (lod >= 2 ? 1.16 : 0.85) * w; g.pos.push(p[0] + Math.cos(a) * h - Math.sin(a) * W, y - t * 0.18, Math.sin(a) * h + Math.cos(a) * W); g.nor.push(Math.cos(a) * 0.3, 0.95, Math.sin(a) * 0.3); g.uv.push(0.006 + t * 0.455, 1 - T.ATLAS_CELL * 1.5 + w * 0.225); g.sway.push(t * 1.6); g.ao.push(0.55 + 0.45 * t); } }
       for (let s = 0; s < S; s++) { const q = k + s * 2; g.idx.push(q, q + 2, q + 1, q + 1, q + 2, q + 3); }
     }
     return g.build();
   }
   const cfg = [{ th: 3.1, cy: 5.9, R: 2.7, ry: 2.5, n: 64, s: 2.05, tr: 0.2 }, { th: 2.5, cy: 5.7, R: 4.1, ry: 2.6, n: 92, s: 2.35, tr: 0.46 }, null, { th: 2.1, cy: 4.3, R: 2.35, ry: 1.9, n: 50, s: 1.8, tr: 0.15 }][kind]!;
   const C: V3 = [0, cfg.cy, 0];
-  g.limb([0, -0.2, 0], [0.08, cfg.th, 0.05], cfg.tr * 1.25, cfg.tr * 0.85, kind, lod ? 4 : 8);
-  if (!lod) {
-    const nb = kind === 1 ? 6 : 4;
-    for (let i = 0; i < nb; i++) { const a = (i / nb) * 6.28 + r(), R = cfg.R * 0.62; g.limb([0.08, cfg.th - 0.1, 0.05], [Math.cos(a) * R, cfg.cy + (r() - 0.3) * 1.2, Math.sin(a) * R], cfg.tr * 0.55, cfg.tr * 0.16, kind, 5); }
-    if (kind === 1) for (let i = 0; i < 7; i++) { const a = r() * 6.28, R = 0.4 + r() * 1.9; g.limb([Math.cos(a) * R, 0, Math.sin(a) * R], [Math.cos(a) * R * 0.9, cfg.cy - 1, Math.sin(a) * R * 0.9], 0.035, 0.03, 1, 3); } // 气根
+  if (lod === 0) g.stem(kind, cfg.th, cfg.tr);
+  else g.limb([0, -0.2, 0], [0.08, lod > 1 ? cfg.cy - 0.35 : cfg.th, 0.05], cfg.tr * 1.25, cfg.tr * 0.85, kind, [0, 7, 4, 3][lod]);
+  if (lod < 2) {
+    const nb = kind === 1 ? 6 : 4, twig = makeRng(kind * 431 + 27);
+    for (let i = 0; i < nb; i++) {
+      const a = (i / nb) * 6.28 + r(), R = cfg.R * 0.62;
+      const base: V3 = [0.08, cfg.th - 0.18, 0.05], tip: V3 = [Math.cos(a) * R, cfg.cy + (r() - 0.3) * 1.2, Math.sin(a) * R];
+      if (lod === 1) {
+        g.limb(base, tip, cfg.tr * 0.56, cfg.tr * 0.14, kind, 4);
+        continue;
+      }
+      const fork: V3 = [tip[0] * 0.48, cfg.th + (tip[1] - cfg.th) * (0.28 + twig() * 0.16), tip[2] * 0.48];
+      g.limb(base, fork, cfg.tr * 0.71, cfg.tr * 0.4, kind, 8);
+      g.limb(fork, tip, cfg.tr * 0.425, cfg.tr * 0.083, kind);
+      const b = a + (i % 2 ? -1 : 1) * 0.46;
+      const offshoot: V3 = [Math.cos(b) * R, cfg.cy - cfg.ry * 0.43, Math.sin(b) * R];
+      g.limb(fork, offshoot, cfg.tr * 0.26, 0.023, kind, 5);
+      g.card(offshoot, cfg.s * 0.66, C, kind, new THREE.Euler(-0.65, -a, twig()), undefined, 0.66);
+    }
+    if (kind === 1) for (let i = 0; i < 7; i++) {
+      const a = r() * 6.28, R = 0.5 + r() * 1.7, x = Math.cos(a) * R, z = Math.sin(a) * R;
+      const top: V3 = [x * .91, cfg.cy - .64, z * .91], bottom: V3 = [x, i % 3 === 0 ? 1.5 + twig() : -.085, z];
+      if (lod === 1) g.limb(bottom, top, 0.032, 0.038, 1, 3);
+      else {
+        const bend: V3 = [x + .12 * Math.sin(a), 3.3, z - .055];
+        g.limb(bend, top, .038, .069, 1, 5);
+        g.limb(bottom, bend, i % 3 === 0 ? .009 : .052, .034, 1, 5);
+        for (let j = 0; j < 3; j++)
+          g.limb([x + .25 * (twig() - .5), .68 + twig() * 2.6, z + .28 * (twig() - .5)], top, .005, .021, 1, 3);
+      }
+    }
   }
-  const n = lod ? 12 : cfg.n, s = lod ? cfg.s * 1.9 : cfg.s;
+  const n = [cfg.n, Math.ceil(cfg.n * 0.78), 12, 6][lod], s = cfg.s * [1, 1.1, 1.9, 2.25][lod];
   for (let i = 0; i < n; i++) { // 斐波那契球面布点，内外两层
-    const y = 1 - (2 * (i + 0.5)) / n, q = Math.sqrt(1 - y * y), a = i * 2.39996 + r() * 0.5, d = lod ? 0.62 : i % 4 ? 0.82 + r() * 0.2 : 0.45, yy = y < -0.3 ? y * 0.6 : y;
-    const lobe = lod ? 1 : 0.86 + 0.2 * Math.sin(a * 3 + kind * 2 + y * 2.5) + 0.1 * Math.sin(a * 5 - y * 4); // 树冠分几团，轮廓不再是圆球
+    const y = 1 - (2 * (i + 0.5)) / n, q = Math.sqrt(1 - y * y), a = i * 2.39996 + r() * 0.5, d = lod >= 2 ? 0.62 : i % 4 ? 0.82 + r() * 0.2 : 0.45, yy = y < -0.3 ? y * 0.6 : y;
+    const lobe = lod >= 2 ? 1 : 0.86 + 0.2 * Math.sin(a * 3 + kind * 2 + y * 2.5) + 0.1 * Math.sin(a * 5 - y * 4); // 树冠分几团，轮廓不再是圆球
     g.card([Math.cos(a) * q * cfg.R * d * lobe, cfg.cy + yy * cfg.ry * d * (0.92 + lobe * 0.1), Math.sin(a) * q * cfg.R * d * lobe], s * (0.85 + r() * 0.35), C, kind, new THREE.Euler((r() - 0.5) * 1.7, r() * 6.28, (r() - 0.5) * 1.7), undefined, Math.min(1, (0.42 + 0.58 * d) * (0.74 + 0.3 * y))); // 冠内和冠底更暗
   }
   return g.build();
 }
 
+const TREE_CELL = 32;
+const WIND = `
+  vec2 ip = instanceMatrix[3].xz;
+  float ph = dot(ip, vec2(.13,.17));
+  float wv = sin(uTime * 1.3 + ph + position.y * .35) * .6 + sin(uTime * 3.1 + ph * 2. + position.x * 1.7 + position.z) * .25;
+  transformed.xz += vec2(.88,.44) * wv * uWind * .066 * (sway + max(position.y,0.) * .048);`;
+
+interface Grove {
+  kind: number; bounds: THREE.Sphere; matrices: Float32Array; colors: Float32Array;
+  batch: number;
+}
 export class Trees {
   group = new THREE.Group();
-  private chunks: { cx: number; cz: number; hi: THREE.InstancedMesh; far: THREE.InstancedMesh; bounds: THREE.Sphere; visibleFar: boolean }[] = [];
-  private distant: THREE.InstancedMesh[];
+  private chunks: Grove[] = [];
+  private batches: THREE.InstancedMesh[] = [];
+  private dirty = new Uint8Array(16);
   private frustum = new THREE.Frustum();
   private vp = new THREE.Matrix4();
-  readonly uTime = { value: 0 }; readonly uWind = { value: 1 }; range = 150; private mat: THREE.MeshStandardMaterial;
+  private lastPosition = new THREE.Vector3();
+  private lastRotation = new THREE.Quaternion();
+  private projection = new THREE.Matrix4();
+  private lastRange = -1;
+  readonly uTime = { value: 0 }; readonly uWind = { value: 1 }; range = 150;
   constructor(c: Campus) {
-    this.mat = this.material(); const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: this.mat.map, alphaTest: 0.42, side: THREE.DoubleSide });
-    const geos = [0, 1, 2, 3].map((k) => [treeGeo(k, 0), treeGeo(k, 1)]), S = 150, map = new Map<string, number[]>();
-    c.trees.forEach((t, i) => { const k = `${Math.floor(t[0] / S)},${Math.floor(t[1] / S)},${t[2]}`; const a = map.get(k); if (a) a.push(i); else map.set(k, [i]); });
-    // 远树不投影，每种只提交一次。近树保留分块，供两级阴影相机独立剔除。
-    this.distant = geos.map((pair, kind) => {
-      const count = c.trees.filter((t) => t[2] === kind).length;
-      const im = new THREE.InstancedMesh(pair[1], this.mat, count);
-      im.count = 0; im.visible = im.frustumCulled = false;
-      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage);
-      this.group.add(im);
-      return im;
+    const mat = this.material(), depth = new THREE.MeshDepthMaterial({
+      depthPacking: THREE.RGBADepthPacking, map: mat.map, alphaTest: 0.42, side: THREE.DoubleSide,
     });
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), col = new THREE.Color();
-    for (const [k, ids] of map) {
-      const [a, b, kind] = k.split(',').map(Number);
-      const im = new THREE.InstancedMesh(geos[kind][0], this.mat, ids.length);
-      ids.forEach((id, i) => { const [x, z, , s] = c.trees[id], h = hash2(id, 3), h2 = hash2(id, 9); m.compose(new THREE.Vector3(x, c.hillAt(x, z), z), q.setFromAxisAngle(up, h * 6.28), new THREE.Vector3(s * (0.92 + h2 * 0.16), s * (0.9 + h * 0.25), s * (0.92 + h2 * 0.16))); im.setMatrixAt(i, m); const v = 1.12 + h2 * 0.5; im.setColorAt(i, col.setRGB(v * (0.9 + h * 0.24), v, v * (0.84 + h * 0.2))); });
-      im.computeBoundingSphere(); im.receiveShadow = im.castShadow = true; im.customDepthMaterial = depth; this.group.add(im);
-      // 包围球同时覆盖树冠、风摆和关于湖面的镜像。
-      const bounds = im.boundingSphere!.clone();
-      bounds.radius += Math.abs(bounds.center.y) + 4;
-      bounds.center.y = 0;
-      this.chunks.push({ cx: (a + 0.5) * S, cz: (b + 0.5) * S, hi: im, far: this.distant[kind], bounds, visibleFar: false });
+    depth.onBeforeCompile = (s) => {
+      s.uniforms.uTime = this.uTime; s.uniforms.uWind = this.uWind;
+      s.vertexShader = 'attribute float sway; uniform float uTime, uWind;\n' +
+        s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + WIND);
+    };
+    for (let kind = 0; kind < 4; kind++) {
+      const count = c.trees.filter((t) => t[2] === kind).length;
+      for (let lod = 0; lod < 4; lod++) {
+        const im = new THREE.InstancedMesh(treeGeo(kind, lod), mat, count);
+        im.count = 0; im.visible = im.frustumCulled = false;
+        im.castShadow = im.receiveShadow = lod < 2;
+        im.customDepthMaterial = depth;
+        im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage);
+        this.group.add(im); this.batches.push(im);
+      }
+    }
+    const map = new Map<string, number[]>();
+    c.trees.forEach(([x, z, kind], i) => {
+      const k = `${Math.floor(x / TREE_CELL)},${Math.floor(z / TREE_CELL)},${kind}`;
+      const a = map.get(k); if (a) a.push(i); else map.set(k, [i]);
+    });
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+    const col = new THREE.Color(), pos = new THREE.Vector3(), scale = new THREE.Vector3();
+    for (const ids of map.values()) {
+      const matrices = new Float32Array(ids.length * 16), colors = new Float32Array(ids.length * 3);
+      const bounds = new THREE.Sphere();
+      ids.forEach((id, i) => {
+        const [x, z, , s] = c.trees[id], h = hash2(id, 3), h2 = hash2(id, 9), width = s * (0.92 + h2 * 0.16);
+        pos.set(x, c.hillAt(x, z), z);
+        scale.set(width, s * (0.9 + h * 0.25), width);
+        m.compose(pos, q.setFromAxisAngle(up, h * 6.28), scale).toArray(matrices, i * 16);
+        const v = 1.12 + h2 * 0.5;
+        col.setRGB(v * (0.9 + h * 0.24), v, v * (0.84 + h * 0.2)).toArray(colors, i * 3);
+        // 同时包围树冠、风摆和水中的镜像，俯视山坡时不会漏掉靠近画面边缘的倒影。
+        pos.y += 11 * scale.y;
+        bounds.expandByPoint(pos); pos.y *= -1; bounds.expandByPoint(pos);
+      });
+      bounds.radius += 9;
+      this.chunks.push({ kind: c.trees[ids[0]][2], matrices, colors, bounds, batch: -1 });
     }
   }
   private material() {
@@ -97,9 +199,7 @@ export class Trees {
       s.uniforms.uTime = this.uTime; s.uniforms.uWind = this.uWind;
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float sway, ao; uniform float uTime, uWind; varying float vSw, vAo; varying float vCamD;')
         .replace('#include <begin_vertex>', `#include <begin_vertex>
-          vSw = sway; vAo = ao; vec3 ip = (instanceMatrix * vec4(0.,0.,0.,1.)).xyz; float ph = ip.x * .13 + ip.z * .17;
-          float wv = sin(uTime * 1.3 + ph + position.y * .35) * .6 + sin(uTime * 3.1 + ph * 2. + position.x * 1.7 + position.z) * .25;
-          transformed.xz += wv * uWind * .055 * (sway + position.y * .06);`)
+          vSw = sway; vAo = ao; ${WIND}`)
         .replace('#include <project_vertex>', '#include <project_vertex>\nvCamD = -mvPosition.z;');
       s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vSw, vAo; varying float vCamD;')
         .replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; float faceDirection = 1.;')
@@ -113,28 +213,54 @@ export class Trees {
     };
     return m;
   }
-  update(camera: THREE.Camera, time: number) {
+  update(camera: THREE.Camera, time: number, rain: number) {
     this.uTime.value = time;
-    const cam = camera.position;
+    this.uWind.value = (1 + rain * 0.9) * (1 + 0.19 * Math.sin(time * 0.77));
+    const cam = camera.position, near = Math.min(37, 13 + this.range * .15);
+    // 视野边缘留了 3 米余量。原地呼吸和小幅移动时仅更新风，避免重新扫描全校的树。
+    if (this.lastRange === this.range && this.lastPosition.distanceToSquared(cam) < 0.25 &&
+        Math.abs(this.lastRotation.dot(camera.quaternion)) > 0.99999998 &&
+        this.projection.equals(camera.projectionMatrix)) return;
+    this.lastRange = this.range;
+    this.lastPosition.copy(cam); this.lastRotation.copy(camera.quaternion);
+    this.projection.copy(camera.projectionMatrix);
     this.frustum.setFromProjectionMatrix(this.vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    this.dirty.fill(0);
     let changed = false;
     for (const c of this.chunks) {
-      const d = Math.max(Math.abs(cam.x - c.cx), Math.abs(cam.z - c.cz)) - 75;
-      c.hi.visible = d < this.range;
-      const show = !c.hi.visible && this.frustum.intersectsSphere(c.bounds);
-      if (show !== c.visibleFar) { c.visibleFar = show; changed = true; }
+      const dx = cam.x - c.bounds.center.x, dz = cam.z - c.bounds.center.z;
+      const d2 = dx * dx + dz * dz, old = c.batch < 0 ? 4 : c.batch % 4;
+      // 离开阈值比进入阈值稍远，避免在边界来回切换。近树保留背向相机的投影。
+      let lod = 0;
+      if (d2 > (near + (old === 0 ? 5 : 0)) ** 2) {
+        if (d2 < (this.range + (old <= 1 ? 10 : 0)) ** 2) lod = 1;
+        else if (this.frustum.intersectsSphere(c.bounds)) lod = d2 < (old <= 2 ? 400 : 380) ** 2 ? 2 : 3;
+        else lod = -1;
+      }
+      const next = lod < 0 ? -1 : c.kind * 4 + lod;
+      if (next === c.batch) continue;
+      if (c.batch >= 0) this.dirty[c.batch] = 1;
+      if (next >= 0) this.dirty[next] = 1;
+      c.batch = next; changed = true;
     }
     if (!changed) return;
-    for (const m of this.distant) m.count = 0;
-    for (const { hi, far, visibleFar } of this.chunks) {
-      if (!visibleFar) continue;
-      far.instanceMatrix.array.set(hi.instanceMatrix.array, far.count * 16);
-      far.instanceColor!.array.set(hi.instanceColor!.array, far.count * 3);
-      far.count += hi.count;
+    for (let i = 0; i < this.batches.length; i++) if (this.dirty[i]) this.batches[i].count = 0;
+    for (const c of this.chunks) {
+      if (c.batch < 0 || !this.dirty[c.batch]) continue;
+      const m = this.batches[c.batch];
+      m.instanceMatrix.array.set(c.matrices, m.count * 16);
+      m.instanceColor!.array.set(c.colors, m.count * 3);
+      m.count += c.colors.length / 3;
     }
-    for (const m of this.distant) {
+    for (let i = 0; i < this.batches.length; i++) {
+      if (!this.dirty[i]) continue;
+      const m = this.batches[i];
       m.visible = m.count > 0;
-      if (m.visible) m.instanceMatrix.needsUpdate = m.instanceColor!.needsUpdate = true;
+      if (!m.visible) continue;
+      for (const attr of [m.instanceMatrix, m.instanceColor!]) {
+        attr.clearUpdateRanges(); attr.addUpdateRange(0, m.count * attr.itemSize);
+        attr.needsUpdate = true;
+      }
     }
   }
 }

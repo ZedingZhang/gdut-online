@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Human, humanMaterial, strideOf, type Action } from './humanoid';
+import { NEAR_SHADOW } from '../engine/layers';
 import { AXLES, CRANK, bikeLodGeometry, bikeMaterial, riderParts } from './bike';
 
 export const CLIP = { walk: 0, run: 1, umbrella: 2, phone: 3, ride: 4 } as const;
@@ -33,6 +34,7 @@ const HEAD = /* glsl */ `#include <common>
 
 export class CrowdMesh {
   private rider: THREE.InstancedMesh[];
+  private shadows: THREE.InstancedMesh[];
   private wheelRadius: number;
   private local = new THREE.Matrix4();
   group = new THREE.Group(); private n: number; private body: THREE.InstancedMesh[]; private anim: THREE.InstancedBufferAttribute[]; private bikes: THREE.InstancedMesh[]; private umb: THREE.InstancedMesh; private m = new THREE.Matrix4(); private o = new THREE.Matrix4(); private c = new THREE.Color();
@@ -44,7 +46,22 @@ export class CrowdMesh {
     const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }); depth.onBeforeCompile = (s) => { s.uniforms.tBone = tBone; s.vertexShader = s.vertexShader.replace('#include <common>', HEAD).replace('#include <begin_vertex>', 'vec3 transformed = (pose() * vec4(position, 1.)).xyz;'); }; depth.customProgramCacheKey = () => 'crowdDepth';
     const setup = (m: THREE.InstancedMesh) => { m.count = 0; m.frustumCulled = false; m.castShadow = m.receiveShadow = true; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.group.add(m); return m; };
     this.anim = caps.map((n) => new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, n) * 2), 2).setUsage(THREE.DynamicDrawUsage) as THREE.InstancedBufferAttribute);
-    this.body = geos.map((g, k) => { g.setAttribute('anim', this.anim[k]); const m = setup(new THREE.InstancedMesh(g, mat, Math.max(1, caps[k]))); m.customDepthMaterial = depth; if (k >= this.n) m.castShadow = false; return m; });
+    this.body = geos.map((g, k) => {
+      g.setAttribute('anim', this.anim[k]);
+      const m = setup(new THREE.InstancedMesh(g, mat, Math.max(1, caps[k])));
+      m.castShadow = false;
+      return m;
+    });
+    // 每种中景衣着使用对应的远景轮廓投影，复用已有顶点缓冲、实例变换和动作相位。
+    this.shadows = far.map((g, k) => {
+      const shape = new THREE.BufferGeometry().setIndex(g.index);
+      for (const key of ['position', 'skinIndex', 'skinWeight']) shape.setAttribute(key, g.getAttribute(key));
+      shape.setAttribute('anim', this.anim[k]);
+      const m = setup(new THREE.InstancedMesh(shape, mat, 0));
+      m.instanceMatrix = this.body[k].instanceMatrix;
+      m.layers.set(NEAR_SHADOW); m.customDepthMaterial = depth;
+      return m;
+    });
     const bg = bikeLodGeometry(), bm = bikeMaterial(); this.bikes = [0, 1].map((f) => { const m = setup(new THREE.InstancedMesh(bg, bm, total)); if (f) m.castShadow = false; return m; });
     const parts = riderParts();
     this.wheelRadius = parts.radius;
@@ -78,6 +95,7 @@ export class CrowdMesh {
   addUmbrella(x: number, y: number, z: number, yaw: number, s: number, col: number) { const i = this.umb.count++; this.umb.setMatrixAt(i, this.at(x, y, z, yaw, s)); this.umb.setColorAt(i, this.c.set(col)); }
   end() {
     this.body.forEach((m, k) => { m.visible = m.count > 0; if (m.count) m.instanceMatrix.needsUpdate = this.anim[k].needsUpdate = true; });
+    this.shadows.forEach((m, k) => { m.count = this.body[k].count; m.visible = m.count > 0; });
     for (const m of [...this.bikes, ...this.rider, this.umb]) {
       m.visible = m.count > 0;
       if (m.count) {

@@ -5,7 +5,7 @@ import { B, REST, type Look } from './figure';
 import { CRANK, HANDLE } from './bike';
 export { buildHumanGeometry, type Look } from './figure';
 
-export type Action = 'move' | 'sit' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'shoot' | 'read' | 'pet' | /* 课堂 */ 'raise' | 'nap' | 'write' | 'point' | 'list';
+export type Action = 'move' | 'sit' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'holdBall' | 'shoot' | 'release' | 'read' | 'pet' | /* 课堂 */ 'raise' | 'nap' | 'write' | 'point' | 'list';
 let sharedMat: THREE.MeshStandardMaterial | null = null;
 /** 迷彩四色（线性空间） */
 const CAMO = [0x3b4629, 0x66743f, 0x8d8c60, 0x4a3c28].map((c) => { const q = new THREE.Color(c); return `vec3(${q.r.toFixed(4)}, ${q.g.toFixed(4)}, ${q.b.toFixed(4)})`; });
@@ -221,12 +221,29 @@ export class Human {
       if (this.action === 'talk') { const g = Math.sin(t * 2.3), h = Math.sin(t * 1.7 + 1); S(B.armR, -0.42 - 0.16 * g, 0, -0.16); S(B.foreR, -1.12 - 0.3 * h); S(B.handR, 0, 0.3 * g); S(B.armL, -0.12, 0, 0.1); S(B.foreL, -0.3 - Math.max(0, h) * 0.6); S(B.chest, breathe, 0.06 * h); }
       else if (this.action === 'wave') { S(B.armR, -0.2, 0, -2.55); S(B.foreR, -0.25, 0, Math.sin(t * 9) * 0.42 - 0.1); S(B.armL, 0.03, 0, 0.1); S(B.foreL, -0.15); }
       else if (this.action === 'cheer') { const j = Math.abs(Math.sin(t * 6)); baseY = 0.93 + j * 0.16; S(B.armL, -0.1, 0, 2.6 - j * 0.2); S(B.armR, -0.1, 0, -2.6 + j * 0.2); S(B.foreL, -0.4); S(B.foreR, -0.4); }
-      else if (this.action === 'shoot') { S(B.armR, -2.15, 0, -0.08); S(B.foreR, -1.1); S(B.armL, -1.95, 0, 0.12); S(B.foreL, -1.1); S(B.head, -0.2); S(B.legL, -0.25); S(B.shinL, 0.42); S(B.legR, -0.2); S(B.shinR, 0.4); S(B.footL, -0.17); S(B.footR, -0.2); baseY = 0.89; }
+      else if (this.action === 'holdBall' || this.action === 'shoot' || this.action === 'release') {
+        const ready = this.action === 'holdBall', release = this.action === 'release';
+        // 屈膝举球，伸展时右腕下压、辅助手提前放松。
+        const bend = ready ? 0.14 : release ? 0.025 : 0.335;
+        for (const side of [1, -1]) {
+          const left = side === 1;
+          S(left ? B.legL : B.legR, -bend + side * 0.065);
+          S(left ? B.shinL : B.shinR, 2 * bend);
+          S(left ? B.footL : B.footR, -bend - side * 0.065);
+          S(left ? B.armL : B.armR, ready ? -0.66 : release ? (left ? -2.05 : -2.36) : -1.86,
+            -side * .06, -side * (release && left ? -0.1 : 0.106));
+          S(left ? B.foreL : B.foreR, ready ? -1.51 : release ? -0.37 : -1.22, -side * 0.065);
+          S(left ? B.handL : B.handR, release && !left ? 0.87 : 0.04, side * 0.15);
+        }
+        S(B.head, ready ? -0.18 : -0.24);
+        S(B.chest, ready ? 0.07 : -0.04);
+        baseY = 0.93 - 0.83 * (1 - Math.cos(bend));
+      }
       else if (this.action === 'pet') { baseY = 0.52; pz = -0.05; S(B.root, 0.3); S(B.spine, 0.3); S(B.chest, 0.2); S(B.legL, -1.75, 0, 0.1); S(B.shinL, 2.1); S(B.legR, -1.05, 0, -0.05); S(B.shinR, 2.2); S(B.footL, -0.5); S(B.footR, -0.9); S(B.armR, -1.2 + Math.sin(t * 5) * 0.12, 0.2); S(B.foreR, -0.3); S(B.armL, -0.8); S(B.foreL, -1.1); S(B.head, 0.15); }
       else if (this.action === 'write') { S(B.armR, -1.95 + Math.sin(t * 7) * 0.05, 0, -0.12 + Math.sin(t * 4.1) * 0.08); S(B.foreR, -0.5 + Math.sin(t * 9) * 0.09); S(B.handR, -0.3); S(B.armL, 0.02, 0, 0.1); S(B.foreL, -0.35); S(B.head, -0.12, -0.12); }
       else if (this.action === 'point') { S(B.armR, -1.42 + Math.sin(t * 6) * 0.05, 0.08, -0.05); S(B.foreR, -0.08); S(B.armL, 0.35, 0, 0.75); S(B.foreL, -1.5, -0.6); S(B.chest, 0.06); }
       else if (this.action === 'list') { S(B.armL, -0.6, 0.2, 0.05); S(B.foreL, -1.25); S(B.armR, -0.5, -0.2, -0.05); S(B.foreR, -1.2 + Math.sin(t * 3) * 0.04); S(B.head, 0.28 - Math.max(0, Math.sin(t * 1.4)) * 0.3, Math.sin(t * 0.7) * 0.2); }
-      k = 10;
+      k = this.action === 'release' ? 19 : 10;
     }
     // 上车时平滑过渡，坐稳后让手脚直接跟随车把和曲柄，避免高速下滞后半拍。
     const seated = this.action === 'ride' && Math.abs(this.pz - pz) < 0.008;
@@ -250,7 +267,7 @@ export class Human {
     pack.rotation.x = damp(pack.rotation.x, walking ? 0.048 * this.running * Math.sin(this.phase * 2 - 0.7) : 0, 18, dt);
     pack.rotation.z = damp(pack.rotation.z, walking ? -0.034 * this.moving * Math.cos(this.phase) - 0.06 * this.turn : 0, 11, dt);
     // 四指共用两节关节，握把、跑动和挥手时连续收放。
-    const grip = this.action === 'ride' ? 1 : walking ? 0.1 + 0.75 * this.running : 0.08;
+    const grip = this.action === 'ride' ? 1 : this.action === 'holdBall' || this.action === 'shoot' ? 0.35 : walking ? 0.1 + 0.75 * this.running : 0.08;
     this.curl = damp(this.curl, grip, 14, dt);
     const right = this.action === 'phone' || this.hold === 1 ? Math.max(0.8, this.curl) : this.curl;
     this.bones[B.knuckleL].rotation.z = -0.72 * this.curl;

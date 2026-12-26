@@ -1,7 +1,10 @@
 // 小游戏：800 米跑、投篮、军训队列。
 import * as THREE from 'three';
 import type { Game } from './game';
-import type { Hoop } from '../world/props';
+import { Shot, SPOTS, type Hoop } from './basketball';
+import { basketball } from '../world/basket';
+import { glowTex } from '../engine/textures';
+import { B } from '../actors/figure';
 import { Human } from '../actors/humanoid';
 import { crowdLooks } from '../actors/crowd';
 import { clamp, damp, dampAngle, lerp, wrapPi } from '../util/math';
@@ -51,19 +54,106 @@ export class Play {
     const g = this.g; if (g.s.d.energy < 10) { g.ui.toast('手臂抬不起来了，先休息一下吧', 'bad'); return; } const made = await this.shoot(h); if (made === null) return; g.s.d.bestHoop = Math.max(g.s.d.bestHoop, made); g.s.xp('fit', 3 + made * 0.5); g.s.add('mood', 3 + made); g.s.add('energy', -5); if (made >= 6) g.achieve('hoop'); g.ui.banner(`命中 ${made} / 10`, made >= 8 ? '今天这手感，不去院队可惜了' : made >= 5 ? '有点东西' : '再来一轮就热了'); await g.skipHours(0.25, 'normal');
   }
   private shoot(h: Hoop): Promise<number | null> {
-    return new Promise((res) => {
-      const g = this.g, p = g.player; p.setRiding(false); const ball = new THREE.Mesh(new THREE.SphereGeometry(0.121, 20, 14), new THREE.MeshStandardMaterial({ color: 0xc8622a, roughness: 0.75 })); ball.castShadow = true; g.world.scene.add(ball); const power = g.ui.overlay('power', '<u></u><i></i>'), pi = power.querySelector('i') as HTMLElement, pu = power.querySelector('u') as HTMLElement;
-      const spots = [[0, 4.4], [-1.05, 4.8], [1.05, 4.8], [-0.7, 6.2], [0.7, 6.2]]; let n = 0, made = 0, k = 0, dir = 1, charging = false, phase: 'aim' | 'fly' | 'wait' = 'aim', t = 0, ft = 1, ideal = 0.6, err = 0, side = 0, hit = false; const v = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), rim = new THREE.Vector3(h.x, h.y, h.z);
-      const setup = () => { const [ang, d] = spots[Math.floor(n / 2) % 5], c = Math.cos(ang), s = Math.sin(ang), x = h.dx * c - h.dz * s, z = h.dz * c + h.dx * s; p.place(h.x + x * d, 0, h.z + z * d, Math.atan2(-x, -z)); ideal = 0.42 + d * 0.055; pu.style.bottom = `${(ideal - 0.065) * 100}%`; pu.style.height = '13%'; phase = 'aim'; k = 0; dir = 1; charging = false; p.human.action = 'move'; };
-      const finish = (r: number | null) => { this.stop(); res(r); }; setup();
-      this.cur = { freeze: true, end: () => { g.world.scene.remove(ball); power.remove(); p.human.action = 'move'; g.cam.snap(); }, cam: (dt, c) => { const yaw = p.yaw, want = new THREE.Vector3(p.pos.x - Math.sin(yaw) * 2.7 - Math.cos(yaw) * 0.75, p.pos.y + 2.05, p.pos.z - Math.cos(yaw) * 2.7 + Math.sin(yaw) * 0.75); c.position.lerp(want, 1 - Math.exp(-9 * dt)); c.lookAt((h.x + p.pos.x) / 2, 2.35, (h.z + p.pos.z) / 2); }, update: (dt) => {
-        g.ui.gameHud([['第几球', `${Math.min(10, n + 1)} / 10`], ['命中', String(made)], ['历史最佳', String(g.s.d.bestHoop)]]); g.ui.prompt('空格', phase === 'aim' ? (charging ? '松开出手，对准绿色' : '按住蓄力（X 退出）') : '……'); if (g.input.hit('KeyX')) return finish(null); const down = g.input.keys.has('Space') || g.input.keys.has('Mouse0');
-        if (phase === 'aim') { if (down) { charging = true; k += dir * dt * 0.95; if (k >= 1) { k = 1; dir = -1; } if (k <= 0) { k = 0; dir = 1; } p.human.action = 'shoot'; } const hd = p.human.boneWorld('head', a), y = p.yaw; ball.position.set(hd.x + Math.sin(y) * 0.2, charging ? hd.y + 0.24 : p.pos.y + 1.05, hd.z + Math.cos(y) * 0.2); if (!charging) { ball.position.x += Math.sin(y) * 0.18; ball.position.z += Math.cos(y) * 0.18; }
-          if (charging && !down) { err = k - ideal; side = (Math.random() - 0.5) * 0.12; hit = Math.abs(err) < 0.065 + Math.min(0.02, g.s.d.fit / 4000); a.copy(ball.position); const f = new THREE.Vector3(rim.x - a.x, 0, rim.z - a.z), d = f.length(); f.normalize(); b.copy(rim); if (!hit) { b.addScaledVector(f, clamp(err * 3.2, -1.2, 0.75) + Math.sign(err) * 0.14); b.x += f.z * side; b.z -= f.x * side; } ft = 0.75 + d * 0.075; v.set((b.x - a.x) / ft, (b.y - a.y) / ft + 4.9 * ft, (b.z - a.z) / ft); phase = 'fly'; t = 0; p.human.action = 'cheer'; }
-          pi.style.height = `${k * 100}%`; }
-        else if (phase === 'fly') { t += dt; const q = Math.min(t, ft); ball.position.set(a.x + v.x * q, a.y + v.y * q - 4.9 * q * q, a.z + v.z * q); ball.rotation.x -= dt * 9; if (t >= ft) { phase = 'wait'; t = 0; if (hit) { made++; g.audio.swish(); v.set(0, -2.4, 0); } else { g.audio.rim(); const o = new THREE.Vector3(ball.position.x - rim.x, 0, ball.position.z - rim.z).normalize(); v.set(o.x * 1.7, 1.6, o.z * 1.7); } } }
-        else { t += dt; v.y -= 9.8 * dt; ball.position.addScaledVector(v, dt); if (ball.position.y < 0.121) { ball.position.y = 0.121; if (v.y < -0.8) g.audio.bounce(clamp(-v.y / 7)); v.y *= -0.62; v.x *= 0.8; v.z *= 0.8; } if (t > 0.45) p.human.action = 'move'; if (t > 1.35) { if (++n >= 10) return finish(made); setup(); } }
-      } };
+    return new Promise((resolve) => {
+      const g = this.g, p = g.player, human = p.human, shot = new Shot(h);
+      p.setRiding(false);
+      const ball = basketball();
+      const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ map: glowTex(), color: 0x0b1420, transparent: true, depthWrite: false }));
+      g.world.scene.add(ball, shadow);
+      const power = g.ui.overlay('power', '<u></u><i></i>'), meter = power.querySelector('i')!, target = power.querySelector('u')!;
+      const tolerance = 0.065 + Math.min(0.02, g.s.d.fit / 4000);
+      const palm = new THREE.Vector3(), axis = new THREE.Vector3(), camera = new THREE.Vector3();
+      let n = 0, made = 0, k = 0, direction = 1, ideal = 0, time = 0, result: number | null = null;
+      let phase: 'aim' | 'charge' | 'release' | 'fly' = 'aim', landed = -1;
+      const hud = () => g.ui.gameHud([['第几球', `${n + 1} / 10`], ['命中', String(made)], ['历史最佳', String(g.s.d.bestHoop)]]);
+      const hold = () => {
+        human.bones[B.handL].localToWorld(ball.position.set(0, -0.072, 0));
+        human.bones[B.handR].localToWorld(palm.set(0, -0.072, 0));
+        ball.position.lerp(palm, 0.5);
+      };
+      const setup = () => {
+        const [ang, d] = SPOTS[Math.floor(n / 2)], c = Math.cos(ang), s = Math.sin(ang);
+        const x = h.dx * c - h.dz * s, z = h.dz * c + h.dx * s;
+        p.place(h.x + x * d, 0, h.z + z * d, Math.atan2(-x, -z));
+        camera.set(p.pos.x + x * 2.45 + z * 0.86, 2.02, p.pos.z + z * 2.45 - x * 0.86);
+        axis.set(z, 0, -x);
+        ideal = 0.42 + d * 0.055;
+        target.style.bottom = `${(ideal - tolerance) * 100}%`;
+        target.style.height = `${tolerance * 200}%`;
+        meter.style.height = '0%'; power.hidden = false;
+        phase = 'aim'; k = time = 0; direction = 1; landed = -1;
+        human.action = 'holdBall'; human.update(0.5, 0);
+        hold(); hud(); g.ui.prompt('空格', '按住蓄力，松开出手（X 退出）');
+      };
+      setup();
+      this.cur = {
+        freeze: true,
+        end: () => {
+          for (const mesh of [ball, shadow]) {
+            mesh.removeFromParent(); mesh.geometry.dispose(); mesh.material.dispose();
+          }
+          power.remove(); human.action = 'move'; g.cam.snap(); resolve(result);
+        },
+        cam: (dt, c) => {
+          c.position.lerp(camera, 1 - Math.exp(-9 * dt));
+          const lift = phase === 'fly' ? clamp((ball.position.y - h.y) * 0.27, 0, 0.5) : 0;
+          c.lookAt((h.x + p.pos.x) / 2, 2.14 + lift, (h.z + p.pos.z) / 2);
+        },
+        update: (dt) => {
+          if (g.input.hit('KeyX')) return this.stop();
+          const down = g.input.keys.has('Space') || g.input.keys.has('Mouse0');
+          if (phase === 'aim' || phase === 'charge') {
+            hold();
+            if (down) {
+              if (phase === 'aim') {
+                phase = 'charge'; human.action = 'shoot';
+                g.ui.prompt('空格', '进入绿色区时松开');
+              }
+              k = clamp(k + direction * dt * 0.95);
+              if (k === 1 || k === 0) direction *= -1;
+              meter.style.height = `${k * 100}%`;
+            } else if (phase === 'charge') {
+              phase = 'release'; human.action = 'release'; time = 0;
+              power.hidden = true; g.ui.prompt('X', '退出投篮');
+            }
+          } else if (phase === 'release') {
+            hold();
+            time += dt;
+            if (time >= 0.085) {
+              shot.launch(ball.position, (k - ideal) / tolerance);
+              phase = 'fly'; time = 0;
+            }
+          } else {
+            time += dt;
+            const scored = shot.scored;
+            shot.advance(dt);
+            ball.position.copy(shot.pos);
+            ball.rotateOnWorldAxis(axis, dt * (landed < 0 ? 10 : -5));
+            if (shot.impact) g.audio.rim();
+            if (!scored && shot.scored) {
+              made++; hud(); g.audio.swish(); g.world.props.swish(h, g.time);
+              g.ui.prompt('X', (shot.board ? '打板命中' : shot.rim ? '弹框命中' : '空心入网') + ' · 退出投篮');
+            }
+            if (shot.bounce) {
+              g.audio.bounce(clamp(shot.bounce / 7));
+              if (landed < 0) {
+                landed = time;
+                if (!shot.scored) g.ui.prompt('X', (k < ideal ? '力道偏轻' : '力道偏重') + ' · 退出投篮');
+              }
+            }
+            if (time > 0.48) human.action = 'move';
+            if ((landed >= 0 && time - landed > 0.62) || time > 3.6) {
+              if (++n >= 10) { result = made; return this.stop(); }
+              setup();
+            }
+          }
+          const height = ball.position.y;
+          shadow.position.set(ball.position.x, 0.025, ball.position.z);
+          shadow.scale.setScalar(0.54 + height * 0.21);
+          shadow.material.opacity = 0.65 / (1 + 1.2 * height);
+        },
+      };
     });
   }
 

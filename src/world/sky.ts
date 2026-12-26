@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { clamp, damp, lerp, smooth } from '../util/math';
 import type { Atmo } from '../engine/renderer';
+import { NEAR_SHADOW } from '../engine/layers';
 
 export type Weather = 'sunny' | 'cloudy' | 'rain';
 interface Key { t: number; top: number; mid: number; hor: number; sun: number; si: number; hemiS: number; hemiG: number; hi: number; exp: number }
@@ -75,6 +76,7 @@ export class Sky {
     const g = new THREE.Mesh(new THREE.CircleGeometry(49, 24).rotateX(-Math.PI / 2).translate(0, -2, 0), new THREE.MeshBasicMaterial({ color: 0x5a5f4c })); this.envScene.add(g);
     scene.fog = this.fog; scene.add(this.sun, this.sun.target, this.sunFar, this.sunFar.target, this.hemi);
     const s = this.sun.shadow; this.sun.castShadow = true; s.mapSize.set(4096, 4096); s.bias = -0.00025; s.normalBias = 0.035; s.radius = 1.2; s.camera.near = 1; s.camera.far = 700;
+    s.camera.layers.enable(NEAR_SHADOW);
     const f = this.sunFar.shadow, fc = f.camera; this.sunFar.castShadow = true; f.autoUpdate = false; f.bias = -0.0005; f.normalBias = 0.3; f.radius = 1.2; fc.near = 1; fc.far = 1500; fc.left = fc.bottom = -FAR_RANGE; fc.right = fc.top = FAR_RANGE; fc.updateProjectionMatrix(); fc.layers.set(1); // 第 1 层：建筑、树、连廊等大件
     this.pm = new THREE.PMREMGenerator(r);
     this.rainMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { uTime: { value: 0 }, uC: { value: new THREE.Vector3() }, uA: { value: 0 }, uCol: { value: new THREE.Color(0xb8c8d8) } },

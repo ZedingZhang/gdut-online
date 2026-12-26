@@ -4,13 +4,15 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { Surf, type Campus, type Door } from './campus';
 import { Mesher } from './geo';
 import type { Court } from './ground';
+import { BASKET, type Hoop } from '../game/basketball';
+import { basketFrame, basketNet } from './basket';
 import { hash2, makeRng } from '../util/math';
 import { bikeGeometry, bikeLodGeometry, bikeMaterial } from '../actors/bike';
 import * as T from '../engine/textures';
 
 export interface Bench { x: number; z: number; y: number; rot: number }
 export interface Rack { x: number; z: number; rot: number }
-export interface Hoop { x: number; y: number; z: number; dx: number; dz: number }
+export type { Hoop };
 
 export class Props {
   group = new THREE.Group(); benches: Bench[] = []; racks: Rack[] = []; hoops: Hoop[] = [];
@@ -20,6 +22,15 @@ export class Props {
   private flowerBed!: THREE.BufferGeometry;
   private rackDetail = bikeGeometry();
   private rackSimple = bikeLodGeometry();
+  private basketDetail = basketFrame(true);
+  private basketSimple = basketFrame(false);
+  private netPulse = { value: new THREE.Vector3(0, 0, 1) };
+  private hoopNet = basketNet(this.netPulse);
+  private netStart = -Infinity;
+  swish(h: Hoop, time: number) {
+    this.netPulse.value.set(h.x, h.z, 0);
+    this.netStart = time;
+  }
 
   constructor(private c: Campus, courts: Court[]) {
     const con = T.concreteTex(), metal = new THREE.MeshStandardMaterial({ color: 0x4a4e52, roughness: 0.5, metalness: 0.6 }), white = new THREE.MeshStandardMaterial({ map: con.map, color: 0xf6f3ea, roughness: 0.8 });
@@ -53,7 +64,7 @@ export class Props {
     this.tile(bw.build(), new THREE.MeshStandardMaterial({ color: 0x9a6a42, roughness: 0.75 }), bm); this.tile(bf.build(), metal, bm); for (const b of this.benches) col.addCircle(b.x, b.z, 0.42, 0.9);
 
     this.doorGlass = new THREE.MeshStandardMaterial({ color: 0x476170, roughness: 0.08, metalness: 0.24, emissive: 0xffd8a0, emissiveIntensity: 0 });
-    this.buildDoors(add, white, metal); this.buildGate(add, white, metal); this.buildCourts(courts, inst, add, metal, white, RY); this.buildCanopies(add, metal, white);
+    this.buildDoors(add, white, metal); this.buildGate(add, white, metal); this.buildCourts(courts, add, white, RY); this.buildCanopies(add, metal, white);
   }
 
   private buildDoors(add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, white: THREE.Material, metal: THREE.Material) {
@@ -158,20 +169,19 @@ export class Props {
     this.tile(this.flowerBed, new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.86 }), matrices, false);
   }
 
-  private buildCourts(courts: Court[], inst: (g: THREE.BufferGeometry, mat: THREE.Material, ms: THREE.Matrix4[], sh?: boolean) => THREE.InstancedMesh, add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, metal: THREE.Material, white: THREE.Material, RY: (x: number, y: number, z: number, r: number, s?: number) => THREE.Matrix4) {
+  private buildCourts(courts: Court[], add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, white: THREE.Material, RY: (x: number, y: number, z: number, r: number, s?: number) => THREE.Matrix4) {
     const hm: THREE.Matrix4[] = [], nets = new Mesher(), posts = new Mesher();
     for (const k of courts) {
-      if (k.sport === 'basketball') for (const s of [-1, 1]) { const ex = k.x + (k.ax * s * k.L) / 2, ez = k.z + (k.az * s * k.L) / 2, dx = -k.ax * s, dz = -k.az * s; hm.push(RY(ex, 0, ez, Math.atan2(dx, dz))); this.hoops.push({ x: ex + dx * 1.575, y: 3.05, z: ez + dz * 1.575, dx, dz }); this.c.collider.addCircle(ex - dx * 0.9, ez - dz * 0.9, 0.35, 3); }
+      if (k.sport === 'basketball') for (const s of [-1, 1]) { const ex = k.x + (k.ax * s * k.L) / 2, ez = k.z + (k.az * s * k.L) / 2, dx = -k.ax * s, dz = -k.az * s; hm.push(RY(ex, 0, ez, Math.atan2(dx, dz))); this.hoops.push({ x: ex + dx * BASKET.offset, y: BASKET.height, z: ez + dz * BASKET.offset, dx, dz }); this.c.collider.addCircle(ex - dx * 0.9, ez - dz * 0.9, 0.35, 3); }
       else if (k.sport === 'tennis' || k.sport === 'badminton') { const h = k.sport === 'tennis' ? 1 : 1.55, w = k.W / 2 + 0.6, nx = -k.az * w, nz = k.ax * w; nets.quad([k.x - nx, h - (k.sport === 'tennis' ? 1 : 0.76), k.z - nz], [k.x + nx, h - (k.sport === 'tennis' ? 1 : 0.76), k.z + nz], [k.x + nx, h, k.z + nz], [k.x - nx, h, k.z - nz], [k.ax, 0, k.az], [0, 0, w * 2, 1]); for (const s of [-1, 1]) posts.box(k.x + nx * s, k.z + nz * s, 0, h + 0.05, 0.09, 0.09); if (k.sport === 'tennis') this.c.collider.addSeg(k.x - nx, k.z - nz, k.x + nx, k.z + nz, 0, 1); }
       else if (k.sport === 'soccer') for (const s of [-1, 1]) { const ex = k.x + (k.ax * s * k.L) / 2, ez = k.z + (k.az * s * k.L) / 2, nx = -k.az * 3.66, nz = k.ax * 3.66, r = Math.atan2(k.ax, k.az); for (const t of [-1, 1]) { posts.box(ex + nx * t, ez + nz * t, 0, 2.44, 0.12, 0.12); this.c.collider.addCircle(ex + nx * t, ez + nz * t, 0.1, 2.4); } posts.box(ex, ez, 2.38, 2.5, 7.4, 0.12, r, 1, true); nets.quad([ex - nx, 0, ez - nz], [ex + nx, 0, ez + nz], [ex + nx + k.ax * s * 0, 2.4, ez + nz], [ex - nx, 2.4, ez - nz], [k.ax, 0, k.az], [0, 0, 7, 2.4]); }
     }
-    const hp = new Mesher(); hp.box(0, -0.9, 0, 3.4, 0.2, 0.24); hp.box(0, -0.9, 0, 0.35, 1, 1.3); hp.box(0, 0.05, 3.15, 3.32, 0.14, 2.0, 0, 1, true); inst(hp.build(), metal, hm);
-    const bd = new Mesher(); bd.box(0, 1.2, 2.9, 3.95, 1.8, 0.05, 0, 1, true); inst(bd.build(), new THREE.MeshStandardMaterial({ color: 0xf2f4f3, roughness: 0.35, emissive: 0xffffff, emissiveIntensity: 0.06 }), hm); void white;
-    const mk = new Mesher(); for (const [x, y0, y1, w] of [[0, 3.16, 3.21, 0.61], [0, 3.6, 3.65, 0.61], [-0.28, 3.16, 3.65, 0.05], [0.28, 3.16, 3.65, 0.05], [0, 2.9, 2.96, 1.8], [0, 3.89, 3.95, 1.8], [-0.87, 2.9, 3.95, 0.06], [0.87, 2.9, 3.95, 0.06]]) mk.box(x, 1.228, y0, y1, w, 0.012, 0, 1, true); inst(mk.build(), new THREE.MeshStandardMaterial({ color: 0xb3202b, roughness: 0.5 }), hm, false);
-    const rim = new THREE.TorusGeometry(0.23, 0.02, 6, 20).rotateX(Math.PI / 2).translate(0, 3.05, 1.575); inst(rim, new THREE.MeshStandardMaterial({ color: 0xe0531f, roughness: 0.5 }), hm);
+    this.tile(this.basketDetail, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.49, metalness: 0.12 }), hm);
+    const net = this.hoopNet;
+    this.tile(net.geometry, net.material, hm, false);
     const nt = document.createElement('canvas'); nt.width = nt.height = 64; const g = nt.getContext('2d')!; g.strokeStyle = 'rgba(245,245,240,.95)'; g.lineWidth = 2; for (let i = 0; i <= 8; i++) { g.beginPath(); g.moveTo(i * 8, 0); g.lineTo(i * 8, 64); g.moveTo(0, i * 8); g.lineTo(64, i * 8); g.stroke(); }
     const tx = new THREE.CanvasTexture(nt); tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.colorSpace = THREE.SRGBColorSpace; const nm = new THREE.MeshStandardMaterial({ map: tx, transparent: true, side: THREE.DoubleSide, depthWrite: false, roughness: 0.9 });
-    inst(new THREE.CylinderGeometry(0.23, 0.14, 0.42, 14, 1, true).translate(0, 2.83, 1.575), nm, hm, false); add(nets, nm, false); add(posts, white);
+    add(nets, nm, false); add(posts, white);
   }
 
   private buildCanopies(add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, metal: THREE.Material, white: THREE.Material) {
@@ -189,9 +199,12 @@ export class Props {
   }
 
   update(p: THREE.Vector3, night: number, time: number) {
+    this.netPulse.value.z = Math.min(1, time - this.netStart);
     for (const t of this.tiles) {
       const s = t.boundingSphere!, d = Math.hypot(s.center.x - p.x, s.center.z - p.z) - s.radius;
       t.visible = d < (t.geometry === this.flowerBed ? 100 : 260);
+      if (t.geometry === this.basketDetail || t.geometry === this.basketSimple) t.geometry = d < 45 ? this.basketDetail : this.basketSimple;
+      if (t.geometry === this.hoopNet.geometry) t.visible = d < 60;
       if (t.geometry === this.rackDetail || t.geometry === this.rackSimple) t.geometry = d < 42 ? this.rackDetail : this.rackSimple;
     }
     const on = night > 0.35 ? (night - 0.35) / 0.65 : 0; this.lampMat.emissiveIntensity = on * 5; this.gate.emissiveIntensity = on * 0.35; this.upMat.emissiveIntensity = on * 4; for (const l of this.gateLights) l.intensity = on * 22; (this.pool.material as THREE.MeshBasicMaterial).opacity = on * 0.34; this.pool.visible = on > 0.01; this.doorGlass.emissiveIntensity = on * 0.55; this.signMat.emissiveIntensity = 0.05 + on * 0.5;

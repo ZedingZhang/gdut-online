@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { Human, buildHumanGeometry, randomLook, strideOf, type Action } from './humanoid';
 import { CLIP, CrowdMesh } from './crowdmesh';
+import { NEAR_SHADOW } from '../engine/layers';
 import { Avoid, pushRider, type Body } from './avoid';
 import { Surf, type Campus } from '../world/campus';
 import type { Props } from '../world/props';
@@ -20,7 +21,7 @@ const UMB = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a], BIKES = [0x2f7fd
 
 type Mode = 'off' | 'walk' | 'ride' | 'bench' | 'court';
 interface Walker extends Body { k: number; s: number; rig: Rig | null; phase: number; act: Action; mode: Mode; path: number[]; i: number; lat: number; wide: number; camo: boolean; t: number; spot: number; d: number }
-interface Rig { h: Human; travel: number; w: Walker | null }
+interface Rig { h: Human; shadow: THREE.SkinnedMesh; travel: number; w: Walker | null }
 type Kind = 'dorm' | 'teach' | 'canteen' | 'library';
 type Flow = [Kind, Kind, number];
 
@@ -54,7 +55,17 @@ export class Crowd {
     for (const b of c.buildings) { const k = kind(b.kind); if (!k || !b.campus) continue; for (const d of b.doors) { const x = d.x + d.nx * 1.5, z = d.z + d.nz * 1.5, n = c.nearestNode(x, z, d.y, 30), g = c.nearestNode(x, z, 0, 40); if (n >= 0) for (let i = b.kind === 'teach' ? 2 : 1; i > 0; i--) this.hot[k].push({ n, b: g >= 0 && c.gn[g * 3 + 1] < 0.8 ? g : -1 }); } }
     const caps = L.map(() => 0); this.avoid = new Avoid(max + 1);
     for (let i = 0; i < max; i++) { const camo = i % 7 === 3, k = camo ? GEO + (Math.floor(i / 7) % CAMO) : (i * 7) % GEO; caps[k]++; this.list.push({ k, s: L[k].h * (0.97 + hash2(i, 5) * 0.06), rig: null, phase: hash2(i, 8) * 6.28, act: 'move', mode: 'off', path: [], i: 0, x: 0, y: 0, z: 0, yaw: 0, speed: 1.4, v: 0, lat: 0.5, wide: 1, camo, seed: i, t: 0, hello: 0, spot: -1, d: 0, cap: 9, shift: 0, jam: 0 }); }
-    for (let i = 0; i < rigMax; i++) { const h = new Human(L[i % GEO].g, 1); h.group.visible = false; this.group.add(h.group); this.rigs.push({ h, travel: 0, w: null }); }
+    for (let i = 0; i < rigMax; i++) {
+      const h = new Human(L[i % GEO].g, 1);
+      // 共用骨骼与绑定矩阵，近处分辨率足以表现手指和衣襟，影子只需要肢体轮廓。
+      const shadow = new THREE.SkinnedMesh(lods[i % GEO], h.mesh.material);
+      shadow.bind(h.mesh.skeleton, h.mesh.bindMatrix);
+      shadow.boundingSphere = h.mesh.boundingSphere;
+      shadow.layers.set(NEAR_SHADOW); shadow.castShadow = true;
+      h.mesh.castShadow = false;
+      h.group.add(shadow); h.group.visible = false; this.group.add(h.group);
+      this.rigs.push({ h, shadow, travel: 0, w: null });
+    }
     this.mesh = new CrowdMesh(lods, fars, caps, max, rigMax, L[0].g); this.group.add(this.mesh.group);
   }
   setMax(n: number, rigs: number) { this.n = Math.min(n, this.list.length); this.rigN = Math.min(rigs, this.rigs.length); this.list.forEach((w, i) => { if (i >= this.n) this.off(w); }); this.rigs.forEach((r, i) => { if (i >= this.rigN && r.w) { if (r.w.mode === 'bench' || r.w.mode === 'court') this.off(r.w); else this.unbind(r.w); } }); }
@@ -65,7 +76,7 @@ export class Crowd {
   private unbind(w: Walker) { const r = w.rig; if (!r) return; w.phase = w.mode === 'ride' ? r.h.pedal : r.h.phase; r.h.group.visible = false; r.w = null; w.rig = null; }
   private bind(w: Walker): boolean {
     let r: Rig | undefined; for (let i = 0; i < this.rigN; i++) if (!this.rigs[i].w) { r = this.rigs[i]; break; } if (!r) return false;
-    r.w = w; w.rig = r; const h = r.h; h.mesh.geometry = geos[w.k].g; h.group.scale.setScalar(w.s); h.action = w.act; h.hold = 0; h.lookYaw = 0; h.phase = h.pedal = w.phase; h.group.visible = true;
+    r.w = w; w.rig = r; const h = r.h; h.mesh.geometry = geos[w.k].g; r.shadow.geometry = lods[w.k]; h.group.scale.setScalar(w.s); h.action = w.act; h.hold = 0; h.lookYaw = 0; h.phase = h.pedal = w.phase; h.group.visible = true;
     r.travel = 0;
     h.resetMotion();
     // 预热平滑器时退回半秒的相位，使切换当帧的支撑脚与实例动画一致。
@@ -147,7 +158,7 @@ export class Crowd {
         m.geometry = dist2 < (m.geometry === full ? 11 ** 2 : 9 ** 2) ? full : lods[w.k];
       }
       if (w.mode === 'bench') { const h = rig!.h; if (d < 60) { h.lookYaw = d < 4 ? clamp(Math.atan2(-dx, -dz) - w.yaw, -0.9, 0.9) : 0; h.update(dt, 0); } if (rain || hour > 22.5) this.off(w); continue; }
-      if (w.mode === 'court') { const h = rig!.h, p = w.t % 4.2; h.action = p < 1 ? 'shoot' : p < 1.3 ? 'cheer' : 'move'; h.group.position.set(w.x, w.y, w.z); h.group.rotation.y = w.yaw; if (d < 70) h.update(dt, 0); if (rain || hour > 22.4) this.off(w); continue; }
+      if (w.mode === 'court') { const h = rig!.h, p = w.t % 4.2; h.action = p < 0.35 ? 'holdBall' : p < 1 ? 'shoot' : p < 1.45 ? 'release' : 'move'; h.group.position.set(w.x, w.y, w.z); h.group.rotation.y = w.yaw; if (d < 70) h.update(dt, 0); if (rain || hour > 22.4) this.off(w); continue; }
       // 屏外仍按路线走、避让和推进动作，只省去实例提交。近景留出斜照时影子的余量。
       const far = d > 58;
       this.bounds.center.set(w.x, w.y + 1, w.z);
