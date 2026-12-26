@@ -6,7 +6,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#101418;user-select:no
 :where(#ui) button{font:inherit;color:inherit;cursor:pointer}
 :where(#ui) input{font:inherit}
 .hud{position:absolute;inset:0;transition:opacity .35s;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.55)}
-.hud.off{opacity:0}
+.hud.off,#ui:has(> .talk)>.hud{opacity:0}
 
 .clock{position:absolute;left:28px;top:22px}
 .clock b{font-size:42px;font-weight:600;letter-spacing:1px;line-height:1;font-variant-numeric:tabular-nums}

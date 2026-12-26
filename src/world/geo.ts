@@ -81,12 +81,17 @@ export class Mesher {
     for (let i = 0; i <= seg; i++) { const a = (i / seg) * Math.PI * 2, px = x + Math.cos(a) * rad, pz = z + Math.sin(a) * rad; this.v(px, y, pz, 0, 1, 0, px / s, pz / s); if (i) this.idx.push(k, k + i + 1, k + i); }
   }
   /** 轴对齐或绕 y 旋转的长方体（中心 x,z，底 y0，顶 y1） */
-  box(x: number, z: number, y0: number, y1: number, sx: number, sz: number, rot = 0, s = 1, bottom = false) {
+  box(x: number, z: number, y0: number, y1: number, sx: number, sz: number, rot = 0, s = 1, bottom = false,
+      hidden?: { back?: boolean; ends?: boolean }) {
     const c = Math.cos(rot), n = Math.sin(rot), hx = sx / 2, hz = sz / 2;
     const P = (a: number, b: number, y: number) => [x + a * c + b * n, y, z - a * n + b * c], N = (a: number, b: number) => [a * c + b * n, 0, -a * n + b * c];
     const w = sx / s, d = sz / s, h0 = y0 / s, h1 = y1 / s;
-    this.quad(P(-hx, hz, y0), P(hx, hz, y0), P(hx, hz, y1), P(-hx, hz, y1), N(0, 1), [0, h0, w, h1]); this.quad(P(hx, -hz, y0), P(-hx, -hz, y0), P(-hx, -hz, y1), P(hx, -hz, y1), N(0, -1), [0, h0, w, h1]);
-    this.quad(P(hx, hz, y0), P(hx, -hz, y0), P(hx, -hz, y1), P(hx, hz, y1), N(1, 0), [0, h0, d, h1]); this.quad(P(-hx, -hz, y0), P(-hx, hz, y0), P(-hx, hz, y1), P(-hx, -hz, y1), N(-1, 0), [0, h0, d, h1]);
+    this.quad(P(-hx, hz, y0), P(hx, hz, y0), P(hx, hz, y1), P(-hx, hz, y1), N(0, 1), [0, h0, w, h1]);
+    if (!hidden?.back) this.quad(P(hx, -hz, y0), P(-hx, -hz, y0), P(-hx, -hz, y1), P(hx, -hz, y1), N(0, -1), [0, h0, w, h1]);
+    if (!hidden?.ends) {
+      this.quad(P(hx, hz, y0), P(hx, -hz, y0), P(hx, -hz, y1), P(hx, hz, y1), N(1, 0), [0, h0, d, h1]);
+      this.quad(P(-hx, -hz, y0), P(-hx, hz, y0), P(-hx, hz, y1), P(-hx, -hz, y1), N(-1, 0), [0, h0, d, h1]);
+    }
     this.quad(P(-hx, hz, y1), P(hx, hz, y1), P(hx, -hz, y1), P(-hx, -hz, y1), [0, 1, 0], [0, 0, w, d]);
     if (bottom) this.quad(P(-hx, -hz, y0), P(hx, -hz, y0), P(hx, hz, y0), P(-hx, hz, y0), [0, -1, 0], [0, 0, w, d]);
   }

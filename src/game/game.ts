@@ -4,7 +4,7 @@ import type { Engine } from '../engine/renderer';
 import { QUALITY, type Quality } from '../engine/renderer';
 import { glowTex } from '../engine/textures';
 import { AXLES } from '../actors/bike';
-import { B } from '../actors/figure';
+import { B, buildHumanShadow } from '../actors/figure';
 import type { Input } from '../engine/input';
 import type { Audio } from '../audio/audio';
 import type { UI, MapMark } from '../ui/ui';
@@ -14,7 +14,7 @@ import { Guide } from '../world/guide';
 import { Splashes } from '../world/splashes';
 import { buildKiosk } from '../world/kiosk';
 import { FollowCam, Player } from '../actors/player';
-import { Human, buildHumanGeometry, type Look } from '../actors/humanoid';
+import { Human, buildHumanGeometry, speechAt, type Look } from '../actors/humanoid';
 import { Crowd, umbrella } from '../actors/crowd';
 import { Cat } from '../actors/cat';
 import type { Room } from '../interior/room';
@@ -24,7 +24,7 @@ import { DONE, PEOPLE, QUESTS, lookOf, questOf, type PersonDef } from './quests'
 import { Play } from './play';
 import { Places } from './places';
 import { Lesson } from './lesson';
-import { clamp, dampAngle, pick, smooth } from '../util/math';
+import { clamp, damp, dampAngle, pick, smooth, wrapPi } from '../util/math';
 
 type V3 = [number, number, number];
 export interface Person { def: PersonDef; h: Human; x: number; y: number; z: number; yaw: number }
@@ -49,6 +49,9 @@ export class Game {
   private contactMatrix = new THREE.Matrix4();
   private foot = new THREE.Vector3();
   private contactSize = new THREE.Vector3();
+  private speaker?: Person;
+  private line: UI['dialogue'];
+  private lineAge = 0;
   s!: GameState; player!: Player; cam: FollowCam; crowd: Crowd; people: Person[] = []; cats: { def: CatDef; cat: Cat }[] = []; play: Play; places: Places; lesson: Lesson; guide: Guide; room: Room | null = null; roomPeople: Human[] = [];
   time = 0; running = false; doing = false; settings: Settings; courier: V3; cardPos: V3; private card: THREE.Mesh; private parcel: THREE.Mesh; private umb: THREE.Group; private nav: { x: number; y: number; z: number; name: string } | null = null; route: V3[] = []; private routeT = 0; private hudT = 0; private saveT = 0; private photo = false; private finder: HTMLElement | null = null; private fov = 58; private sheltered = false; private shelterT = 0; private warned: Record<string, number> = {}; private roadD = 99; private back: { x: number; y: number; z: number; yaw: number } | null = null; titleCam = true; titleHour = 17.7; private lastBell = -1; private shotReq = false; private idle = 0; private held = false;
 
@@ -59,7 +62,10 @@ export class Game {
     this.settings = loadSettings(); this.cam = new FollowCam(engine.camera); this.crowd = new Crowd(campus, world.props, QUALITY.high.crowd, QUALITY.high.rigs); world.scene.add(this.crowd.group); this.play = new Play(this); this.places = new Places(this); this.lesson = new Lesson(this); this.guide = new Guide(campus); world.scene.add(this.guide.group); this.guide.group.visible = false;
     const node = (x: number, z: number): V3 => { const n = campus.nearestNode(x, z), g = campus.gn; return [g[n * 3], g[n * 3 + 1], g[n * 3 + 2]]; }, dry = (x: number, z: number): V3 => { for (let r = 0; r < 60; r += 1.5) for (let a = 0; a < 12; a++) { const p = { x: x + Math.cos(a / 1.9) * r, z: z + Math.sin(a / 1.9) * r }, s = campus.groundSurface(p.x, p.z); if (s !== Surf.Grass && s !== Surf.Pave && s !== Surf.Forest) continue; const q = { ...p }; if (campus.collider.resolve(q, 0, 0.5)) continue; return [p.x, campus.hillAt(p.x, p.z), p.z]; } return node(x, z); };
     const pt = campus.points.find((p) => p.n.includes('菜鸟')); this.courier = node(pt?.x ?? -445, pt?.z ?? 103); this.cardPos = dry(262, 60); world.scene.add(buildKiosk(campus, this.courier[0], this.courier[2]));
-    for (const def of PEOPLE) { const h = new Human(buildHumanGeometry(lookOf(def)), def.look.height ?? 1); h.action = def.act; let p: V3, yaw = def.yaw; if (def.id === 'coach') { const s = this.play.start; p = [s.x + Math.cos(s.yaw) * 5.2, 0, s.z - Math.sin(s.yaw) * 5.2]; yaw = s.yaw - Math.PI / 2; } else if (def.id === 'drill') { const f = this.play.field; p = [f.x + 1, 0, f.z + 7]; yaw = Math.PI; } else p = def.exact ? [def.x, 0, def.z] : dry(...((n) => [n[0] + 1.3, n[2] + 0.8] as [number, number])(node(def.x, def.z))); h.group.position.set(...p); h.group.rotation.y = yaw; world.scene.add(h.group); this.people.push({ def, h, x: p[0], y: p[1], z: p[2], yaw }); }
+    for (const def of PEOPLE) {
+      const look = lookOf(def), h = new Human(buildHumanGeometry(look), def.look.height ?? 1);
+      h.attachShadow(buildHumanShadow(look));
+      h.action = def.act; let p: V3, yaw = def.yaw; if (def.id === 'coach') { const s = this.play.start; p = [s.x + Math.cos(s.yaw) * 5.2, 0, s.z - Math.sin(s.yaw) * 5.2]; yaw = s.yaw - Math.PI / 2; } else if (def.id === 'drill') { const f = this.play.field; p = [f.x + 1, 0, f.z + 7]; yaw = Math.PI; } else p = def.exact ? [def.x, 0, def.z] : dry(...((n) => [n[0] + 1.3, n[2] + 0.8] as [number, number])(node(def.x, def.z))); h.group.position.set(...p); h.group.rotation.y = yaw; world.scene.add(h.group); this.people.push({ def, h, x: p[0], y: p[1], z: p[2], yaw }); }
     for (const def of CATS) { const cat = new Cat(def.col[0], def.col[1], def.id === 'tabby' || def.id === 'orange'), p = dry(def.x, def.z); cat.group.position.set(...p); cat.group.rotation.y = def.x; world.scene.add(cat.group); this.cats.push({ def, cat }); }
     this.card = new THREE.Mesh(new THREE.BoxGeometry(0.086, 0.004, 0.054), new THREE.MeshStandardMaterial({ color: 0xc4283a, emissive: 0x9e1626, emissiveIntensity: 0.8 })); this.card.position.set(this.cardPos[0], this.cardPos[1] + 0.12, this.cardPos[2]); this.card.scale.setScalar(2.2); this.card.visible = false; world.scene.add(this.card);
     this.parcel = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.3, 0.32), new THREE.MeshStandardMaterial({ color: 0xb98a55, roughness: 0.9 })); this.parcel.position.set(0, 1.08, 0.36); this.parcel.castShadow = true; this.umb = umbrella(1); this.umb.visible = false;
@@ -73,7 +79,7 @@ export class Game {
     this.s = new GameState(d); this.setLook(d.look); this.leaveRoom(true); const [x, y, z, yaw] = d.pos; this.player.place(x, y, z, yaw); this.cam.pitch = 0.16; this.cam.face(yaw, this.player); this.titleCam = false; this.running = true; this.world.sky.weather = d.weather; this.crowd.populate(x, z, d.hour, d.day, d.weather === 'rain'); this.route = []; this.nav = null; this.ui.showHud(true); this.refreshCarry(); this.lastBell = -1;
     if (fresh) { this.startQuest('enrol', false); setTimeout(() => this.ui.banner('报到日', '广东工业大学 · 大学城校区'), 500); } else this.ui.toast(`欢迎回来，${d.name}`);
   }
-  setLook(look: Look) { const h = this.player.human; h.mesh.geometry.dispose(); h.mesh.geometry = buildHumanGeometry(look); h.group.scale.setScalar(look.height); }
+  setLook(look: Look) { this.player.setLook(look); }
   createPlayer(look: Look) {
     this.player = new Player(this.campus, look); this.world.scene.add(this.player.human.group); this.player.human.mesh.layers.enable(1); const g = this.player.human.group; g.add(this.umb, this.parcel); this.parcel.visible = false;
     this.player.onStep = (run) => {
@@ -151,7 +157,7 @@ export class Game {
     const p = this.player.pos, out: Act[] = [], add = (x: number, z: number, r: number, label: string, run: () => void | Promise<void>, y = 0, bias = 0) => { const d = Math.hypot(x - p.x, z - p.z); if (d < r && Math.abs(y - p.y) < 1.4) out.push({ d: d + bias, label, run }); };
     if (this.player.riding) { if (Math.abs(this.player.speed) < 5) return [{ d: 0, label: '下车还车', run: () => this.dismount() }]; return []; }
     for (const b of this.campus.buildings) { if (!b.campus || Math.abs(b.cx - p.x) > 110 || Math.abs(b.cz - p.z) > 110) continue; for (const d of b.doors) { const x = d.x + d.nx, z = d.z + d.nz; if (Math.hypot(x - p.x, z - p.z) < 2.6) { const a = this.places.door(b, d); if (a) add(x, z, 2.6, a.label, a.run, d.y); } } }
-    for (const q of this.people) if (q.h.group.visible) add(q.x, q.z, 2.3, `和${q.def.name}交谈`, () => { this.player.yaw = Math.atan2(q.x - p.x, q.z - p.z); return q.def.talk(this); }, q.y, -0.6);
+    for (const q of this.people) if (q.h.group.visible) add(q.x, q.z, 2.3, `和${q.def.name}交谈`, () => q.def.talk(this), q.y, -0.6);
     for (const c of this.cats) { const g = c.cat.group.position; add(g.x, g.z, 1.9, this.s.d.cats.includes(c.def.id) ? `摸摸${c.def.name}` : '蹲下来摸摸猫', () => this.petCat(c), g.y, -0.5); }
     if (this.card.visible) add(this.cardPos[0], this.cardPos[2], 1.9, '捡起校园卡', () => { this.player.human.action = 'pet'; setTimeout(() => { this.player.human.action = 'move'; this.card.visible = false; this.advance('card'); }, 700); }, this.cardPos[1], -1);
     if (this.questStep('parcel') === 0) add(this.courier[0], this.courier[2], 4, '取包裹', async () => { await this.ui.talk('驿站店员', ['取件码？……好，三号架，这个大箱子，拿稳。']); this.advance('parcel'); }, this.courier[1], -1);
@@ -191,6 +197,27 @@ export class Game {
   }
   private whereAmI() { const p = this.player.pos; let best = '大学城校区', bd = 55; for (const b of this.campus.buildings) if (b.campus) { const d = Math.hypot(Math.max(b.box[0] - p.x, 0, p.x - b.box[2]), Math.max(b.box[1] - p.z, 0, p.z - b.box[3])); if (d < bd) { bd = d; best = b.name + '附近'; } } return best; }
 
+  private conversation(dt: number) {
+    const p = this.player, line = this.ui.dialogue;
+    this.lineAge = line && line === this.line ? this.lineAge + dt : 0;
+    this.line = line;
+    // 只看当前台词的发言者，地图、手机和旁边的路人不会触发对话动作。
+    const other = line?.who && !this.room && !this.photo && !this.play.busy && !p.riding
+      ? this.people.find(q => q.h.group.visible && q.def.name === line.who && Math.abs(q.y - p.pos.y) < 1.4 &&
+        (q.x - p.pos.x) ** 2 + (q.z - p.pos.z) ** 2 < 3 ** 2) : undefined;
+    this.speaker = other;
+    p.human.lookYaw = 0;
+    p.human.lookPitch = clamp(this.cam.pitch * .4 - .05, -.4, .5);
+    if (!other) return;
+    const x = other.x - p.pos.x, z = other.z - p.pos.z, d = Math.hypot(x, z);
+    if (d < .1) return;
+    const face = Math.atan2(x, z);
+    p.yaw = dampAngle(p.yaw, face, 7.5, dt);
+    p.human.lookYaw = clamp(wrapPi(face - p.yaw), -.6, .6);
+    const dy = p.pos.y - other.y + 1.63 * (p.human.group.scale.y - other.h.group.scale.y);
+    p.human.lookPitch = clamp(Math.atan2(dy, d), -.32, .36);
+  }
+
   tick(dt: number) {
     const s = this.s, d = s.d, p = this.player, i = this.input, held = this.held; this.held = this.ui.busy || this.doing; // 刚关掉窗口的那一帧不响应按键，免得 Esc、空格连着触发
     const free = !held && !this.ui.busy && !this.doing && !this.play.busy && !this.photo; this.idle = i.dx || i.dy || i.keys.size ? 0 : this.idle + dt;
@@ -202,10 +229,15 @@ export class Game {
     const M = Math.floor(d.hour * 60 + 1e-6), bells = [510, 605, 625, 720, 830, 925, 945, 1040, 1110, 1205]; if (M !== this.lastBell) { if (this.lastBell >= 0 && bells.includes(M) && d.day > 0 && weekday(d.day) % 6 !== 0) this.audio.bell(); this.lastBell = M; const c = s.nextClass(); if (c && d.enrolled) { const left = Math.round(c.start * 60) - M, k = `c${c.day}-${c.slot}`; if (left === 40 && !this.warned[k]) { this.warned[k] = 1; this.audio.open(); this.ui.toast(`课程提醒：${hhmm(c.start)} ${COURSES[c.id].name}，${c.place} ${c.room}`); } } }
     if (Math.random() < dt / 700) this.rollWeather(); for (const [id, n] of Object.entries(d.quests)) { if (n === DONE) continue; const st = questOf(id).steps[n]; if (st.when?.(this) && free) this.advance(id); }
     // 移动
-    const px = p.pos.x, pz = p.pos.z; p.frozen = this.photo || this.places.sitting !== null || (this.play.cur?.freeze ?? false) || (this.doing && !this.play.busy) || this.ui.busy || (held && !this.play.busy); p.energyFactor = s.energyFactor; p.human.lookPitch = clamp(this.cam.pitch * 0.4 - 0.05, -0.4, 0.5); p.update(dt, i, this.cam.yaw, this.sheltered || this.room ? 0 : this.world.sky.wet.uWet.value); const mv = Math.hypot(p.pos.x - px, p.pos.z - pz); if (mv < 3) { if (p.riding) { d.ridden += mv; if (d.ridden > 3000) this.achieve('rider'); } else { d.walked += mv; if (d.walked > 5000) this.achieve('walker'); } } if (Math.abs(p.speed) > 4.5 && !p.riding) s.xp('fit', dt * 0.012);
+    const px = p.pos.x, pz = p.pos.z;
+    p.frozen = this.photo || this.places.sitting !== null || (this.play.cur?.freeze ?? false) || (this.doing && !this.play.busy) || this.ui.busy || (held && !this.play.busy);
+    p.energyFactor = s.energyFactor;
+    this.conversation(dt);
+    p.update(dt, i, this.cam.yaw, this.sheltered || this.room ? 0 : this.world.sky.wet.uWet.value);
+    const mv = Math.hypot(p.pos.x - px, p.pos.z - pz); if (mv < 3) { if (p.riding) { d.ridden += mv; if (d.ridden > 3000) this.achieve('rider'); } else { d.walked += mv; if (d.walked > 5000) this.achieve('walker'); } } if (Math.abs(p.speed) > 4.5 && !p.riding) s.xp('fit', dt * 0.012);
     this.play.update(dt); this.places.update(dt); this.lesson.update(dt);
     // 镜头
-    if (this.photo) this.updatePhoto(dt); else if (this.play.cur?.cam) this.play.cur.cam(dt, this.engine.camera); else this.cam.update(dt, i, p, this.room ? this.room.maxCam : 9);
+    if (this.photo) this.updatePhoto(dt); else if (this.play.cur?.cam) this.play.cur.cam(dt, this.engine.camera); else this.cam.update(dt, i, p, this.room ? this.room.maxCam : 9, this.speaker?.h.group);
     // 按键
     const sit = !!this.places.sitting, acts = free && !sit ? (this.room ? this.roomActs() : this.outdoorActs()).sort((a, b) => a.d - b.d) : []; if (free) { if (acts.length) { this.ui.prompt('E', acts[0].label); if (i.hit('KeyE')) void this.exec(acts[0].run); } else if (!sit) this.ui.prompt(null); if (i.hit('KeyM')) this.openMap(); else if (i.hit('Tab')) this.places.phone(); else if (i.hit('KeyF') && !p.riding && !sit) this.togglePhoto(true); else if (i.hit('Escape') || i.hit('KeyP')) this.places.pause(); if (i.hit('KeyB') && p.riding) this.audio.bikeBell(); } else if (!this.play.busy) this.ui.prompt(null);
     this.saveT += dt; if (this.saveT > 60 && free && this.outdoors) { this.saveT = 0; this.save(); }
@@ -227,9 +259,10 @@ export class Game {
       const pos = p.riding ? h.group.localToWorld(this.foot.set(0, 0, AXLES[i]))
         : h.bones[i ? B.footR : B.footL].localToWorld(this.foot.set(0, -0.07, 0.056));
       // 贴住鞋底中心，抬脚时缩小接触区域，落地时自然恢复。
-      const weight = p.riding ? 1 : 1 - 0.74 * smooth(0.01, 0.34, (pos.y - p.pos.y) / scale);
+      const support = this.campus.heightAt(pos.x, pos.z, floor, true);
+      const weight = p.riding ? 1 : 1 - 0.74 * smooth(0.01, 0.34, (pos.y - support - air) / scale);
       this.contactSize.set(p.riding ? 0.52 : 0.61, 1, p.riding ? 0.93 : 0.8).multiplyScalar(scale * weight * (1 + air));
-      pos.y = this.campus.heightAt(pos.x, pos.z, floor) + 0.018;
+      pos.y = support + 0.012;
       mesh.setMatrixAt(i, this.contactMatrix.makeRotationY(p.yaw).scale(this.contactSize).setPosition(pos));
       if (wet > 0.27) this.splashes.contact(i, pos, p.riding, p.speed, p.yaw, this.campus.surfaceAt(pos.x, pos.z, pos.y));
     }
@@ -242,10 +275,35 @@ export class Game {
     const focus = this.titleCam ? cam.position : p; this.audio.update(dt, { night: w.sky.night, rain: w.sky.rain, indoor: !!this.room, sheltered: this.sheltered, road: this.roadD, crowd: this.roomPeople.length / 20, speed: Math.abs(this.player.speed) });
     if (this.room) { const r = this.room; w.sky.update(hour, dt, this.time, cam.position, p, true); const u = w.sky.mat.uniforms; r.update(dt, hour, w.sky.night, w.scene.environment, (u.uMid.value as THREE.Color).clone().lerp(u.uHor.value as THREE.Color, 0.5), w.sky.weather === 'sunny' ? 0 : 0.7); for (const h of this.roomPeople) h.update(dt, h.pace); this.engine.render(r.scene, 1.0, w.sky.night * 0.4); }
     else {
-      if (w.update(dt, this.time, hour, focus, this.sheltered) && this.running) this.audio.honk(); const rain = w.sky.rain > 0.4, day = this.s?.d.day ?? 0; this.crowd.setPlayer(this.player.yaw, this.player.speed, this.player.riding); this.crowd.update(dt, p.x, p.y, p.z, cam, hour, day, rain);
-      for (const q of this.people) { const d = Math.hypot(q.x - p.x, q.z - p.z), on = hour >= q.def.hours[0] && hour < q.def.hours[1] && !(this.play.busy && q.def.id === 'coach' && d < 1); q.h.group.visible = on && d < 160; if (!q.h.group.visible || d > 60) continue; const face = Math.atan2(p.x - q.x, p.z - q.z), near = d < 5; q.h.group.rotation.y = dampAngle(q.h.group.rotation.y, near ? face : q.yaw, 4, dt); q.h.action = near && this.ui.busy ? 'talk' : near && q.def.act !== 'wave' ? 'move' : q.def.act; q.h.update(dt, 0); }
+      if (w.update(dt, this.time, hour, focus, this.sheltered) && this.running) this.audio.honk(); const rain = w.sky.rain > 0.4, day = this.s?.d.day ?? 0;
+      // 标题航拍面向图书馆，玩家还在几百米外的南门，不必模拟门口的整批路人。
+      this.crowd.group.visible = !this.titleCam;
+      if (!this.titleCam) {
+        this.crowd.setPlayer(this.player.yaw, this.player.speed, this.player.riding);
+        this.crowd.update(dt, p.x, p.y, p.z, cam, hour, day, rain);
+      }
+      for (const q of this.people) {
+        const d = Math.hypot(q.x - p.x, q.z - p.z), speaking = q === this.speaker;
+        const on = hour >= q.def.hours[0] && hour < q.def.hours[1] && !(this.play.busy && q.def.id === 'coach' && d < 1);
+        const h = q.h;
+        h.group.visible = on && d < 160;
+        if (!h.group.visible || d > 60) continue;
+        const face = Math.atan2(p.x - q.x, p.z - q.z), near = d < 5 && Math.abs(q.y - p.y) < 1.4;
+        h.group.rotation.y = dampAngle(h.group.rotation.y, near ? face : q.yaw, speaking ? 7 : 4, dt);
+        h.lookYaw = near ? clamp(wrapPi(face - h.group.rotation.y), -.55, .55) : 0;
+        h.lookPitch = speaking ? -this.player.human.lookPitch : 0;
+        h.speech = speaking && this.line ? damp(h.speech, speechAt(this.line.text, this.lineAge), 22, dt) : 1;
+        h.action = speaking ? 'talk' : near && q.def.act !== 'wave' ? 'move' : q.def.act;
+        h.update(dt, 0);
+      }
       for (const c of this.cats) { const d = Math.hypot(c.cat.group.position.x - p.x, c.cat.group.position.z - p.z); c.cat.group.visible = d < 90; if (d < 40) c.cat.update(dt, p.x, p.z); } if (this.card.visible) { this.card.rotation.y += dt * 1.6; this.card.position.y = this.cardPos[1] + 0.3 + Math.sin(this.time * 2) * 0.06; }
-      if (this.running) { const u = rain && !this.sheltered && (this.s.d.bag.umbrella ?? 0) > 0 && !this.player.riding && !this.photo && !this.play.busy; this.umb.visible = u; this.player.human.hold = this.parcel.visible ? 2 : u ? 1 : 0; const t = this.play.busy || this.photo ? null : this.updateRoute(dt); this.guide.update(this.time, this.ahead, p.x, p.y, p.z, t?.p ?? null); }
+      if (this.running) {
+        const u = rain && !this.sheltered && (this.s.d.bag.umbrella ?? 0) > 0 && !this.player.riding && !this.photo && !this.play.busy;
+        this.umb.visible = u;
+        this.player.human.hold = this.parcel.visible ? 2 : u ? 1 : 0;
+        const t = this.play.busy || this.photo || this.speaker ? null : this.updateRoute(dt);
+        this.guide.update(this.time, this.ahead, p.x, p.y, p.z, t?.p ?? null);
+      }
       this.contactShadows();
       w.renderReflection(this.time); this.engine.render(w.scene, w.sky.exposure, w.sky.night, w.sky.atmo);
     }

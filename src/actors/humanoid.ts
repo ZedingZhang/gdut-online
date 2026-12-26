@@ -2,10 +2,20 @@
 import * as THREE from 'three';
 import { clamp, damp, lerp, pick, smooth, type Rng } from '../util/math';
 import { B, REST, type Look } from './figure';
+import { Mesher as PropMesh } from '../world/geo';
+import type { Flight } from '../world/campus';
+import type { Footing } from './footing';
 import { CRANK, HANDLE } from './bike';
+import { NEAR_SHADOW } from '../engine/layers';
 export { buildHumanGeometry, type Look } from './figure';
 
 export type Action = 'move' | 'sit' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'holdBall' | 'shoot' | 'release' | 'read' | 'pet' | /* 课堂 */ 'raise' | 'nap' | 'write' | 'point' | 'list';
+// 对话框允许快进，角色按短句节奏开合嘴和做手势，标点和句尾留出停顿。
+export function speechAt(text: string, seconds: number) {
+  const at = Math.floor(seconds * 6.5);
+  return at < 0 || at >= text.length || /[\s，、。？！；：…,.?!:;]/.test(text[at]) ? 0 : 1;
+}
+
 let sharedMat: THREE.MeshStandardMaterial | null = null;
 /** 迷彩四色（线性空间） */
 const CAMO = [0x3b4629, 0x66743f, 0x8d8c60, 0x4a3c28].map((c) => { const q = new THREE.Color(c); return `vec3(${q.r.toFixed(4)}, ${q.g.toFixed(4)}, ${q.b.toFixed(4)})`; });
@@ -20,6 +30,21 @@ export function humanMaterial(plain = false) { // plain：给远处人群用，�
         vec3 bumped(vec3 n, float h){ vec3 px = dFdx(-vViewPosition), py = dFdy(-vViewPosition), r1 = cross(py, n), r2 = cross(n, px); float dt = dot(px, r1); return normalize(abs(dt) * n - sign(dt) * (dFdx(h) * r1 + dFdy(h) * r2)); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         float camoK = step(3.5, vK) * step(vK, 4.5), cloth = max(step(.5, vK) * step(vK, 1.5), camoK), hairK = step(1.5, vK) * step(vK, 2.5), hardK = step(2.5, vK) * step(vK, 3.5), hw = fwidth(vB.y); vec3 q0 = vB + 7.;
+        ${plain ? '' : `float sparkle = 0.;
+        if (vK > 4.5 && vK < 5.5) {
+          vec2 p = diffuseColor.rg * 2. - 1.;
+          float d = length(p), aa = max(.025, fwidth(d) * .6);
+          float grain = sin(atan(p.y,p.x) * 22. + d * 4.) * .07 * (1. - smoothstep(.04, .16, aa));
+          float warm = smoothstep(-.22, .86, -p.y) * (1. + grain);
+          vec3 iris = mix(vec3(.071,.027,.023), vec3(.53,.206,.062), warm);
+          iris = mix(iris, vec3(.019,.009,.016), smoothstep(.74-aa,.91+aa,d));
+          iris = mix(vec3(.009,.005,.013),iris,smoothstep(.445-aa,.52+aa,length(p-vec2(0.,.06))));
+          diffuseColor.rgb = iris;
+          float primary = length((p-vec2(.285,.28)) * vec2(.965,1.1));
+          sparkle = 1. - smoothstep(.174-aa,.215+aa,primary);
+          sparkle += .56 * (1. - smoothstep(.045-aa,.1+aa,length(p+vec2(.4,.31))));
+          sparkle += .12 * smoothstep(.2,.8,-p.y) * (1. - smoothstep(.035,.13,abs(d-.67)));
+        }`}
         if (camoK > .5) { vec3 c = floor(q0 * 110.) / 110.; float n = hn(c * vec3(13., 17., 13.)) * .7 + hn(c * 37. + 5.) * .3; diffuseColor.rgb = n < .36 ? ${CAMO[0]} : n < .53 ? ${CAMO[1]} : n < .67 ? ${CAMO[2]} : ${CAMO[3]}; }
         ${plain ? '' : `diffuseColor.rgb *= mix(1., .9 + .2 * hn(q0 * vec3(420., 300., 420.)), cloth * (1. - smoothstep(.0008, .004, hw)));
         float strand = 0.; if (hairK > .5) { float ang = atan(vB.x, vB.z + .03) - 1.68 * vB.y; strand = hn(vec3(cos(ang) * 46. + 60., sin(ang) * 46. + 60., vB.y * 9.)) * .6 + hn(vec3(cos(ang) * 120. + 150., sin(ang) * 120. + 150., vB.y * 14.)) * .4; strand = mix(strand, .5, smoothstep(.0012, .006, hw)); diffuseColor.rgb *= .65 + 1.1 * strand; }`}`)
@@ -32,14 +57,27 @@ export function humanMaterial(plain = false) { // plain：给远处人群用，�
         // 半球光随昼夜变化。发丝的带状反光、眼神光和皮肤边缘散射共用这一份光照。
         vec3 skyLight = irradiance * RECIPROCAL_PI;
         float rim = 1. - saturate(dot(normal, geometryViewDir));
+        ${plain ? '' : `// 夜间近景补一层柔和反射光，保留月光的冷色轮廓。亮处和远景自动退去。
+        float closeFill = (1. - smoothstep(3., 8., vViewPosition.z)) * (1. - smoothstep(.05, .12, skyLight.g));
+        float softKey = saturate(.52 + .48 * dot(normal, vec3(.51,.55,.64)));
+        reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(.084,.073,.062) * closeFill * (.32 + .68 * softKey);
+        reflectedLight.indirectSpecular += closeFill * skyLight * rim * rim * .31;`}
         if (vK < .5) {
-          reflectedLight.indirectDiffuse *= vec3(1.15, 1.075, 1.05);
-          reflectedLight.indirectSpecular += skyLight * vec3(.24, .116, .085) * rim * rim;
+          float wrap = .5 + .5 * normal.y;
+          // 模拟天光从上侧漫反射，脸部背光处也保留颧骨和眼窝的起伏。
+          float bounce = smoothstep(-.45, .78, dot(normal, vec3(-.48,.76,.43)));
+          reflectedLight.indirectDiffuse *= vec3(1.19, 1.08, 1.035) * (.81 + .21 * wrap + .23 * bounce);
+          reflectedLight.directSpecular *= .75;
+          reflectedLight.indirectSpecular += skyLight * vec3(.29, .145, .113) * rim * rim;
         }
-        if (vK > 4.5 && vK < 5.5) reflectedLight.indirectSpecular += skyLight * 2.4;
+        ${plain ? '' : `if (vK > 4.5 && vK < 5.5) {
+          reflectedLight.indirectSpecular += (skyLight + vec3(.07,.058,.045) * closeFill) * (2.7 * sparkle + vec3(.022,.037,.058));
+        }`}
         ${plain ? '' : `if (hairK > .5) {
-          float band = dot(normal, normalize(geometryViewDir + vec3(-.25, .5, 0.)));
-          float sheen = pow(saturate(band), 10.) * (.035 + strand * .12) + rim * rim * .14;
+          float band = dot(normal, normalize(geometryViewDir + vec3(-.34, .58, 0.)));
+          float sheen = pow(saturate(band), 12.) * (.032 + strand * .115) + rim * rim * .205;
+          float horizon = 1. - smoothstep(.0, .43, abs(normal.y - .41 + .16 * normal.x));
+          sheen += horizon * horizon * (.012 + .041 * strand);
           reflectedLight.indirectSpecular += skyLight * vec3(.79, .78, .89) * sheen;
         }`}
         #if NUM_DIR_LIGHTS > 0
@@ -49,7 +87,17 @@ export function humanMaterial(plain = false) { // plain：给远处人群用，�
   return m;
 }
 /** 走一整个步态周期前进的距离 */
-export const strideOf = (speed: number) => lerp(1.35, 3.0, clamp((speed - 2.4) / 2.2));
+// 随速度连续加长步幅。标准身高慢走约 125 步/分、慢跑约 174 步/分、冲刺约 195 步/分。
+export const strideOf = (speed: number) => clamp(1.39 + 0.41 * (speed - 1.45) + 0.15 * Math.max(0, speed - 2.2), 1.12, 3.88);
+// 沿梯段慢走一步一级，跑步跨两级，冲刺跨三级。横穿和宽平台渐变回平地步幅。
+function stepLength(speed: number, scale: number, probe?: Footing) {
+  const flat = strideOf(speed);
+  if (!probe?.flight) return flat;
+  const depth = probe.depth / Math.max(.01, Math.abs(probe.nz));
+  const rate = speed / (depth * scale);
+  const steps = 1 + smooth(3.1, 5.3, rate) + smooth(7.2, 9.7, rate);
+  return lerp(flat, clamp(2 * steps * depth, .43, flat), smooth(.14, .46, probe.rise / depth));
+}
 // 骑姿的躯干角度固定。沿静止骨架把肩关节变换到车身坐标系，所有骑手共用。
 const RIDE = { y: 1.02, z: -0.17, root: 0.2, spine: 0.16, chest: 0.1 };
 const chestPitch = RIDE.root + RIDE.spine + RIDE.chest;
@@ -64,47 +112,153 @@ function riderShoulder() {
 }
 const shoulder = riderShoulder(), chestCos = Math.cos(chestPitch), chestSin = Math.sin(chestPitch);
 
-// 鞋底在静止骨架中从 z=-.070 到 .168，踝点略靠后。以脚跟或前掌为轴滚动。
+// 以鞋跟和前掌为轴滚动。支撑时先锁定脚掌，再根据骨盆的位置反求踝关节。
 const ankle = REST[B.root][2] + REST[B.legL][2] + REST[B.shinL][2] + REST[B.footL][2];
 const thighLength = -REST[B.shinL][2], shinTilt = Math.atan2(REST[B.shinL][3], thighLength);
 const footTilt = Math.atan2(REST[B.footL][3], -REST[B.footL][2]);
+const femur = Math.hypot(thighLength, REST[B.shinL][3]);
+const tibia = Math.hypot(REST[B.footL][2], REST[B.footL][3]);
 const cycle = 2 * Math.PI;
+const stance = (stride: number, run: number) => Math.min(0.57, (0.727 + 0.041 * run) / stride);
+
 class Footfall {
-  y = ankle; z = 0; pitch = 0;
-  target(phase: number, stride: number, run: number, weight: number, hipZ: number) {
+  x = 0; y = ankle; z = 0; pitch = 0;
+  ground = 0;
+  private tread = -1;
+  flight?: Flight;
+  target(phase: number, stride: number, run: number, weight: number, hipZ: number, dx: number, track: number, probe?: Footing) {
     // 支撑期以地速向后移动。快跑缩短支撑期，腾出双脚离地的时间。
-    const contact = Math.min(0.56, (0.735 + 0.04 * run) / stride);
-    const toe = 0.42 + 0.38 * run, heel = -0.19 + 0.15 * run;
-    let z: number, pitch: number, lift = 0, release = 0;
+    const grade = probe?.flight ? clamp(probe.rise / probe.depth * 1.8) * Math.abs(probe.nz) : 0;
+    const contact = stance(stride, run) * (1 - .12 * grade) - .084 * run * grade;
+    // 跑步时落点更靠近重心，后蹬更长。避免摆动腿在触地前过伸、锁膝。
+    const offset = 0.143 * run * (1 - .68 * grade), toe = 0.45 + 0.49 * run;
+    // 下楼先以前掌试探下一级，膝盖先屈曲承重，再把整只脚放平。
+    const descending = probe && probe.nz < 0 ? grade : 0;
+    const heel = lerp(-.21 + .19 * run, .36, descending);
+    let z: number, pitch: number, lift = 0, release = 0, swing = 0, pass = 0;
     if (phase < contact) {
       const t = phase / contact;
       z = (0.5 * contact - phase) * stride;
       pitch = heel * (1 - smooth(0, 0.24, t)) + toe * smooth(0.64, 1, t);
     } else {
       const t = (phase - contact) / (1 - contact), arc = Math.sin(Math.PI * t);
+      if (probe?.flight) {
+        const window = Math.min(1, 1.6 / stride), edge = Math.min(t, 1 - t) / window;
+        const stepping = smooth(.04, .56, weight);
+        swing = smooth(0, .19, edge) * stepping;
+        pass = smooth(.14, .39, edge) * stepping;
+      } else if (probe) swing = arc * weight;
       const span = contact * stride;
       const endSpeed = (1 - contact) * stride * t * (1 - t) * (1 - 2 * t) ** 7;
       z = span * (t * t * (3 - 2 * t) - 0.5) - endSpeed;
       // 摆动腿可以离地，不能为了够到前方的落点提前把骨盆向下拉。
       release = 0.13 * smooth(0, 0.09, t) * smooth(1, 0.91, t);
-      pitch = lerp(toe, heel, smooth(0.17, 0.84, t)) + 0.26 * run * arc;
-      lift = arc * arc * (0.063 + 0.205 * run) * (1 + 0.62 * Math.cos(Math.PI * t));
+      pitch = lerp(toe, heel, smooth(0.13, 0.79, t)) + 0.33 * run * arc * (1.3 - t);
+      lift = arc * arc * (0.075 + 0.177 * run) * (1 + 0.82 * Math.cos(Math.PI * t));
+      // 飞行末段让小腿向前摆出，保留触地前的下降速度，避免脚尖在最大伸展处二次上挑。
+      lift += run * 1.04 * (1 - t) * t ** 6;
     }
+    this.x = dx;
     this.pitch = pitch * weight;
-    const pivot = pitch > 0 ? 0.176 : -0.062, sn = Math.sin(this.pitch), cs = Math.cos(this.pitch);
-    this.y = ankle * cs + pivot * sn + lift * weight;
-    this.z = z * weight - hipZ + ankle * sn + pivot * (1 - cs);
+    const pivot = pitch > 0 ? 0.176 : -0.062;
+    let travel = (z - offset) * weight;
+    this.ground = 0;
+    if (probe?.flight) {
+      const { along, nx, nz, bottom, depth, rise, steps } = probe;
+      // 按下一次着地时的预期位置选踏面。支撑时锁在踏面内部，迈过中点时才切换落点。
+      const next = phase > .5 * (1 + contact);
+      const plant = ((.5 * contact - phase + (next ? 1 : 0)) * stride - offset) * weight;
+      const u = (along + nx * track + nz * (plant + .057)) / depth;
+      const bias = .22 * grade * weight * Math.min(1, .31 / depth);
+      if (probe.flight !== this.flight || Math.abs(u - this.tread - .5) > 1.07 || pass > .99) this.tread = Math.floor(u + bias);
+      const onStair = this.tread >= 0 && this.tread < steps;
+      const center = (this.tread + .5 - u) * depth;
+      // 窄梯优先让鞋避开上方立板，允许鞋跟（下楼时是脚尖）越过低侧边缘。
+      const shoe = .135 * Math.abs(nz) + .05 * Math.abs(nx);
+      const margin = .5 * depth - shoe;
+      const offsetOnTread = margin > 0 ? clamp(-center, -margin, margin) : margin;
+      const adjust = onStair ? clamp(center + offsetOnTread, -.31, .31) * (1 - pass) : 0;
+      this.x += adjust * nx;
+      // 先提脚再跨过立板，落脚时反过来，防止鞋尖和鞋跟扫过台阶棱。
+      travel = lerp(plant, travel, pass) + adjust * nz;
+      const support = bottom + rise * clamp(this.tread + 1, 0, steps);
+      const progress = (along + nx * track + nz * (travel + .057)) / depth;
+      const overhang = shoe / depth;
+      const clearance = bottom + rise * clamp(progress + 1.22 + overhang, 0, steps + .24);
+      this.ground = clamp(lerp(support, clearance, swing), -.29, .60);
+      this.pitch *= 1 - (this.pitch > 0 ? 0 : .44) * grade * (1 - swing);
+    } else if (probe) {
+      // 一般斜坡按前后掌高度差调整踝关节。
+      const cs = Math.cos(this.pitch);
+      const back = probe.height(track, travel + pivot * (1 - cs) - .062 * cs);
+      const front = probe.height(track, travel + pivot * (1 - cs) + .176 * cs);
+      if (back || front) {
+        this.pitch += clamp(Math.atan2(back - front, .238), -.26, .26) * (1 - swing);
+        const sn = Math.sin(this.pitch);
+        this.ground = Math.max(back - .062 * sn, front + .176 * sn) - pivot * sn;
+      }
+    }
+    this.flight = probe?.flight;
+    const sn = Math.sin(this.pitch), cs = Math.cos(this.pitch);
+    this.y = ankle * cs + pivot * sn + this.ground + lift * weight;
+    this.z = travel - hipZ + ankle * sn + pivot * (1 - cs);
     // 双支撑时同时约束两条腿，留一点膝弯，避免关节锁死。
-    return release + this.y - REST[B.legL][2] + Math.sqrt(Math.max(0, 0.828 ** 2 - this.z ** 2));
+    return release + this.y - REST[B.legL][2] + Math.sqrt(Math.max(0, 0.828 ** 2 - this.z ** 2 - this.x ** 2));
   }
 }
 
+/** 阻尼振子的解析解。即使低帧率或复用骨架时预热半秒，也不会积累能量。 */
+class Sway {
+  value = 0;
+  private velocity = 0;
+  reset() { this.value = this.velocity = 0; }
+  follow(target: number, frequency: number, drag: number, dt: number) {
+    const offset = this.value - target, decay = Math.exp(-drag * dt);
+    const c = Math.cos(frequency * dt), s = Math.sin(frequency * dt) / frequency;
+    this.value = target + decay * (offset * (c + drag * s) + this.velocity * s);
+    this.velocity = decay * (this.velocity * (c - drag * s) - offset * (frequency * frequency + drag * drag) * s);
+    return this.value;
+  }
+}
+
+// 看手机时让设备随手腕运动。近景人物共用网格和材质，收手时移出渲染队列。
+let phone: THREE.Mesh | undefined;
+function heldPhone() {
+  if (!phone) {
+    const geo = new PropMesh().attr('color', 3), c = new THREE.Color();
+    const part = (x: number, y: number, z: number, w: number, h: number, d: number, color: number) => {
+      const start = geo.count;
+      geo.box(x, z, y - h / 2, y + h / 2, w, d, 0, 1, true);
+      c.set(color);
+      for (let i = start; i < geo.count; i++) geo.ex('color', c.r, c.g, c.b);
+    };
+    part(0, 0, 0, 0.068, 0.14, 0.009, 0x303748);
+    part(0, 0, 0.0047, 0.062, 0.13, 0.001, 0x83c7db);
+    part(0, -0.034, 0.0053, 0.049, 0.019, 0.001, 0xeaf7fc);
+    part(0.013, -0.054, -0.005, 0.03, 0.022, 0.003, 0x151523);
+    phone = new THREE.Mesh(geo.build(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.28 }));
+    phone.position.set(0.025, -0.093, 0.001);
+    phone.rotation.set(-0.12, 0.12, 0.05);
+    phone.receiveShadow = true;
+  }
+  return phone.clone();
+}
+
 export class Human {
+  private phone?: THREE.Mesh;
+  private packSwing = new Sway();
+  private tailPitch = new Sway();
+  private tailRoll = new Sway();
   private left = new Footfall();
   private right = new Footfall();
   private turn = 0;
   private moving = 0;
   private running = 0;
+  private gaitSpeed = 0;
+  private momentum = 0;
+  private lateral = 0;
+  private grade = 0;
+  private leadLeft = true;
   private impactTime = 1;
   private impact = 0;
   private groundedBlend = 0;
@@ -112,16 +266,32 @@ export class Human {
   verticalSpeed = 0;
   yawRate = 0;
   land(speed: number) { this.impactTime = 0; this.impact = clamp(speed / 6); }
-  resetMotion() {
+  resetMotion(speed = 0) {
+    this.left.flight = this.right.flight = undefined;
     this.air = this.verticalSpeed = this.yawRate = this.turn = this.moving = this.running = this.impact = 0;
     this.impactTime = 1;
+    this.gaitSpeed = speed;
+    this.momentum = this.lateral = this.grade = 0;
+    this.packSwing.reset(); this.tailPitch.reset(); this.tailRoll.reset();
+    this.leadLeft = true;
     this.groundedBlend = 0;
   }
-  group = new THREE.Group(); mesh: THREE.SkinnedMesh; bones: THREE.Bone[] = []; action: Action = 'move'; phase = 0; private t = Math.random() * 20; private cur = new Float32Array(17 * 3); private tgt = new Float32Array(17 * 3); private py = 0.93; private pz = 0; pedal = 0; steer = 0; lookYaw = 0; lookPitch = 0; /** 由剧情驱动的人物的行走速度 */ pace = 0; air = 0; seatY = 0.46; /** 1 撑伞 2 双手抱箱子 */ hold: 0 | 1 | 2 = 0; /** 眨眼倒计时、眼皮开合、马尾摆动 */ private blinkT = 1 + Math.random() * 4; private lid = 1; private tx = 0; private tz = 0;
+  group = new THREE.Group(); mesh: THREE.SkinnedMesh; bones: THREE.Bone[] = []; action: Action = 'move'; phase = 0; private t = Math.random() * 20; private cur = new Float32Array(17 * 3); private tgt = new Float32Array(17 * 3); private py = 0.93; private pz = 0; pedal = 0; steer = 0; lookYaw = 0; lookPitch = 0; /** 由剧情驱动的人物的行走速度 */ pace = 0; air = 0; seatY = 0.46; /** 1 撑伞 2 双手抱箱子 */ hold: 0 | 1 | 2 = 0; /** 眨眼倒计时、眼皮开合、马尾摆动 */ private blinkT = 1 + Math.random() * 4; private lid = 1;
+  speech = 1;
   constructor(geo: THREE.BufferGeometry, height = 1) {
     sharedMat ??= humanMaterial();
     REST.forEach(([p, x, y, z]) => { const b = new THREE.Bone(); b.position.set(x, y, z); b.rotation.order = 'YXZ'; this.bones.push(b); if (p >= 0) this.bones[p].add(b); });
-    this.mesh = new THREE.SkinnedMesh(geo, sharedMat); this.mesh.add(this.bones[0]); this.mesh.bind(new THREE.Skeleton(this.bones)); /* 绑定之后再放大头部、压短脖子 */ this.bones[B.head].scale.setScalar(1.13); this.bones[B.neck].position.y -= 0.018; this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.6); this.group.add(this.mesh); this.group.scale.setScalar(height); const g = this.group, up = g.updateMatrixWorld; g.updateMatrixWorld = (f) => { if (g.visible) up.call(g, f); }; // 隐藏的路人不必更新骨骼
+    this.mesh = new THREE.SkinnedMesh(geo, sharedMat); this.mesh.add(this.bones[0]); this.mesh.bind(new THREE.Skeleton(this.bones)); /* 绑定之后再放大头部、压短脖子 */ this.bones[B.head].scale.set(1.145, 1.084, 1.105); this.bones[B.neck].position.y -= 0.024; this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.6); this.group.add(this.mesh); this.group.scale.setScalar(height); const g = this.group, up = g.updateMatrixWorld; g.updateMatrixWorld = (f) => { if (g.visible) up.call(g, f); }; // 隐藏的路人不必更新骨骼
+  }
+  /** 共用同一份骨骼、绑定矩阵和包围球，无需再解算一次动作。 */
+  attachShadow(geometry: THREE.BufferGeometry) {
+    const shadow = new THREE.SkinnedMesh(geometry, this.mesh.material);
+    shadow.bind(this.mesh.skeleton, this.mesh.bindMatrix);
+    shadow.boundingSphere = this.mesh.boundingSphere;
+    shadow.layers.set(NEAR_SHADOW); shadow.castShadow = true;
+    this.mesh.castShadow = false;
+    this.group.add(shadow);
+    return shadow;
   }
   private set(b: number, x: number, y = 0, z = 0) { this.tgt[b * 3] = x; this.tgt[b * 3 + 1] = y; this.tgt[b * 3 + 2] = z; }
   /** 把旋转后的握把变换到肩关节坐标系，反解上臂和前臂。 */
@@ -140,62 +310,123 @@ export class Human {
     this.set(fore, -elbow);
     this.set(hand, 0.16, 0, -side * 0.1);
   }
-  private solveLeg(leg: number, foot: Footfall, pelvis: number, splay: number, twist: number) {
-    const down = Math.min(pelvis + REST[leg][2] - foot.y, Math.sqrt(Math.max(0, 0.828 ** 2 - foot.z ** 2)));
-    const knee = 2 * Math.acos(clamp(Math.hypot(down, foot.z) / (2 * thighLength)));
-    const hip = -Math.atan2(foot.z, down) - knee * 0.5;
-    // 抵消骨盆偏航，避免支撑脚在地面横扫。
-    this.set(leg, hip + shinTilt, -twist, splay);
-    this.set(leg + 1, knee + footTilt - shinTilt);
-    this.set(leg + 2, foot.pitch - hip - knee - footTilt, 0, -splay);
+  private solveLeg(leg: number, foot: Footfall, pelvis: number, twist: number) {
+    // 在髋关节的局部坐标中解三维腿链。摆动腿超出可达范围时允许鞋底上抬。
+    const { x, z } = foot;
+    const down = Math.min(pelvis + REST[leg][2] - foot.y, Math.sqrt(Math.max(0, 0.828 ** 2 - z * z - x * x)));
+    const reach2 = down * down + x * x + z * z;
+    const bend = Math.acos(clamp((reach2 - femur * femur - tibia * tibia) / (2 * femur * tibia), -1, 1));
+    const knee = bend + footTilt - shinTilt;
+    const localY = thighLength + tibia * Math.cos(bend - shinTilt);
+    const localZ = REST[B.shinL][3] - tibia * Math.sin(bend - shinTilt);
+    const roll = Math.asin(clamp(x / Math.max(0.001, localY), -1, 1));
+    const hip = Math.atan2(localZ, localY * Math.cos(roll)) - Math.atan2(z, down);
+    this.set(leg, hip, -twist, roll);
+    this.set(leg + 1, knee);
+    // 踝关节抵消髋和膝的旋转，再叠加脚跟/脚尖的滚动。按 YXZ 直接分解，无临时矩阵。
+    const a = foot.pitch - hip, sa = Math.sin(a), ca = Math.cos(a);
+    const sk = Math.sin(knee), ck = Math.cos(knee), sr = Math.sin(roll), cr = Math.cos(roll);
+    this.set(leg + 2, Math.asin(clamp(ck * cr * sa - sk * ca, -1, 1)),
+      Math.atan2(-sr * sa, sk * cr * sa + ck * ca), Math.atan2(-ck * sr, ck * cr * ca + sk * sa));
   }
   /** speed：实际水平速度（米/秒），决定走/跑混合与步频 */
-  update(dt: number, speed: number) {
+  update(dt: number, speed: number, probe?: Footing) {
     this.tgt.fill(0); // 清掉上一动作独有的手腕、颈部和脚踝偏转
-    this.t += dt; const t = this.t, S = (b: number, x: number, y = 0, z = 0) => this.set(b, x, y, z), breathe = Math.sin(t * 1.7) * 0.018; let k = 16, baseY = -1, pz = 0;
+    this.t += dt; const t = this.t, S = (b: number, x: number, y = 0, z = 0) => this.set(b, x, y, z), breathe = Math.sin(t * 1.7) * 0.018; let k = 16, baseY = -1, pz = 0, px = 0;
     const walking = this.action === 'move' || this.action === 'phone';
+    if (!walking) {
+      this.gaitSpeed = this.momentum = 0;
+      this.moving = damp(this.moving, 0, 14, dt);
+      this.running = damp(this.running, 0, 11, dt);
+      this.turn = damp(this.turn, 0, 12, dt);
+    }
+    const readingPhone = this.action === 'phone' && !this.hold && !this.air;
+    if (readingPhone && !this.phone) {
+      this.phone = heldPhone();
+      this.bones[B.handR].add(this.phone);
+    }
+    if (this.phone) this.phone.visible = readingPhone;
     this.impactTime += dt;
     this.groundedBlend = walking && this.air === 0 ? clamp(this.groundedBlend + dt * 6) : 0;
     if (walking) {
-      const stride = strideOf(speed);
-      this.phase += speed * dt * cycle / (stride * this.group.scale.y);
-      this.moving = damp(this.moving, smooth(0.04, 1.15, speed), 18, dt);
-      this.running = damp(this.running, clamp((speed - 2.4) / 2.2), 12, dt);
-      this.turn = damp(this.turn, clamp(this.yawRate / 6, -1, 1), 9, dt);
+      // 以真实位移推进步相，步幅和身体惯性则滞后一点，急停不会瞬间切回站姿。
+      const lastSpeed = this.gaitSpeed;
+      this.gaitSpeed = damp(this.gaitSpeed, speed, 9, dt);
+      this.momentum = damp(this.momentum, clamp((speed - this.gaitSpeed) * 0.46, -1, 1), 15, dt);
+      const scale = this.group.scale.y, stride = stepLength(this.gaitSpeed, scale, probe);
+      // 帧中央的步幅积分，减小同一段加速在高低帧率下的步相偏差。
+      this.phase += speed * dt * cycle / (stepLength((lastSpeed + this.gaitSpeed) * 0.5, scale, probe) * scale);
+      this.moving = damp(this.moving, smooth(0.045, probe?.flight ? .55 : 1.08, speed), 17, dt);
+      this.running = damp(this.running, smooth(1.66, 4.62, speed), 10, dt);
+      this.turn = damp(this.turn, clamp(this.yawRate / 5.5, -1, 1), 10, dt);
       const w = this.moving, run = this.running, p = this.phase, step = p / cycle - Math.floor(p / cycle);
-      const swing = Math.cos(p - 0.1) * w, twist = -0.112 * swing;
-      const lift = Math.sin(p * 2 - 1.2 - 1.12 * run), shift = Math.sin(p - 0.1) * w;
+      const swing = Math.cos(p - 0.065) * w, twist = -(0.102 + 0.026 * run) * swing;
+      const support = Math.cos(p - Math.PI * stance(stride, run));
+      const lift = -Math.cos(2 * p - 1.36 * run), shift = support * w;
       const shock = this.impact * Math.sin(Math.PI * clamp(this.impactTime / 0.31) ** 0.65);
-      const a = this.left.target(step, stride, run, w, -0.092 * Math.sin(twist));
-      const b = this.right.target((step + 0.5) % 1, stride, run, w, 0.092 * Math.sin(twist));
-      baseY = Math.min(a, b, 0.925 - w * (0.039 + 0.002 * run - (0.027 + 0.018 * run) * lift)) - 0.095 * shock;
-      const lean = this.turn * w, sway = shift * 0.036 + (1 - w) * Math.sin(t * 0.73) * 0.026;
+      const rest = (1 - w) * Math.sin(t * 0.73), lean = this.turn * w;
+      const drive = this.momentum, brake = Math.max(0, -drive);
+      px = (0.034 - 0.019 * run) * shift + 0.022 * rest + 0.015 * lean;
+      const hipWidth = REST[B.legL][1], side = 0.026 - 0.044 * w - 0.012 * run + hipWidth * (1 - Math.cos(twist));
+      const hipZ = hipWidth * Math.sin(twist);
+      const track = hipWidth * Math.cos(twist) + side;
+      const a = this.left.target(step, stride, run, w, -hipZ, side - px, track, probe);
+      const b = this.right.target((step + 0.5) % 1, stride, run, w, hipZ, -side - px, -track, probe);
+      let floor = clamp(Math.min(this.left.ground, this.right.ground), -.08, .085);
+      if (probe?.flight) floor = lerp(floor, .012 + .028 * Math.min(probe.nz, 0), w);
+      baseY = Math.max(.741, Math.min(a, b, 0.924 + floor - w * (0.038 - 0.008 * run - (0.028 + 0.012 * run) * lift)))
+        - 0.091 * shock - 0.035 * brake - 0.014 * Math.abs(lean);
+      if (probe?.flight && this.groundedBlend === 1) baseY = damp(this.py, baseY, 21, dt);
       S(B.root, 0, twist);
-      this.solveLeg(B.legL, this.left, baseY, 0.032 - 0.028 * w, twist);
-      this.solveLeg(B.legR, this.right, baseY, -0.032 + 0.028 * w, twist);
-      S(B.spine, 0.017 + breathe * 0.6 + 0.102 * run + 0.14 * shock, -twist, -sway - lean * 0.13);
-      S(B.chest, 0.024 * w + breathe + 0.06 * run, 0.127 * swing + 0.09 * lean, -lean * 0.085);
-      S(B.neck, -0.055 * run - shock * 0.04, 0, sway * 0.65);
-      S(B.head, this.lookPitch - 0.02 - 0.10 * run + 0.018 * Math.sin(t * 0.7) * (1 - w) - 0.014 * w * lift,
-        this.lookYaw + 0.12 * Math.sin(t * 0.37) * (1 - w) - 0.1 * swing + 0.18 * lean, 0.07 * lean);
-      const arm = w * lerp(0.37, 0.79, run) * Math.cos(p - 0.32);
-      const elbow = (0.15 + run * 0.99) * w + 0.13, spread = 0.105 + run * 0.1 + shock * 0.16;
-      const lag = 0.15 * Math.sin(p - 0.52) * w;
-      S(B.armL, 0.05 + arm + run * 0.11, 0.14 * run, spread);
-      S(B.armR, 0.05 - arm + run * 0.11, -0.14 * run, -spread);
-      S(B.foreL, -elbow + lag + Math.min(0, arm) * 0.38);
-      S(B.foreR, -elbow - lag - Math.max(0, arm) * 0.38);
-      S(B.handL, -0.07 + lag, 0, -0.08); S(B.handR, -0.07 - lag, 0, 0.08);
-      if (this.air > 0) {
-        // 起跳时抬膝，下降时伸腿迎接地面。落点由碰撞决定，不假设固定滞空时间。
+      this.solveLeg(B.legL, this.left, baseY, twist);
+      this.solveLeg(B.legR, this.right, baseY, twist);
+      // 脊柱随加速、落地前倾，肩胯反扭。头颈抵消步态的俯仰，视线先转向弯内。
+      const sway = shift * 0.036 + rest * 0.042;
+      // 上阶时重心向前，下阶时躯干略收、视线落在前面的踏步。进出平台渐变。
+      const slope = probe?.flight ? probe.nz * probe.rise / probe.depth : 0;
+      this.grade = damp(this.grade, clamp(1.75 * slope, -1, 1) * w, 10, dt);
+      const up = Math.max(this.grade, 0), down = Math.max(-this.grade, 0);
+      const hinge = 0.023 + 0.142 * run + 0.22 * drive + 0.19 * shock + .13 * up - .05 * down;
+      S(B.spine, hinge + breathe * 0.55, -twist * 0.76, sway * 0.64 - lean * 0.16);
+      S(B.chest, 0.025 * w + breathe + 0.091 * run + 0.019 * w * lift + brake * 0.075,
+        0.158 * swing + 0.115 * lean + 0.027 * rest, -sway * 1.24 - lean * 0.092);
+      S(B.neck, -0.37 * hinge, -0.046 * swing + 0.105 * this.turn, sway * 0.37 + lean * 0.075);
+      S(B.head, this.lookPitch - 0.019 - 0.128 * run - 0.077 * drive - 0.026 * w * lift + 0.023 * rest + .08 * up + .255 * down,
+        this.lookYaw + 0.134 * Math.sin(t * 0.37) * (1 - w) - 0.078 * swing + 0.224 * this.turn, 0.078 * lean - 0.025 * rest);
+      // 后摆时打开肘关节，回摆越过身体时屈肘，并让手腕略微滞后。
+      const arm = w * lerp(0.34, 0.78, run) * Math.cos(p + 0.17);
+      const elbow = 0.19 + (0.18 + run * 1.15) * w + .15 * up;
+      const spread = 0.11 + run * 0.092 + shock * 0.19 + brake * 0.083 + .105 * down;
+      const lag = 0.119 * Math.sin(p - 0.46) * w;
+      const reach = 0.074 + run * 0.096 - 0.09 * drive - 0.125 * shock;
+      S(B.armL, reach + arm - 0.031 * rest, 0.073 + 0.119 * run, spread + 0.105 * lean - lag * 0.29);
+      S(B.armR, reach - arm + 0.031 * rest, -0.073 - 0.119 * run, -spread + 0.105 * lean - lag * 0.29);
+      S(B.foreL, -elbow + lag + arm * 0.29, -0.061 * w);
+      S(B.foreR, -elbow - lag - arm * 0.29, 0.061 * w);
+      S(B.handL, -0.046 + lag, -0.068 * w, -0.08 - lag * 0.37);
+      S(B.handR, -0.046 - lag, 0.068 * w, 0.08 - lag * 0.37);
+      if (this.air === 0) this.leadLeft = Math.cos(p + 0.86) >= 0;
+      else {
+        // 保留离地时在前方的腿，腾空后收膝，下落时分腿准备落地。
         const tuck = smooth(-4.6, 0.3, this.verticalSpeed);
-        S(B.legL, -0.20 - 0.74 * tuck); S(B.shinL, 0.34 + 0.83 * tuck); S(B.footL, 0.04);
-        S(B.legR, 0.08 * tuck); S(B.shinR, 0.17 + 0.98 * tuck); S(B.footR, -0.61 * tuck);
-        S(B.armL, -0.34 + 0.38 * tuck, 0, 0.87 - 0.48 * tuck);
-        S(B.armR, -0.38 - 0.76 * tuck, 0, -0.86 + 0.42 * tuck);
-        S(B.foreL, -0.48); S(B.foreR, -0.76); baseY = 0.923;
+        const lead = this.leadLeft ? B.legL : B.legR, rear = this.leadLeft ? B.legR : B.legL;
+        const side = this.leadLeft ? 1 : -1;
+        S(lead, -0.22 - 0.77 * tuck, 0, side * 0.073); S(lead + 1, 0.38 + 0.83 * tuck); S(lead + 2, -0.12 + 0.14 * tuck);
+        S(rear, -0.09 + 0.25 * tuck, 0, -side * 0.047); S(rear + 1, 0.25 + 0.93 * tuck); S(rear + 2, -0.105 - 0.58 * tuck);
+        const back = this.leadLeft ? B.armL : B.armR, front = this.leadLeft ? B.armR : B.armL;
+        S(back, -0.34 + 0.52 * tuck, 0, side * (0.87 - 0.48 * tuck));
+        S(front, -0.38 - 0.76 * tuck, 0, -side * (0.86 - 0.42 * tuck));
+        S(back + 1, -0.48); S(front + 1, -0.76);
+        S(B.spine, 0.085 + 0.12 * tuck, -side * 0.068, -lean * 0.08);
+        S(B.head, this.lookPitch - 0.16 * tuck + 0.14 * (1 - tuck), this.lookYaw + this.turn * 0.16);
+        baseY = 0.923; px *= 0.25;
       }
-      if (this.action === 'phone') { S(B.armR, -0.75, 0, 0.12); S(B.foreR, -1.45); S(B.handR, -0.2, 0.4); S(B.head, 0.42, -0.08); }
+      if (readingPhone) {
+        S(B.armR, -0.62 + 0.023 * shift, -0.035, 0.12);
+        S(B.foreR, -1.66 - 0.028 * shift);
+        S(B.handR, -0.08 + 0.032 * Math.sin(t * 3.2), 0.32);
+        S(B.head, 0.39 + 0.023 * Math.sin(t * 2.1) - 0.29 * smooth(0.84, 1, Math.cos(t * 1.16)), -0.117);
+      }
       if (this.hold === 1) { S(B.armR, -0.02, 0, 0.1); S(B.foreR, -2.25); S(B.handR, 0.3); } else if (this.hold === 2) for (const b of [0, 1]) { S(b ? B.armR : B.armL, -0.55, 0, b ? -0.12 : 0.12); S(b ? B.foreR : B.foreL, -1.0, b ? 0.25 : -0.25); }
       k = w > 0.05 ? 26 : 11;
     } else if (this.action === 'sit' || this.action === 'read' || this.action === 'raise' || this.action === 'nap') {
@@ -212,13 +443,25 @@ export class Human {
         S(th, hip - RIDE.root, 0, s * 0.03); S(sh, kn); S(ft, -(hip + kn) + 0.1);
       };
       ped(this.pedal, B.legL, B.shinL, B.footL, 1); ped(this.pedal + Math.PI, B.legR, B.shinR, B.footR, -1);
-      S(B.root, RIDE.root); S(B.spine, RIDE.spine); S(B.chest, RIDE.chest); S(B.head, -0.32 + this.lookPitch, this.lookYaw);
+      S(B.root, RIDE.root); S(B.spine, RIDE.spine); S(B.chest, RIDE.chest);
+      S(B.neck, 0.014 * Math.sin(this.pedal * 2) + breathe * 0.7, 0.19 * this.steer);
+      S(B.head, -0.32 + this.lookPitch, this.lookYaw + 0.41 * this.steer, 0.12 * this.steer);
       this.grip(1, B.armL, B.foreL, B.handL);
       this.grip(-1, B.armR, B.foreR, B.handR);
       k = 24;
     } else {
       baseY = 0.93; S(B.root, 0); S(B.spine, breathe); S(B.chest, breathe); for (const b of [B.legL, B.legR]) S(b, 0, 0, b === B.legL ? 0.04 : -0.04); for (const b of [B.shinL, B.shinR, B.footL, B.footR]) S(b, 0); S(B.head, Math.sin(t * 1.3) * 0.05 + this.lookPitch, this.lookYaw + Math.sin(t * 0.8) * 0.06);
-      if (this.action === 'talk') { const g = Math.sin(t * 2.3), h = Math.sin(t * 1.7 + 1); S(B.armR, -0.42 - 0.16 * g, 0, -0.16); S(B.foreR, -1.12 - 0.3 * h); S(B.handR, 0, 0.3 * g); S(B.armL, -0.12, 0, 0.1); S(B.foreL, -0.3 - Math.max(0, h) * 0.6); S(B.chest, breathe, 0.06 * h); }
+      if (this.action === 'talk') {
+        const g = Math.sin(t * 2.3), h = Math.sin(t * 1.7 + 1), k = this.speech;
+        const beat = k * (.5 + .5 * Math.sin(t * 5.6 + .7 * g));
+        S(B.armR, .03 - k * (.4 + .13 * g) - .08 * beat, .08 * g * k, -.1 - .1 * k);
+        S(B.foreR, -.18 - (.83 + .23 * h) * k - .16 * beat);
+        S(B.handR, -.07 * beat, .35 * g * k, .14 * beat);
+        S(B.armL, -.09 * k, 0, .1 + .05 * beat);
+        S(B.foreL, -.18 - (.12 + .56 * Math.max(0, h)) * k);
+        S(B.chest, breathe + .022 * beat, .051 * h * k);
+        S(B.head, this.lookPitch + .028 * g + .053 * beat, this.lookYaw - .04 * h * k, -.034 * h);
+      }
       else if (this.action === 'wave') { S(B.armR, -0.2, 0, -2.55); S(B.foreR, -0.25, 0, Math.sin(t * 9) * 0.42 - 0.1); S(B.armL, 0.03, 0, 0.1); S(B.foreL, -0.15); }
       else if (this.action === 'cheer') { const j = Math.abs(Math.sin(t * 6)); baseY = 0.93 + j * 0.16; S(B.armL, -0.1, 0, 2.6 - j * 0.2); S(B.armR, -0.1, 0, -2.6 + j * 0.2); S(B.foreL, -0.4); S(B.foreR, -0.4); }
       else if (this.action === 'holdBall' || this.action === 'shoot' || this.action === 'release') {
@@ -252,30 +495,46 @@ export class Human {
     const contactBlend = lerp(blend, 1, this.groundedBlend);
     for (let i = 0; i < this.cur.length; i++) this.cur[i] = seated && i >= B.armL * 3 ? this.tgt[i] : lerp(this.cur[i], this.tgt[i], i < 3 || i >= B.legL * 3 ? contactBlend : blend);
     for (let i = 0; i < 17; i++) this.bones[i].rotation.set(this.cur[i * 3], this.cur[i * 3 + 1], this.cur[i * 3 + 2]);
-    this.py = lerp(this.py, baseY, lerp(1 - Math.exp(-Math.max(k, 14) * dt), 1, this.groundedBlend)); this.pz = damp(this.pz, pz, 14, dt); this.bones[0].position.set(0, this.py, this.pz);
+    this.py = lerp(this.py, baseY, lerp(1 - Math.exp(-Math.max(k, 14) * dt), 1, this.groundedBlend)); this.pz = damp(this.pz, pz, 14, dt); this.lateral = lerp(this.lateral, px, contactBlend);
+    this.bones[0].position.set(this.lateral, this.py, this.pz);
     // 眨眼：眼白压扁，睫毛翻成向下的弧；打瞌睡时一直闭着
-    this.blinkT -= dt; if (this.blinkT < -0.16) this.blinkT = 1.6 + Math.random() * 4.2; const open = this.action === 'nap' ? 0 : this.blinkT < 0 ? Math.abs(this.blinkT + 0.08) / 0.08 : 1; this.lid = this.action === 'nap' ? damp(this.lid, 0, 8, dt) : clamp(open); this.bones[B.eye].scale.y = Math.max(0.02, this.lid); this.bones[B.lash].scale.y = lerp(-0.42, 1, this.lid);
+    this.blinkT -= dt;
+    if (this.blinkT < -0.183) this.blinkT = 1.6 + Math.random() * 4.2;
+    const close = smooth(0, 0.061, -this.blinkT) * smooth(0.183, 0.077, -this.blinkT);
+    this.lid = this.action === 'nap' ? damp(this.lid, 0, 8, dt) : 1 - close;
+    this.bones[B.eye].scale.y = Math.max(0.015, this.lid);
+    this.bones[B.lash].scale.y = lerp(-0.42, 1, this.lid);
     // 短暂移开视线再回到注视点。虹膜继承眨眼的缩放，嘴角在说话时保持闭合。
-    const glance = Math.sin(Math.floor(t * 0.82) * 17.2) * 0.00085 + clamp(this.lookYaw, -1, 1) * 0.0005;
+    const glance = Math.sin(Math.floor(t * 0.82) * 17.2) * 0.00085 + clamp(this.lookYaw + this.turn * 1.35, -1, 1) * 0.00076;
     const iris = this.bones[B.iris], mouth = this.bones[B.mouth];
     iris.position.x = damp(iris.position.x, glance, 20, dt);
+    iris.position.y = damp(iris.position.y, readingPhone ? -0.0011 : clamp(-this.lookPitch * 0.001, -0.0006, 0.0006), 19, dt);
     const speak = this.action === 'talk' || this.action === 'list' || this.action === 'point';
-    const vowel = speak ? Math.max(0, 0.52 + 0.37 * Math.sin(t * 19) + 0.32 * Math.sin(t * 12)) : 0;
+    const vowel = speak ? this.speech * Math.max(0, 0.52 + 0.37 * Math.sin(t * 19) + 0.32 * Math.sin(t * 12)) : 0;
     const jaw = damp(REST[B.mouth][2] - mouth.position.y, 0.005 * vowel, 30, dt);
     mouth.position.y = REST[B.mouth][2] - jaw; mouth.position.z = REST[B.mouth][3] + jaw * 0.4;
     const pack = this.bones[B.pack];
-    pack.rotation.x = damp(pack.rotation.x, walking ? 0.048 * this.running * Math.sin(this.phase * 2 - 0.7) : 0, 18, dt);
+    const drop = this.impact * Math.exp(-this.impactTime * 11);
+    const bob = walking ? this.moving * Math.sin(this.phase * 2 - 0.67) : 0;
+    const swing = this.packSwing.follow(bob * (0.016 + 0.019 * this.running) + this.momentum * 0.054 - 0.125 * drop, 20, 14, dt);
+    pack.rotation.x = swing;
+    pack.position.y = REST[B.pack][2] + swing * 0.092 - drop * 0.009;
     pack.rotation.z = damp(pack.rotation.z, walking ? -0.034 * this.moving * Math.cos(this.phase) - 0.06 * this.turn : 0, 11, dt);
     // 四指共用两节关节，握把、跑动和挥手时连续收放。
     const grip = this.action === 'ride' ? 1 : this.action === 'holdBall' || this.action === 'shoot' ? 0.35 : walking ? 0.1 + 0.75 * this.running : 0.08;
     this.curl = damp(this.curl, grip, 14, dt);
-    const right = this.action === 'phone' || this.hold === 1 ? Math.max(0.8, this.curl) : this.curl;
+    const right = readingPhone || this.hold === 1 ? Math.max(0.8, this.curl) : this.curl;
     this.bones[B.knuckleL].rotation.z = -0.72 * this.curl;
     this.bones[B.tipL].rotation.z = -0.95 * this.curl;
     this.bones[B.knuckleR].rotation.z = 0.72 * right;
     this.bones[B.tipR].rotation.z = 0.95 * right;
     // 马尾跟着步子
-    const wag = clamp(speed / 3.7), pitch = this.cur[0] + this.cur[3] + this.cur[6] + this.cur[9] + this.cur[12]; this.tx = damp(this.tx, clamp(-pitch * 0.7, -0.45, 0.1) + wag * (0.22 + 0.1 * Math.cos(this.phase * 2)), 9, dt); this.tz = damp(this.tz, wag * 0.34 * Math.sin(this.phase - 0.6), 11, dt); this.bones[B.tail].rotation.set(this.tx, 0, this.tz);
+    const wag = clamp(this.gaitSpeed / 3.7);
+    const pitch = this.cur[0] + this.cur[3] + this.cur[6] + this.cur[9] + this.cur[12];
+    const trail = 0.27 * wag + 0.11 * bob + 0.12 * this.momentum + 0.23 * drop;
+    const tx = this.tailPitch.follow(clamp(-pitch * 0.69 + trail, -0.37, 0.56), 14, 8, dt);
+    const tz = this.tailRoll.follow(0.22 * wag * Math.sin(this.phase - 0.36) + 0.29 * this.turn, 12, 8, dt);
+    this.bones[B.tail].rotation.set(tx, 0, tz);
   }
   boneWorld(name: keyof typeof B, v = new THREE.Vector3()) { this.bones[B[name]].updateWorldMatrix(true, false); return v.setFromMatrixPosition(this.bones[B[name]].matrixWorld); }
 }

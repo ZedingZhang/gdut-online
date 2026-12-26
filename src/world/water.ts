@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import type { Campus } from './campus';
 import { Mesher } from './geo';
+import { spatialMesh } from './visibility';
 import * as T from '../engine/textures';
 import { smooth } from '../util/math';
 
@@ -21,6 +22,18 @@ export function reuseReflection(age: number, move2: number, distance: number, fo
   if (move2 < (lake ? 0.015 ** 2 : 0.18 ** 2)) return true;
   // 移动时只短暂复用远处湖面的倒影，快速转向和近水运动仍及时刷新。
   return lake && age < 1 / 30 - 1e-6 && move2 < Math.min(0.24, 0.015 + distance * 0.006) ** 2;
+}
+
+/** 镜像相机在水平面下方，向下的射线不会采到水面。保留地平线下方的纹理行及波纹、雨点和滤波余量。 */
+export function reflectionRows(cam: THREE.PerspectiveCamera, height: number, lake: boolean, rain: number) {
+  const m = cam.matrixWorld.elements, p = cam.projectionMatrix.elements;
+  // 屏幕方向的世界 y = ax + by + c。在左右边缘取更高的交点，兼容倾斜与偏心投影。
+  const a = m[1] / p[0], b = m[5] / p[5];
+  if (b >= -1e-6) return height;
+  const horizon = .5 - .5 * (Math.abs(a) + a * p[8] + b * p[9] - m[9]) / b;
+  // 四层水面法线扰动的分量上界 2.285，两圈雨滴各增加 1。路面积水最大偏移 0.053。
+  const pad = lake ? (.04 * (2.285 + 2 * rain) + .009) : .053;
+  return Math.min(height, Math.ceil((Math.max(0, horizon) + pad) * height) + 2);
 }
 
 export class Water {
@@ -119,7 +132,11 @@ export class Water {
     const st = T.stoneTex(), stone = new THREE.MeshStandardMaterial({ map: st.map, normalMap: st.normalMap, roughness: 0.9, side: THREE.DoubleSide });
     const con = new THREE.MeshStandardMaterial({ map: T.concreteTex().map, color: 0xd8d2c6, roughness: 0.85 });
     const rm = new THREE.MeshStandardMaterial({ map: T.railTex(), alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.5, metalness: 0.3 });
-    for (const [g, mt, sh] of [[wall, stone, false], [cap, con, false], [rail, rm, true], [post, con, true]] as const) { if (!g.count) continue; const me = new THREE.Mesh(g.build(), mt); me.receiveShadow = true; me.castShadow = sh; this.group.add(me); }
+    for (const [g, mt, sh] of [[wall, stone, false], [cap, con, false], [rail, rm, true], [post, con, true]] as const) {
+      if (!g.count) continue;
+      const me = spatialMesh(g, mt, sh ? 4 : 2);
+      me.receiveShadow = true; me.castShadow = sh; this.group.add(me);
+    }
   }
   setSize(w: number, h: number) {
     this.rt.setSize(Math.max(64, w >> 1), Math.max(64, h >> 1));
@@ -168,6 +185,9 @@ export class Water {
     v.position.set(camera.position.x, plane - h, camera.position.z);
     v.lookAt(dir.add(v.position));
     v.updateMatrixWorld();
+    const rows = camera.position.y > 0 ? reflectionRows(v, this.rt.height, lake, u.uRain.value) : this.rt.height;
+    this.rt.scissorTest = rows < this.rt.height;
+    this.rt.scissor.set(0, 0, this.rt.width, rows);
     this.texM.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(v.projectionMatrix).multiply(v.matrixWorldInverse);
     // 斜裁剪近平面，水下部分不进入倒影
     const pl = this.clip.setComponents(0, 1, 0, -(plane + 0.02)).applyMatrix4(v.matrixWorldInverse);

@@ -2,8 +2,8 @@
 // 离得近的用完整骨骼模型，其余交给 CrowdMesh 批量画。
 import * as THREE from 'three';
 import { Human, buildHumanGeometry, randomLook, strideOf, type Action } from './humanoid';
-import { CLIP, CrowdMesh } from './crowdmesh';
-import { NEAR_SHADOW } from '../engine/layers';
+import { Footing } from './footing';
+import { CLIP, CrowdMesh, shadowGeometry } from './crowdmesh';
 import { Avoid, pushRider, type Body } from './avoid';
 import { Surf, type Campus } from '../world/campus';
 import type { Props } from '../world/props';
@@ -12,7 +12,7 @@ import { clamp, damp, dampAngle, hash2, makeRng, wrapPi } from '../util/math';
 
 const GEO = 22, CAMO = 6; let geos: { g: THREE.BufferGeometry; h: number }[] = [], lods: THREE.BufferGeometry[] = [], fars: THREE.BufferGeometry[] = [];
 /** 路人几何体只做一批，大家共用 */
-export function crowdLooks() { if (!geos.length) for (let i = 0; i < GEO + CAMO; i++) { const l = randomLook(makeRng(i * 977 + 31), i >= GEO ? 1 : 0); geos.push({ g: buildHumanGeometry(l), h: l.height }); lods.push(buildHumanGeometry(l, 1)); fars.push(buildHumanGeometry(l, 2)); } return geos; }
+export function crowdLooks() { if (!geos.length) for (let i = 0; i < GEO + CAMO; i++) { const l = randomLook(makeRng(i * 977 + 31), i >= GEO ? 1 : 0); geos.push({ g: buildHumanGeometry(l, 0, false), h: l.height }); lods.push(buildHumanGeometry(l, 1)); fars.push(buildHumanGeometry(l, 2)); } return geos; }
 let umbGeo: THREE.BufferGeometry | null = null; const umbMats = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.6, side: THREE.DoubleSide }));
 /** 举在右手上方的伞 */
 export function umbrella(i: number) { umbGeo ??= new THREE.ConeGeometry(0.58, 0.26, 8, 1, true).translate(0, 0.13, 0); const g = new THREE.Group(), top = new THREE.Mesh(umbGeo, umbMats[i % umbMats.length]), rod = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.85, 6), umbMats[2]); top.position.y = 0.85; rod.position.y = 0.55; top.castShadow = true; g.add(top, rod); g.position.set(-0.2, 1.05, 0.16); return g; }
@@ -48,22 +48,20 @@ function flows(hour: number, day: number): Flow[] {
 }
 
 export class Crowd {
+  private footing = new Footing();
+  private rigShadows: THREE.BufferGeometry[];
   group = new THREE.Group(); list: Walker[] = []; private hot: Record<Kind, { n: number; b: number }[]> = { dorm: [], teach: [], canteen: [], library: [] }; private rigs: Rig[] = []; private mesh: CrowdMesh; private cool = 0; private bindT = 0; private frustum = new THREE.Frustum(); private m4 = new THREE.Matrix4(); private n = 0; private rigN = 0; enabled = true; private frame = 0; private avoid: Avoid; private me: Body = { x: 0, y: 0, z: 0, yaw: 0, v: 0, speed: 0, mode: 'me', seed: -1, hello: 0, cap: 0, shift: 0, jam: 0, fixed: true };
   private bounds = new THREE.Sphere();
   constructor(private c: Campus, private props: Props, max: number, rigMax: number) {
     const L = crowdLooks(), kind = (k: string): Kind | null => (k === 'eng' || k === 'teach' ? 'teach' : k === 'dorm' || k === 'canteen' || k === 'library' ? k : null);
     for (const b of c.buildings) { const k = kind(b.kind); if (!k || !b.campus) continue; for (const d of b.doors) { const x = d.x + d.nx * 1.5, z = d.z + d.nz * 1.5, n = c.nearestNode(x, z, d.y, 30), g = c.nearestNode(x, z, 0, 40); if (n >= 0) for (let i = b.kind === 'teach' ? 2 : 1; i > 0; i--) this.hot[k].push({ n, b: g >= 0 && c.gn[g * 3 + 1] < 0.8 ? g : -1 }); } }
+    this.rigShadows = lods.map(shadowGeometry);
     const caps = L.map(() => 0); this.avoid = new Avoid(max + 1);
     for (let i = 0; i < max; i++) { const camo = i % 7 === 3, k = camo ? GEO + (Math.floor(i / 7) % CAMO) : (i * 7) % GEO; caps[k]++; this.list.push({ k, s: L[k].h * (0.97 + hash2(i, 5) * 0.06), rig: null, phase: hash2(i, 8) * 6.28, act: 'move', mode: 'off', path: [], i: 0, x: 0, y: 0, z: 0, yaw: 0, speed: 1.4, v: 0, lat: 0.5, wide: 1, camo, seed: i, t: 0, hello: 0, spot: -1, d: 0, cap: 9, shift: 0, jam: 0 }); }
     for (let i = 0; i < rigMax; i++) {
       const h = new Human(L[i % GEO].g, 1);
-      // 共用骨骼与绑定矩阵，近处分辨率足以表现手指和衣襟，影子只需要肢体轮廓。
-      const shadow = new THREE.SkinnedMesh(lods[i % GEO], h.mesh.material);
-      shadow.bind(h.mesh.skeleton, h.mesh.bindMatrix);
-      shadow.boundingSphere = h.mesh.boundingSphere;
-      shadow.layers.set(NEAR_SHADOW); shadow.castShadow = true;
-      h.mesh.castShadow = false;
-      h.group.add(shadow); h.group.visible = false; this.group.add(h.group);
+      const shadow = h.attachShadow(this.rigShadows[i % GEO]);
+      h.group.visible = false; this.group.add(h.group);
       this.rigs.push({ h, shadow, travel: 0, w: null });
     }
     this.mesh = new CrowdMesh(lods, fars, caps, max, rigMax, L[0].g); this.group.add(this.mesh.group);
@@ -76,9 +74,9 @@ export class Crowd {
   private unbind(w: Walker) { const r = w.rig; if (!r) return; w.phase = w.mode === 'ride' ? r.h.pedal : r.h.phase; r.h.group.visible = false; r.w = null; w.rig = null; }
   private bind(w: Walker): boolean {
     let r: Rig | undefined; for (let i = 0; i < this.rigN; i++) if (!this.rigs[i].w) { r = this.rigs[i]; break; } if (!r) return false;
-    r.w = w; w.rig = r; const h = r.h; h.mesh.geometry = geos[w.k].g; r.shadow.geometry = lods[w.k]; h.group.scale.setScalar(w.s); h.action = w.act; h.hold = 0; h.lookYaw = 0; h.phase = h.pedal = w.phase; h.group.visible = true;
+    r.w = w; w.rig = r; const h = r.h; h.mesh.geometry = geos[w.k].g; r.shadow.geometry = this.rigShadows[w.k]; h.group.scale.setScalar(w.s); h.action = w.act; h.hold = 0; h.lookYaw = 0; h.phase = h.pedal = w.phase; h.group.visible = true;
     r.travel = 0;
-    h.resetMotion();
+    h.resetMotion(w.v);
     // 预热平滑器时退回半秒的相位，使切换当帧的支撑脚与实例动画一致。
     h.phase -= w.v * Math.PI / (w.s * strideOf(w.v));
     h.update(0.5, w.v); h.phase = h.pedal = w.phase; return true;
@@ -137,7 +135,14 @@ export class Crowd {
   private offset(w: Walker) { const road = w.wide > 2, tight = w.wide < 1.2, o = w.mode === 'ride' ? (road ? 0.45 + w.lat * 1.35 : 0.4 + w.lat * 0.7) : tight ? w.lat : road ? 1.7 + w.lat : 1.05 + w.lat * 1.15; return clamp(o + w.shift, 0.1, tight ? 1.1 : w.wide + 0.7); }
   private side(w: Walker) { const o = this.offset(w); w.x -= Math.cos(w.yaw) * o; w.z += Math.sin(w.yaw) * o; }
   private taken(w: Walker) { const o = this.offset(w), x = w.x - Math.cos(w.yaw) * o, z = w.z + Math.sin(w.yaw) * o; return this.list.some((q) => q !== w && (q.mode === 'walk' || q.mode === 'ride') && Math.abs(q.y - w.y) < 1 && Math.hypot(q.x - x, q.z - z) < (w.mode === 'ride' ? 1 : 0.55) + (q.mode === 'ride' ? 0.8 : 0)); }
-  private bodies(px: number, py: number, pz: number): Body[] { const A: Body[] = this.list.filter((w) => w.mode === 'walk' || w.mode === 'ride'); this.me.x = px; this.me.y = py; this.me.z = pz; A.push(this.me); return A; }
+  private moving: Body[] = [];
+  private bodies(px: number, py: number, pz: number): Body[] {
+    this.moving.length = 0;
+    for (const w of this.list) if (w.mode === 'walk' || w.mode === 'ride') this.moving.push(w);
+    this.me.x = px; this.me.y = py; this.me.z = pz;
+    this.moving.push(this.me);
+    return this.moving;
+  }
   /** 重新铺满玩家周围（传送、睡醒之后） */
   populate(px: number, pz: number, hour: number, day: number, rain: boolean) { this.clear(); const k = Math.round(this.n * density(hour, day, rain) * 0.85); let on = 0; for (let i = 0; i < k * 2 && on < k; i++) { const w = this.list[(i * 7) % this.n]; if (w.mode === 'off') this.place(w, px, pz, true, hour, day, rain); if (i % 8 === 7) on = this.count(); } this.avoid.begin(this.bodies(px, 0, pz)); this.avoid.settle(40, 3); for (const w of this.list) w.d = Math.hypot(w.x - px, w.z - pz); this.assign(); }
   count() { let n = 0; for (const w of this.list) if (w.mode !== 'off') n++; return n; }
@@ -148,6 +153,7 @@ export class Crowd {
     if (!this.enabled) return; this.frustum.setFromProjectionMatrix(this.m4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); const want = Math.round(this.n * density(hour, day, rain)); let on = this.count();
     this.cool -= dt; if (on < want && this.cool <= 0) { this.cool = 0.05; for (let q = on < want * 0.7 ? 4 : 2; q > 0; q--) { const w = this.list.find((o, i) => i < this.n && o.mode === 'off'); if (w) this.place(w, px, pz, false, hour, day, rain); } }
     this.bindT -= dt; if (this.bindT <= 0) { this.bindT = 0.2; this.assign(); } const g = this.c.gn; this.mesh.begin(); this.avoid.begin(this.bodies(px, py, pz)); this.avoid.steer(dt); this.avoid.settle(4, 1.6 * dt);
+    const m = this.me, ms = Math.sin(m.yaw), mc = Math.cos(m.yaw);
     for (const w of this.list) {
       if (w.mode === 'off') continue; const dx = w.x - px, dz = w.z - pz, d = (w.d = Math.hypot(dx, dz)), rig = w.rig; if (d > 125 || (on > want + 2 && d > 60 && !this.frustum.containsPoint(this.v.set(w.x, w.y + 1, w.z)))) { this.off(w); on--; continue; }
       w.hello = Math.max(0, w.hello - dt); w.t += dt; const lod = d > 55 ? 3 : d > 32 ? 2 : 1;
@@ -155,7 +161,7 @@ export class Crowd {
         // 保留完整的动作和交互，只按镜头距离切换网格。两个阈值避免临界处反复切换。
         const m = rig.h.mesh, full = geos[w.k].g;
         const dist2 = this.v.set(w.x, w.y + 1, w.z).distanceToSquared(cam.position);
-        m.geometry = dist2 < (m.geometry === full ? 11 ** 2 : 9 ** 2) ? full : lods[w.k];
+        m.geometry = dist2 < (m.geometry === full ? 8.8 ** 2 : 7.2 ** 2) ? full : lods[w.k];
       }
       if (w.mode === 'bench') { const h = rig!.h; if (d < 60) { h.lookYaw = d < 4 ? clamp(Math.atan2(-dx, -dz) - w.yaw, -0.9, 0.9) : 0; h.update(dt, 0); } if (rain || hour > 22.5) this.off(w); continue; }
       if (w.mode === 'court') { const h = rig!.h, p = w.t % 4.2; h.action = p < 0.35 ? 'holdBall' : p < 1 ? 'shoot' : p < 1.45 ? 'release' : 'move'; h.group.position.set(w.x, w.y, w.z); h.group.rotation.y = w.yaw; if (d < 70) h.update(dt, 0); if (rain || hour > 22.4) this.off(w); continue; }
@@ -170,12 +176,17 @@ export class Crowd {
       const a = w.path[w.i - 1] * 3, b = w.path[w.i] * 3, sx = g[b] - g[a], sz = g[b + 2] - g[a + 2], L = Math.hypot(sx, sz) || 1, o = this.offset(w), steep = Math.abs(g[b + 1] - g[a + 1]) > 0.3; let tx = g[b] - (sz / L) * o - w.x, tz = g[b + 2] + (sx / L) * o - w.z; const tl = Math.hypot(tx, tz);
       const near = steep || g[b + 1] > 0.8 ? 0.5 : w.jam > 1.5 ? 5 : w.cap < w.speed * 0.8 ? 2.6 : 0.9; // 挤的时候提前拐弯，不必都去踩同一个路口点
       if (tl < Math.max(near, w.v * 0.2) || (w.x - g[a]) * sx + (w.z - g[a + 2]) * sz > L * L) { if (++w.i >= w.path.length) { this.off(w); on--; continue; } this.measure(w); }
-      const m = this.me, ms = Math.sin(m.yaw), mc = Math.cos(m.yaw), q = m.mode === 'ride' ? clamp(dx * ms + dz * mc, -0.65, 0.65) : 0, ex = dx - ms * q, ez = dz - mc * q, e = Math.hypot(ex, ez); // 玩家骑车时，按离车身最近的地方算
+      const q = m.mode === 'ride' ? clamp(dx * ms + dz * mc, -0.65, 0.65) : 0, ex = dx - ms * q, ez = dz - mc * q, e = Math.hypot(ex, ez); // 玩家骑车时，按离车身最近的地方算
       if (e < 2.4 && Math.abs(w.y - py) < 1.5) { const f = (2.4 - e) * 0.9; tx += (ex / (e || 1)) * f + (-tz / (tl || 1)) * f * 0.6; tz += (ez / (e || 1)) * f + (tx / (tl || 1)) * f * 0.6; }
       const lastHeading = w.yaw;
       const block = e < (w.mode === 'ride' ? 1.2 : 0.75) && -ex * Math.sin(w.yaw) - ez * Math.cos(w.yaw) > e * 0.7 && Math.abs(w.y - py) < 1.5 && w.jam < 2, /* 玩家挡在正前方才停；挡久了就绕 */ dir = Math.atan2(tx, tz); w.yaw = dampAngle(w.yaw, dir, w.mode === 'ride' ? 3.5 : 6, dt); { const to = block ? 0 : Math.min(w.cap, w.speed * (steep ? 0.75 : 1)); w.v = damp(w.v, to, to < w.v ? 9 : 2.5, dt); } w.x += Math.sin(w.yaw) * w.v * dt; w.z += Math.cos(w.yaw) * w.v * dt;
       if (steep || g[b + 1] > 0.8) { const l = ((w.x - g[a]) * -sz + (w.z - g[a + 2]) * sx) / L, over = l - clamp(l, -1.5, 1.5); w.x += (sz / L) * over; w.z -= (sx / L) * over; } // 楼梯和连廊上不会被挤出栏杆
-      const t = clamp(((w.x - g[a]) * sx + (w.z - g[a + 2]) * sz) / (L * L)), yy = g[a + 1] + (g[b + 1] - g[a + 1]) * t; w.y = rig ? damp(w.y, this.c.heightAt(w.x, w.z, yy + 0.1), 14, dt) : damp(w.y, yy, 14, dt); if (Math.abs(w.y - yy) > 1.2) w.y = yy;
+      const t = clamp(((w.x - g[a]) * sx + (w.z - g[a + 2]) * sz) / (L * L));
+      const yy = g[a + 1] + (g[b + 1] - g[a + 1]) * t;
+      // 近处脚底与台阶同帧对齐。只在远处用插值代替地形采样。
+      const ground = rig ? this.c.heightAt(w.x, w.z, yy + .1) : yy;
+      w.y = rig && Math.abs(ground - yy) < .7 ? ground : damp(w.y, yy, 14, dt);
+      if (Math.abs(w.y - yy) > 1.2) w.y = yy;
       if (rig) {
         const h = rig.h;
         h.group.position.set(w.x, w.y, w.z); h.group.rotation.y = w.yaw;
@@ -185,7 +196,10 @@ export class Crowd {
           h.pedal += travel * 1.35; rig.travel += travel;
           this.mesh.addRiderBike(w.x, w.y, w.z, w.yaw, w.s, BIKES[w.seed % BIKES.length], h.pedal, rig.travel);
         }
-        if ((this.frame + w.seed) % lod === 0) h.update(dt * lod, w.v);
+        if ((this.frame + w.seed) % lod === 0) {
+          const probe = w.mode === 'walk' && (steep || w.y > 0) ? this.footing.sample(this.c, w, w.yaw, w.s) : undefined;
+          h.update(dt * lod, w.v, probe);
+        }
       }
       else { const ride = w.mode === 'ride'; w.phase = (w.phase + (ride ? w.v * dt * 1.35 / w.s : (w.v / (w.s * strideOf(w.v))) * Math.PI * 2 * dt)) % (Math.PI * 2); if (!visible) continue; this.mesh.person(w.k, far, w.x, w.y, w.z, w.yaw, w.s, ride ? CLIP.ride : um ? CLIP.umbrella : w.v > 2.4 ? CLIP.run : w.act === 'phone' ? CLIP.phone : CLIP.walk, w.phase); if (ride) this.mesh.addBike(far, w.x, w.y, w.z, w.yaw, w.s, BIKES[w.seed % BIKES.length]); }
     }

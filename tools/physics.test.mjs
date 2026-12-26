@@ -1,20 +1,25 @@
 // 直接加载游戏里的 TypeScript，在无窗口环境中测试真实移动、镜头和骨骼。
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Matrix4, PerspectiveCamera, Vector3 } from 'three';
+import { readFileSync } from 'node:fs';
+import { Box3, Frustum, Matrix4, MeshStandardMaterial, OrthographicCamera, PerspectiveCamera, Vector3 } from 'three';
 import { runnerImport } from 'vite';
 
 const { module: { Player, FollowCam } } = await runnerImport('./src/actors/player.ts');
-const { module: { Collider, Surf } } = await runnerImport('./src/world/campus.ts');
+const { module: { speechAt } } = await runnerImport('./src/actors/humanoid.ts');
+const { module: { Campus, Collider, Surf, stairCount } } = await runnerImport('./src/world/campus.ts');
 const { module: { DEFAULT_LOOK } } = await runnerImport('./src/game/start.ts');
 const { module: { B, buildHumanGeometry, REST } } = await runnerImport('./src/actors/figure.ts');
 const { module: { HANDLE, CRANK } } = await runnerImport('./src/actors/bike.ts');
 const { module: { Mesher } } = await runnerImport('./src/world/geo.ts');
+const { module: { spatialMesh } } = await runnerImport('./src/world/visibility.ts');
+const { module: { Entrances } } = await runnerImport('./src/world/entrances.ts');
 const { module: { FacadeDetails } } = await runnerImport('./src/world/facadeDetails.ts');
-const { module: { CrowdMesh } } = await runnerImport('./src/actors/crowdmesh.ts');
+const { module: { CrowdMesh, shadowGeometry } } = await runnerImport('./src/actors/crowdmesh.ts');
+const { module: { Avoid } } = await runnerImport('./src/actors/avoid.ts');
 const { module: { BASKET, Shot, SPOTS } } = await runnerImport('./src/game/basketball.ts');
 const { module: { Splashes } } = await runnerImport('./src/world/splashes.ts');
-const { module: { reuseReflection } } = await runnerImport('./src/world/water.ts');
+const { module: { reuseReflection, reflectionRows } } = await runnerImport('./src/world/water.ts');
 const { module: { NEAR_SHADOW } } = await runnerImport('./src/engine/layers.ts');
 
 const hoop = { x: 105, y: BASKET.height, z: -360, dx: 0.6, dz: 0.8 };
@@ -104,6 +109,33 @@ test('远湖允许短时复用倒影，靠岸、快速转向、变焦和过期�
   assert.equal(allow(Infinity, 0.1), false);
 });
 
+test('斜视、变焦和雨天的镜像裁剪保留地平线、波纹和路面积水', () => {
+  const cam = new PerspectiveCamera(65, 16 / 9, .1, 1200), v = new Vector3();
+  const height = 540;
+  for (const pitch of [-.37, 0, .42, .9]) for (const tilt of [0, .21, -.47]) {
+    cam.position.set(1, -3, 4);
+    cam.up.set(0, -1, 0);
+    cam.lookAt(1, -3 + Math.sin(pitch), 4 - Math.cos(pitch));
+    cam.rotateZ(tilt);
+    cam.zoom = tilt ? 1.42 : 1;
+    cam.setViewOffset(1600, 900, 40, 8, 1510, 846);
+    cam.updateMatrixWorld();
+    const dry = reflectionRows(cam, height, true, 0);
+    const rain = reflectionRows(cam, height, true, 1);
+    const wet = reflectionRows(cam, height, false, 1);
+    assert.ok(wet <= dry && dry <= rain && rain <= height);
+    if (!pitch && !tilt) assert.ok(dry < .66 * height);
+    for (let i = 0; i <= 200; i++) for (let j = 0; j < 6; j++) {
+      v.set(i * 10 - 1000, 0, -(10 ** j)).project(cam);
+      if (Math.abs(v.x) > 1 || Math.abs(v.y) > 1 || Math.abs(v.z) > 1) continue;
+      const row = (v.y + 1) * .5;
+      assert.ok(dry >= Math.min(1, row + .10) * height);
+      assert.ok(rain >= Math.min(1, row + .18) * height);
+      assert.ok(wet >= Math.min(1, row + .052) * height);
+    }
+  }
+});
+
 test('车轮按行程溅水，传送、刹停不触发，长途骑行复用固定数量的粒子', () => {
   const fx = new Splashes(), pos = new Vector3(), geometry = fx.mesh.geometry;
   const ride = (t, z, v) => {
@@ -119,6 +151,42 @@ test('车轮按行程溅水，传送、刹停不触发，长途骑行复用固�
   assert.ok(geometry.attributes.origin.count === geometry.instanceCount);
   ride(18, 99.7, 0);
   assert.equal(fx.mesh.visible, false);
+});
+
+function walker(x, z, mode = 'walk', fixed = false, y = 0) {
+  return { x, y, z, mode, fixed, yaw: 0, v: 1, speed: 1, seed: 1, hello: 0, cap: 0, shift: 0, jam: 0 };
+}
+
+test('避让复用邻近碰撞对，限制连锁位移且不会把碰撞传到楼上或远处', () => {
+  const avoid = new Avoid(4);
+  const player = walker(0, 0, 'me', true), a = walker(.01, 0), b = walker(.6, 0);
+  const upstairs = walker(0, 0, 'walk', false, 4.2), group = [player, a, b, upstairs];
+  avoid.begin(group); avoid.steer(1 / 60); avoid.settle(4, .02);
+  assert.ok(Math.abs(a.x - .05) < 1e-6);
+  assert.deepEqual([player.x, upstairs.x, b.x], [0, 0, .6]);
+  // 传送后不经过 steer 就会重新铺满，允许充分解开重叠。
+  avoid.begin(group); avoid.settle(40, 3);
+  assert.ok(Math.abs(a.x - .5) < 1e-5 && Math.abs(b.x - 1) < 1e-5);
+  assert.equal(upstairs.x, 0);
+  const line = Array.from({ length: 8 }, (_, i) => walker(i * .1, 0)), crowd = new Avoid(line.length);
+  crowd.begin(line); crowd.settle(40, 3);
+  for (let i = 1; i < line.length; i++) assert.ok(line[i].x - line[i - 1].x > .497);
+});
+
+test('骑车跨格相遇，车头和车身都能让行，玩家停车后保持原位', () => {
+  const avoid = new Avoid(2);
+  for (const reverse of [true, false]) {
+    const player = walker(-2.21, .8, 'ride', true), rider = walker(-2.21, -.85, 'ride');
+    player.v = 0;
+    avoid.begin(reverse ? [player, rider] : [rider, player]);
+    avoid.steer(1 / 20); avoid.settle(4, .08);
+    assert.ok(rider.cap < .5 && Math.abs(rider.z + 1) < 1e-6);
+    assert.deepEqual([player.x, player.z], [-2.21, .8]);
+    const crossing = walker(-2.11, .51);
+    avoid.begin([crossing, player]); avoid.steer(1 / 60); avoid.settle(4, .05);
+    assert.ok(Math.abs(crossing.x + 2.01) < 1e-6);
+    assert.equal(crossing.z, .51);
+  }
 });
 
 test('中景行人的影子使用远景网格，与可见人物共用变换和动作，清空批次后同步隐藏', () => {
@@ -196,6 +264,165 @@ test('不同身高在步行、慢跑、冲刺时脚底接地稳定，摆动腿�
   }
 });
 
+function stairWorld(length = 7.75, reversed = false) {
+  const c = new Campus();
+  c.decks = []; c.buildings = [];
+  c.hillAt = () => 0;
+  c.surfaceAt = () => Surf.Road;
+  const z = -32 - length / 2;
+  c.stairs = [{ w: 7, pts: Float32Array.of(0, z, 0, z + length), y: reversed ? [4.2, 0] : [0, 4.2] }];
+  c.indexStairs();
+  return c;
+}
+
+test('跨网格的楼梯正反向均能区分平滑坡面、实际踏步和楼下地面', () => {
+  for (const reverse of [false, true]) {
+    const c = stairWorld(8, reverse), n = stairCount(0, 4.2);
+    for (let i = 0; i < n; i++) {
+      const t = (i + .4) / n, z = -36 + 8 * (reverse ? 1 - t : t);
+      assert.ok(Math.abs(c.heightAt(0, z, 4.2 * t) - 4.2 * t) < 1e-6);
+      assert.ok(Math.abs(c.heightAt(0, z, 4.2 * t, true) - 4.2 * (i + 1) / n) < 1e-6);
+      assert.equal(c.flightAt(0, z, 4.2 * t).steps, n);
+    }
+    assert.equal(c.heightAt(0, -32, 0, true), 0);
+    assert.equal(c.flightAt(0, -32, 0), undefined);
+    assert.equal(c.flightAt(3.51, -32, 2.1), undefined);
+  }
+});
+
+test('图书馆各组实心外梯正对平台，两端直连路网，平台下封住背墙', () => {
+  const c = new Campus(), map = JSON.parse(readFileSync(new URL('../public/campus.json', import.meta.url), 'utf8'));
+  c.rasterSurfaces = () => {};
+  c.decode(map);
+  const stairs = c.stairs.filter(s => s.lib);
+  assert.ok(stairs.length);
+  for (const { pts: [x, z, bx, bz], y, w } of stairs) {
+    const bottom = y[0] < y[1], ax = bottom ? x : bx, az = bottom ? z : bz;
+    const tx = bottom ? bx : x, tz = bottom ? bz : z;
+    const length = Math.hypot(tx - ax, tz - az), dx = (tx - ax) / length, dz = (tz - az) / length;
+    const high = Math.max(...y);
+    const node = (x, z, y) => map.graph.n.findIndex(p => Math.hypot(x - p[0] / 100, z - p[1] / 100, y - p[2] / 100) < .02);
+    const a = node(ax, az, 0), b = node(tx, tz, high);
+    assert.ok(a >= 0 && b >= 0 && map.graph.e.some(([i, j]) => (a === i && b === j) || (b === i && a === j)));
+    assert.ok(c.collider.resolve({ x: tx, z: tz }, 0, .3));
+    assert.ok(!c.collider.resolve({ x: tx, z: tz }, high, .3));
+    for (const offset of [-.48 * w, 0, .48 * w]) {
+      const px = tx - dz * offset, pz = tz + dx * offset;
+      assert.ok(c.heightAt(px - dx * .15, pz - dz * .15, high) < high);
+      assert.equal(c.heightAt(px + dx * .15, pz + dz * .15, high, true), high + .02);
+    }
+    // 梯脚相连的道路必须从外侧接入，不能折返到基座里面。
+    for (const [i, j] of map.graph.e) {
+      if (i !== a && j !== a) continue;
+      const [rx, rz, ry] = map.graph.n[i === a ? j : i];
+      if (!ry) assert.ok((rx / 100 - ax) * dx + (rz / 100 - az) * dz <= .01);
+    }
+  }
+});
+
+test('不同帧率和踏步进深下，上下楼的前后掌不穿阶，重心连续且每步有支撑', () => {
+  const { p, input } = setup(), h = p.human, pt = new Vector3();
+  for (const [fps, length, key, height] of [[20, 7.75, 'KeyC', .92], [60, 7.75, '', 1], [144, 7.75, 'ShiftLeft', 1.06], [60, 4.5, '', 1.05]]) {
+    for (const reverse of [false, true]) {
+      p.space = stairWorld(length, reverse);
+      h.group.scale.setScalar(height);
+      p.place(0, 4.2 * (reverse ? .85 : .15), -32 - .35 * length, 0);
+      input.keys.clear(); input.keys.add('KeyW');
+      if (key) input.keys.add(key);
+      let last, frames = 0, contact = 0;
+      for (let i = 0; i < fps * 10 && p.pos.z < -32 + length * .35; i++) {
+        p.update(1 / fps, input, 0);
+        if (i < fps * .3) continue;
+        h.group.updateMatrixWorld(true);
+        const root = h.bones[B.root].position.y;
+        if (last) assert.ok(Math.abs(root - last) < 2.8 / fps);
+        last = root;
+        let low = Infinity;
+        for (const foot of [B.footL, B.footR]) for (const z of [-.062, .057, .176]) {
+          pt.set(0, -.07, z).applyMatrix4(h.bones[foot].matrixWorld);
+          low = Math.min(low, pt.y - p.space.heightAt(pt.x, pt.z, p.pos.y, true));
+        }
+        assert.ok(low >= -.01, `鞋底穿阶 ${low}m @ ${fps}fps`);
+        if (low < .015) contact++;
+        frames++;
+      }
+      assert.ok(frames > fps && contact > frames * .3);
+      assert.ok(p.pos.z >= -32 + length * .35);
+    }
+  }
+});
+
+test('停在斜坡时脚跟和前掌贴合坡面', () => {
+  const { p, space, run } = setup();
+  for (const slope of [-.16, .16]) {
+    space.heightAt = (x, z) => z * slope;
+    run(60);
+    for (const foot of [B.footL, B.footR]) for (const z of [-.062, .176]) {
+      const pt = p.human.bones[foot].localToWorld(new Vector3(0, -.07, z));
+      assert.ok(Math.abs(pt.y - slope * pt.z) < .001);
+    }
+  }
+});
+
+test('跑步落地前脚尖连续下降且膝盖保留弯曲，承重时重心向支撑侧移动', () => {
+  const { p } = setup(), h = p.human;
+  for (const speed of [1.45, 3.7, 6.3]) {
+    h.resetMotion(speed); h.update(0.6, speed);
+    const dt = 1 / 240;
+    let last = Infinity, frames = 0, left = 0, right = 0;
+    for (let i = 0; i < 480; i++) {
+      h.update(dt, speed);
+      const phase = (h.phase / (2 * Math.PI)) % 1, root = h.bones[B.root].position;
+      left = Math.max(left, root.x); right = Math.min(right, root.x);
+      if (phase < 0.815) { last = Infinity; continue; }
+      const foot = h.bones[B.footL];
+      const heel = foot.localToWorld(new Vector3(0, -0.07, -0.062));
+      const toe = foot.localToWorld(new Vector3(0, -0.07, 0.176));
+      const low = Math.min(heel.y, toe.y);
+      assert.ok(low < last + 0.0002, `speed=${speed}, phase=${phase}, y=${low}`);
+      assert.ok(h.bones[B.shinL].rotation.x > 0.135);
+      last = low; frames++;
+    }
+    assert.ok(frames > 40 && left > 0.013 && right < -0.013);
+  }
+});
+
+test('起跑前倾、急停回正，20–144 帧下转向和步相保持一致', () => {
+  const phases = [];
+  for (const fps of [20, 30, 60, 144]) {
+    const { p, input, run } = setup(), h = p.human;
+    run(fps, fps);
+    input.keys.add('KeyW'); input.keys.add('ShiftLeft');
+    const n = Math.round(fps * 0.2);
+    run(n, fps);
+    const start = h.bones[B.spine].rotation.x;
+    run(fps - n, fps);
+    assert.ok(start > h.bones[B.spine].rotation.x + 0.04);
+    input.keys.clear(); input.keys.add('KeyD');
+    run(n, fps);
+    assert.ok(h.bones[B.neck].rotation.y < -0.02 && h.bones[B.chest].rotation.z > 0);
+    run(fps - n, fps);
+    input.keys.clear(); run(n, fps);
+    assert.ok(h.bones[B.spine].rotation.x < 0);
+    run(fps - n, fps);
+    assert.ok(Math.abs(h.bones[B.spine].rotation.x) < 0.04 && h.bones[B.root].position.y > 0.92);
+    assert.ok(Math.abs(h.bones[B.pack].rotation.x) < 0.005);
+    phases.push(h.phase);
+  }
+  assert.ok(Math.max(...phases) - Math.min(...phases) < 0.07);
+});
+
+test('手机跟随手腕，撑伞、切换动作和复用角色时隐藏', () => {
+  const { p } = setup(), h = p.human;
+  h.action = 'phone'; h.update(0.5, 1.4);
+  const phone = h.bones[B.handR].children.find(child => child.isMesh);
+  assert.ok(phone?.visible);
+  h.hold = 1; h.update(0.1, 1.4); assert.ok(!phone.visible);
+  h.hold = 0; h.update(0.1, 1.4); assert.ok(phone.visible);
+  h.resetMotion(); h.action = 'move'; h.update(0.5, 0);
+  assert.ok(!phone.visible && h.bones[B.handR].children.filter(child => child.isMesh).length === 1);
+});
+
 test('跳跃落地后屈膝缓冲并回到站姿，传送清除冲击', () => {
   const { p, input, run } = setup(), root = p.human.bones[B.root];
   input.pressed.add('Space');
@@ -252,6 +479,29 @@ test('近景表情及背包的骨骼不会写入人群的 17 骨骼动画贴图'
     assert.ok(a.skinIndex.array.every(i => i < (lod ? 17 : REST.length)));
     if (lod) { assert.ok(a.skinWeight.array.every((v, i) => i % 4 < 2 || v === 0)); continue; }
     for (const bone of [B.iris, B.mouth, B.pack, B.tail]) assert.ok(a.skinIndex.array.includes(bone));
+  }
+});
+
+test('多种发型和服装的网格权重归一，近景装饰不增加材质批次', () => {
+  const looks = [
+    DEFAULT_LOOK,
+    { ...DEFAULT_LOOK, hairStyle: 1, top: 'camo', bottom: 'camo' },
+    { ...DEFAULT_LOOK, hairStyle: 2, top: 'shirt', bottom: 'shorts', bag: null, slim: 0.94 },
+    { ...DEFAULT_LOOK, hairStyle: 3, top: 'hoodie', glasses: true, bag: 0x43607f, slim: 0.92 },
+    { ...DEFAULT_LOOK, hairStyle: 4, top: 'shirt', bottom: 'skirt', slim: 0.95 },
+  ];
+  for (const look of looks) {
+    const g = buildHumanGeometry(look), crowd = buildHumanGeometry(look, 0, false);
+    const a = g.attributes;
+    assert.ok(g.index.count > crowd.index.count && g.index.count < 30000 * 3);
+    assert.equal(g.groups.length, 0);
+    for (const attr of Object.values(a)) assert.ok(attr.array.every(Number.isFinite));
+    assert.ok(g.index.array.every(i => i < a.position.count));
+    for (let i = 0; i < a.position.count; i++) {
+      const w = a.skinWeight;
+      assert.ok(Math.abs(w.getX(i) + w.getY(i) + w.getZ(i) + w.getW(i) - 1) < 1e-5);
+      assert.ok(a.position.getY(i) >= 0);
+    }
   }
 });
 
@@ -382,6 +632,53 @@ test('斜墙穿过格角，跨格圆柱与圆心重合时也能推出', () => {
   p.x = 32.8; assert.ok(c.resolve(p, 0, 0.2)); assert.ok(p.x > 34.19);
 });
 
+test('对话在标点和句尾停顿，等待回答时合嘴和收手', () => {
+  const { p } = setup(), h = p.human, text = '同学，欢迎！';
+  assert.equal(speechAt(text, 0), 1);
+  assert.equal(speechAt(text, .36), 0);
+  assert.equal(speechAt(text, .66), 1);
+  assert.equal(speechAt(text, .84), 0);
+  assert.equal(speechAt(text, 2), 0);
+  h.action = 'talk';
+  let open = 0;
+  for (let i = 0; i < 100; i++) {
+    h.speech = speechAt(text, i / 60); h.update(1 / 60, 0);
+    open = Math.max(open, REST[B.mouth][2] - h.bones[B.mouth].position.y);
+  }
+  assert.ok(open > .002);
+  assert.ok(Math.abs(REST[B.mouth][2] - h.bones[B.mouth].position.y) < 1e-5);
+  assert.ok(Math.abs(h.bones[B.foreR].rotation.x) < .2);
+});
+
+test('对话取景容纳两种身高和不同来向，结束后恢复玩家原有视角', () => {
+  const { p } = setup();
+  const partner = { position: new Vector3(), scale: new Vector3() };
+  const input = { enabled: false };
+  for (const aspect of [16 / 9, .78, 2.38]) for (const yaw of [0, -1.1, Math.PI, 1.57]) {
+    for (const d of [.6, 1.6, 2.29]) for (const h of [.93, 1.08]) {
+      const camera = new PerspectiveCamera(58, aspect, .08, 100), cam = new FollowCam(camera);
+      cam.yaw = yaw; cam.pitch = .14; cam.dist = 4.1;
+      partner.position.set(0, 0, d); partner.scale.setScalar(h);
+      p.human.group.scale.setScalar(h < 1 ? 1 : .95);
+      cam.update(1 / 60, input, p);
+      const base = camera.position.clone();
+      cam.update(1 / 60, input, p, 9, partner);
+      assert.ok(camera.position.distanceTo(base) < .05);
+      for (let i = 0; i < 65; i++) cam.update(1 / 40, input, p, 9, partner);
+      camera.updateMatrixWorld();
+      const heads = [new Vector3(0, 1.85 * p.human.group.scale.y, 0), new Vector3(0, 1.85 * h, d)];
+      for (const v of heads) {
+        v.project(camera);
+        assert.ok(Math.abs(v.x) < .89 && v.y < .93 && v.z < 1);
+      }
+      assert.ok(Math.abs(heads[0].x - heads[1].x) > .1);
+      for (let i = 0; i < 90; i++) cam.update(1 / 30, input, p);
+      assert.ok(camera.position.distanceTo(base) < .005 && Math.abs(camera.fov - 58) < .055);
+      assert.deepEqual([cam.yaw, cam.pitch, cam.dist], [yaw, .14, 4.1]);
+    }
+  }
+});
+
 test('镜头绕开柱体，遮挡消失时平滑拉远', () => {
   const { p, space } = setup();
   const cam = new FollowCam(new PerspectiveCamera(58, 16 / 9, 0.08, 100));
@@ -423,4 +720,120 @@ test('立面按画质和视锥剔除，底层入口留空并保留上层遮阳�
   assert.equal(count('high'), 1);
   cam.rotation.y = Math.PI; cam.updateMatrixWorld();
   assert.equal(count('high'), 0);
+});
+
+test('沿立面分区边缘移动与传送后，近景窗格按实际距离增减', () => {
+  const buildings = [-96, -48, 0, 48, 96, 480].map(x => ({
+    campus: true, fh: 4.2, kind: 'teach', doors: [],
+    slabs: [{ polys: [[Float32Array.of(x - 2.1, 0, x + 2.1, 0, x + 2.1, -1, x - 2.1, -1)]], y0: 0, y1: 8.4 }],
+  }));
+  const detail = new FacadeDetails({ buildings }), cam = new PerspectiveCamera(110, 2, .1, 240);
+  for (const [x, z, quality, centers] of [
+    [-47, 35, 'high', [-96, -48, 0]], [-42, 32, 'high', [-96, -48, 0]],
+    [-40, 31, 'low', []], [-40, 30, 'low', [-48]],
+    [38, 30, 'medium', [0, 48]], [48, 30, 'medium', [0, 48, 96]],
+    [480, 28, 'low', [480]], [0, 50, 'high', [-48, 0, 48]],
+  ]) {
+    cam.position.set(x, 4, z); cam.updateMatrixWorld();
+    detail.update(cam, quality);
+    const main = detail.group.children[0];
+    const visible = Array.from({ length: main.count }, (_, i) => Math.round(main.instanceMatrix.array[16 * i + 12] + 2.1) || 0);
+    assert.deepEqual(visible.sort((a, b) => a - b), centers.flatMap(cx => [cx, cx]));
+  }
+});
+
+test('换装同步替换投影并释放旧网格，背包和马尾跟随同一套骨骼', () => {
+  const { p } = setup(), h = p.human;
+  const shadow = h.group.children.find(o => o.isSkinnedMesh && o.layers.isEnabled(NEAR_SHADOW));
+  assert.ok(shadow?.castShadow && !h.mesh.castShadow && !shadow.layers.isEnabled(0));
+  assert.equal(shadow.skeleton, h.mesh.skeleton);
+  assert.ok(shadow.bindMatrix.equals(h.mesh.bindMatrix));
+  let disposed = 0;
+  for (const m of [h.mesh, shadow]) m.geometry.addEventListener('dispose', () => disposed++);
+  p.setLook({ ...DEFAULT_LOOK, hairStyle: 3, height: .96 });
+  assert.equal(disposed, 2);
+  assert.equal(h.group.scale.y, .96);
+  const a = shadow.geometry.attributes;
+  assert.ok(a.skinIndex.array.includes(B.tail) && a.skinIndex.array.includes(B.pack));
+  assert.ok(shadow.geometry.index.count < h.mesh.geometry.index.count / 6);
+  assert.equal(a.position.count, a.skinWeight.count);
+  assert.ok(!a.color && !a.kind);
+  const mid = buildHumanGeometry(DEFAULT_LOOK, 1), rig = shadowGeometry(mid);
+  assert.ok(mid.attributes.normal && !rig.attributes.normal);
+  assert.deepEqual(Object.keys(rig.attributes).sort(), Object.keys(a).sort());
+  assert.equal(rig.index, mid.index);
+  for (const key of Object.keys(a)) assert.equal(rig.attributes[key], mid.attributes[key]);
+  p.setLook({ ...DEFAULT_LOOK, bag: null });
+  assert.ok(!shadow.geometry.attributes.skinIndex.array.includes(B.pack));
+});
+
+test('分区绘制覆盖跨区三角形，转头、变焦和两层投影切换不漏面、不污染其他视图', () => {
+  const m = new Mesher();
+  for (let x = -400; x <= 400; x += 50) for (let z = -400; z <= 400; z += 50) m.box(x, z, 0, 9, 6, 8);
+  m.quad([-530, 1, -25], [530, 1, -25], [530, 2, -25], [-530, 2, -25], [0, 0, 1]);
+  const mesh = spatialMesh(m, new MeshStandardMaterial());
+  const { index, drawRange, attributes } = mesh.geometry;
+  const main = new PerspectiveCamera(52, 16 / 9, .05, 670);
+  const mirror = main.clone(), near = new OrthographicCamera(-58, 58, 58, -58, 1, 600);
+  const far = new OrthographicCamera(-245, 245, 245, -245, 1, 900);
+  main.position.set(0, 2, 4); mirror.position.set(-200, -3, 15); mirror.rotation.y = Math.PI;
+  near.position.set(30, 220, 170); far.position.set(350, 420, -200);
+  near.lookAt(0, 0, 0); far.lookAt(0, 0, 0);
+  function draw(cam) {
+    cam.updateMatrixWorld();
+    if (cam.isOrthographicCamera) mesh.onBeforeShadow(null, null, main, cam);
+    else mesh.onBeforeRender(null, null, cam);
+    return index.array.subarray(drawRange.start, drawRange.start + drawRange.count);
+  }
+  const first = draw(main).slice(), version = index.version;
+  assert.ok(first.length && first.length < m.idx.length);
+  assert.ok(first.includes(m.count - 1));
+  main.rotation.y += .016; main.position.x += .08;
+  assert.deepEqual(draw(main), first);
+  assert.equal(index.version, version);
+  const starts = new Set([drawRange.start]);
+  for (const cam of [mirror, near, far]) { draw(cam); starts.add(drawRange.start); }
+  assert.equal(starts.size, 4);
+  const cached = index.version;
+  assert.deepEqual(draw(main), first);
+  assert.equal(index.version, cached);
+  // 每一个与当前视锥相交的三角形包围盒都应保留，即使三顶点都在视锥外。
+  const bounds = [], v = new Vector3();
+  for (let i = 0; i < m.idx.length; i += 3) {
+    const box = new Box3();
+    for (let j = 0; j < 3; j++) box.expandByPoint(v.fromBufferAttribute(attributes.position, m.idx[i + j]));
+    bounds.push(box);
+  }
+  for (let i = 0; i < 96; i++) {
+    main.rotation.y = .07 * i; main.position.x = i * 1.33;
+    main.fov = 55 + 22 * Math.sin(i * .21); main.updateProjectionMatrix();
+    const ids = draw(main), view = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(main.projectionMatrix, main.matrixWorldInverse));
+    const included = new Set();
+    for (let j = 0; j < ids.length; j += 3) included.add(ids[j] * m.count + ids[j + 2]);
+    for (let j = 0; j < bounds.length; j++) if (view.intersectsBox(bounds[j])) {
+      assert.ok(included.has(m.idx[j * 3] * m.count + m.idx[j * 3 + 2]), `第 ${i} 帧漏掉三角形 ${j}`);
+    }
+  }
+});
+
+test('入口只实例化镜头前方的门楼，楼层高度和朝向保持一致', () => {
+  const entry = new Entrances([{ x: 0, y: 4.2, z: 0, nx: 0, nz: 1 }, { x: 0, y: 0, z: 25, nx: 0, nz: -1 }]);
+  const cam = new PerspectiveCamera(65, 1, .1, 1000);
+  const update = () => { cam.updateMatrixWorld(); entry.update(cam, 1); return entry.mesh.count; };
+  cam.position.set(0, 5.7, 8);
+  assert.equal(update(), 1);
+  const version = entry.mesh.instanceMatrix.version;
+  entry.update(cam, 0);
+  assert.equal(entry.mesh.instanceMatrix.version, version);
+  const mat = new Matrix4();
+  entry.mesh.getMatrixAt(0, mat);
+  assert.ok(Math.abs(mat.elements[13] - 4.2) < 1e-5 && mat.determinant() > .999);
+  cam.rotation.y = Math.PI;
+  assert.equal(update(), 1);
+  entry.mesh.getMatrixAt(0, mat);
+  assert.equal(mat.elements[14], 25);
+  assert.equal(mat.elements[10], -1);
+  cam.position.z = -300;
+  assert.equal(update(), 0);
+  assert.ok(!entry.mesh.visible);
 });

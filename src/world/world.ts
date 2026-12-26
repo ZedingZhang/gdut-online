@@ -24,8 +24,8 @@ export class World {
     await step('铺草地、修马路', 0.32); const g = buildGround(c, { ...this.sky.wet, ...this.water.puddles }); this.courts = g.courts; s.add(g.group, this.water.group);
     await step('盖教学楼和宿舍', 0.42); const b = buildBuildings(c); this.fac = b.uniforms; s.add(b.group);
     this.details = new FacadeDetails(c); s.add(this.details.group);
-    await step('把图书馆架起来', 0.55); this.lib = buildLibrary(c, b.facade); s.add(this.lib);
-    await step('搭二层连廊', 0.62); this.decks = buildDecks(c); s.add(this.decks);
+    await step('把图书馆架起来', 0.55); this.lib = buildLibrary(c, b.facade, this.fac.uNightK); s.add(this.lib);
+    await step('搭二层连廊', 0.62); this.decks = buildDecks(c, this.fac.uNightK); s.add(this.decks);
     await step('种九千多棵树', 0.7); this.trees = new Trees(c); s.add(this.trees.group); this.grass = new Grass(c); s.add(this.grass.mesh);
     await step('装路灯、摆单车', 0.8); this.props = new Props(c, g.courts); s.add(this.props.group); this.traffic = new Traffic(c); s.add(this.traffic.group);
     for (const o of [...g.group.children.filter((m) => m.castShadow), b.group, this.lib, this.trees.group, this.decks, ...this.props.group.children.filter((m) => m.castShadow && !(m as THREE.InstancedMesh).isInstancedMesh)]) o.traverse((m) => m.layers.enable(1)); // 远处阴影和湖面倒影只画这些
@@ -38,7 +38,7 @@ export class World {
     this.water.reflect = q.reflect; if (q.grass) this.grass.setDensity(q.grass); this.grass.mesh.visible = q.grass > 0; this.trees.range = q.treeRange;
   }
   update(dt: number, time: number, hour: number, player: THREE.Vector3, sheltered: boolean): boolean {
-    const cam = this.engine.camera; this.sky.update(hour, dt, time, cam.position, player, sheltered); this.trees.update(cam, time, this.sky.rain); if (this.grass.mesh.visible) this.grass.update(player, time, cam); this.props.update(player, this.sky.night, time);
+    const cam = this.engine.camera; this.sky.update(hour, dt, time, cam.position, player, sheltered); this.trees.update(cam, time, this.sky.rain); if (this.grass.mesh.visible) this.grass.update(player, time, cam); this.props.update(player, this.sky.night, time, cam);
     this.details.update(cam, this.engine.quality);
     // 亮灯比例：傍晚渐亮，深夜渐灭
     const n = this.sky.night; this.fac.uNightK.value = n * 1.25; this.fac.uDay.value = 1 - n; this.fac.uSunD.value.copy(this.sky.lightDir); this.fac.uLit.value = hour > 12 ? smooth(17.6, 20, hour) * (1 - 0.45 * smooth(22.3, 24, hour)) * 0.72 : 0.4 * (1 - smooth(0, 2, hour)) * 0.9 + 0.05 + 0.3 * smooth(5.6, 6.6, hour);

@@ -160,7 +160,32 @@ const named = (n) => buildings.find((b) => b.t.name === n);
 // ---------------------------------------------------------------- 2. 道路 / 高架平台 / 台阶
 const roads = [], decks = [], stairs = [];
 const WIDTH = { secondary: 9, secondary_link: 6, tertiary: 8, tertiary_link: 6, residential: 5.5, unclassified: 6, service: 5, pedestrian: 5, cycleway: 2.6, footway: 2.4, path: 1.5, steps: 3.2 };
-const libCenter = [128, -17];
+const libCenter = [128, -17], apron = 4.5;
+const relocatedFeet = new Map();
+const libraryDeck = offset(exToPaths(union(buildings.find(b => b.t.name?.includes('图书馆')).paths)), apron);
+// 地图给的是楼梯中心线，若直接沿斜线外移，七米宽的梯口会一边悬空一边嵌进平台。
+// 找到平台最近的边，按边的法线接入，栏杆开口、碰撞和行人图都复用修整后的中心线。
+function libraryStair(top, foot) {
+  const length = dist(top, foot), dx = (foot[0] - top[0]) / length, dz = (foot[1] - top[1]) / length;
+  const goal = [top[0] + apron * dx, top[1] + apron * dz];
+  let nearest = Infinity, entry, axis;
+  for (const path of libraryDeck) {
+    const ring = fromC(path);
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length], span = dist(a, b);
+      if (span < .01) continue;
+      const x = (b[0] - a[0]) / span, z = (b[1] - a[1]) / span;
+      const t = Math.max(0, Math.min(span, x * (goal[0] - a[0]) + z * (goal[1] - a[1])));
+      const p = [a[0] + x * t, a[1] + z * t], d = dist(p, goal);
+      if (d >= nearest) continue;
+      const side = dx * z - dz * x > 0 ? 1 : -1;
+      nearest = d; entry = p; axis = [side * z, -side * x];
+    }
+  }
+  // 顶级略伸入平台，填平厘米取整及墙面折角产生的缝；最短梯段保留 30 厘米进深。
+  const point = t => [entry[0] + t * axis[0], entry[1] + t * axis[1]];
+  return [point(-.06), point(Math.max(length, FLOOR / .165 * .30) - .06)];
+}
 const pendingSteps = [];
 for (const l of lines) {
   const { t, pts } = l, hw = t.highway;
@@ -212,14 +237,16 @@ for (const { l, lv, layer } of pendingSteps) {
   else if (has(a, yHi) && !has(b, yHi)) up = false;
   else up = t.incline ? t.incline !== 'down' : true;
   if (nearLib && !lv.length) up = dist(b, libCenter) < dist(a, libCenter);
-  let foot = null;
-  if (nearLib && !lv.length) { // 平台比楼体外扩 4.5 米，整段台阶跟着外移
-    const top = up ? b : a, bot = up ? a : b, L = dist(top, bot), k = 4.4 / L, d = [(bot[0] - top[0]) * k, (bot[1] - top[1]) * k];
-    foot = [...bot];
-    for (let i = 0; i < pts.length; i++) pts[i] = [pts[i][0] + d[0], pts[i][1] + d[1]];
+  if (nearLib && !lv.length) {
+    const foot = up ? a : b;
+    const flight = libraryStair(up ? b : a, foot);
+    relocatedFeet.set(nk(foot), flight[1]);
+    pts.splice(0, pts.length, ...(up ? flight.reverse() : flight));
   }
-  stairs.push({ foot, id: l.id, w: nearLib && !lv.length ? 7 : 3, y0: up ? yLo : yHi, y1: up ? yHi : yLo, pts, lib: nearLib && !lv.length });
+  stairs.push({ id: l.id, w: nearLib && !lv.length ? 7 : 3, y0: up ? yLo : yHi, y1: up ? yHi : yLo, pts, lib: nearLib && !lv.length });
 }
+// 人行道也接到新梯脚。保留旧端点再补短连线会把行人引进实心楼梯内部。
+for (const r of roads) r.pts = r.pts.map(p => relocatedFeet.get(nk(p)) ?? p);
 
 // ---------------------------------------------------------------- 3. 建筑楼层切片
 const kindOf = (b) => {
@@ -312,11 +339,7 @@ for (const y of [FLOOR, FLOOR * 2]) {
       for (let x = Math.ceil(bb[0] / 8.4) * 8.4; x < bb[2]; x += 8.4) for (let z = Math.ceil(bb[1] / 8.4) * 8.4; z < bb[3]; z += 8.4) if (inPoly(x, z, rings)) columns.push([x, z, y]);
     }
   }
-  if (y === FLOOR) {
-    // 图书馆二层平台：比楼体外扩 9 米，台阶正好落在边缘
-    const lib = outB.find((b) => b.kind === 'library');
-    paths.push(...offset(exToPaths(lib.full), 4.5));
-  }
+  if (y === FLOOR) paths.push(...libraryDeck);
   for (const d of decks.filter((q) => q.y === y)) {
     let acc = 2;
     for (let i = 1; i < d.pts.length; i++) {
@@ -528,8 +551,8 @@ for (const s of stairs) link(s.pts, stairYs(s), 0);
   for (let i = 0; i < loop.length; i++) { const a = loop[i], c = loop[(i + 1) % loop.length], m = Math.max(1, Math.round(dist(a, c) / 7)); for (let k = 0; k < m; k++) ringPts.push([a[0] + ((c[0] - a[0]) * k) / m, a[1] + ((c[1] - a[1]) * k) / m]); }
   link([...ringPts, ringPts[0]], [...ringPts, 0].map(() => FLOOR), 0);
   for (const s of stairs) if (s.lib) {
-    const top = s.y1 > s.y0 ? s.pts[s.pts.length - 1] : s.pts[0], bot = s.y1 > s.y0 ? s.pts[0] : s.pts[s.pts.length - 1];
-    link([top, [...ringPts].sort((p, q) => dist(p, top) - dist(q, top))[0]], [FLOOR, FLOOR], 0); link([bot, s.foot], [0, 0], 0);
+    const top = s.y1 > s.y0 ? s.pts[s.pts.length - 1] : s.pts[0];
+    link([top, [...ringPts].sort((p, q) => dist(p, top) - dist(q, top))[0]], [FLOOR, FLOOR], 0);
   }
 }
 // 只留最大连通块

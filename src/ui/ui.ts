@@ -11,8 +11,10 @@ export interface Opt { text: string; note?: string; off?: boolean }
 export interface HudData { time: string; date: string; next: { text: string; hot: boolean } | null; quest: { title: string; step: string; dist: string } | null; sat: number; energy: number; mood: number; money: number; stamina: number; exhausted: boolean; keys: string }
 export interface MapMark { x: number; z: number; icon: string; col: string; label?: string }
 
+interface DialogueLine { who: string; text: string }
+
 export class UI {
-  private root = document.getElementById('ui')!; private hudEl: HTMLElement; private q: Record<string, HTMLElement> = {}; private mini: HTMLCanvasElement; private base: HTMLCanvasElement | null = null; private stack: { el: HTMLElement; key: (e: KeyboardEvent) => void }[] = []; private toasts: HTMLElement; private fadeEl: HTMLElement; private gameEl: HTMLElement | null = null; private lastHud = '';
+  private root = document.getElementById('ui')!; private hudEl: HTMLElement; private q: Record<string, HTMLElement> = {}; private mini: HTMLCanvasElement; private base: HTMLCanvasElement | null = null; private stack: { el: HTMLElement; key: (e: KeyboardEvent) => void; dialogue?: DialogueLine }[] = []; private toasts: HTMLElement; private fadeEl: HTMLElement; private gameEl: HTMLElement | null = null; private lastHud = '';
   onModal: (open: boolean) => void = () => {};
   constructor(private input: Input, private audio: Audio) {
     this.hudEl = el('div', 'hud off', `<div class="clock"><b></b><span></span><br><div class="next"></div></div><div class="quest"><h4></h4><p></p><small></small></div>
@@ -23,7 +25,8 @@ export class UI {
   }
   setCampus(c: Campus) { this.base = drawCampusMap(c); this.campus = c; } private campus!: Campus;
   get busy() { return this.stack.length > 0; }
-  private push(e: HTMLElement, key: (e: KeyboardEvent) => void) { if (!this.stack.length) { this.input.enabled = false; this.input.keys.clear(); this.input.unlock(); this.onModal(true); } this.stack.push({ el: e, key }); this.root.insertBefore(e, this.fadeEl); }
+  get dialogue() { return this.stack.at(-1)?.dialogue; }
+  private push(e: HTMLElement, key: (e: KeyboardEvent) => void, dialogue?: DialogueLine) { if (!this.stack.length) { this.input.enabled = false; this.input.keys.clear(); this.input.unlock(); this.onModal(true); } this.stack.push({ el: e, key, dialogue }); this.root.insertBefore(e, this.fadeEl); }
   private pop(e: HTMLElement) { e.remove(); this.stack = this.stack.filter((s) => s.el !== e); if (!this.stack.length) { this.input.enabled = true; this.input.lock(); this.onModal(false); } }
 
   // ---------------------------------------------------------------- 加载与转场
@@ -80,7 +83,7 @@ export class UI {
       const tick = setInterval(() => { n += 2; p.textContent = text.slice(0, n); if (n >= text.length) finish(); }, 28), born = performance.now();
       const finish = () => { clearInterval(tick); if (done) return; done = true; p.textContent = text; if (opts.length) { os.style.display = ''; opts.forEach((o, i) => { const b = el('button', '', `<i>${i + 1}</i><span>${esc(o.text)}</span>${o.note ? `<em>${esc(o.note)}</em>` : ''}`); b.disabled = !!o.off; b.onclick = (ev) => { ev.stopPropagation(); close(i); }; os.append(b); }); } else go.textContent = '空格 / 点击 继续'; };
       const close = (i: number) => { if (opts[i]?.off) return; clearInterval(tick); this.audio.click(); this.pop(e); res(i); }, adv = () => { if (performance.now() - born < 120) return; if (!done) finish(); else if (!opts.length) close(0); }; e.onclick = adv;
-      this.push(e, (k) => { const d = Number(k.key); if (done && d >= 1 && d <= opts.length) close(d - 1); else if (['Space', 'Enter', 'KeyE'].includes(k.code)) adv(); else if (k.code === 'Escape' && done && opts.length) close(opts.length - 1); });
+      this.push(e, (k) => { const d = Number(k.key); if (done && d >= 1 && d <= opts.length) close(d - 1); else if (['Space', 'Enter', 'KeyE'].includes(k.code)) adv(); else if (k.code === 'Escape' && done && opts.length) close(opts.length - 1); }, { who, text });
     });
   }
   /** 随堂测的一道题：限时、立刻告诉对错 */

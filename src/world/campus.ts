@@ -12,6 +12,20 @@ export interface Building {
 export interface Road { kind: string; w: number; pts: Ring; crossing: boolean; sidewalk: boolean; name: string }
 export interface Area { kind: string; polys: Poly[]; name: string; sport: string }
 export interface Stair { w: number; pts: Ring; y: number[]; lib: boolean }
+export const stairCount = (a: number, b: number) => Math.max(1, Math.round(Math.abs(b - a) / .165));
+export interface Flight {
+  ax: number; az: number; dx: number; dz: number; length: number;
+  half: number; start: number; rise: number; steps: number;
+}
+const gridSize = 32;
+function progress(s: Flight, x: number, z: number) {
+  const a = x - s.ax, b = z - s.az;
+  if (Math.abs(a - s.dx / 2) > Math.abs(s.dx) / 2 + s.half + .5 ||
+      Math.abs(b - s.dz / 2) > Math.abs(s.dz) / 2 + s.half + .5) return -1;
+  const along = (a * s.dx + b * s.dz) / s.length;
+  if (along < -.85 || along > s.length + .85 || Math.abs(a * s.dz - b * s.dx) > s.half * s.length) return -1;
+  return clamp(along / s.length);
+}
 export interface MapPoint { k: 'bus' | 'metro' | 'shop'; x: number; z: number; n: string }
 export interface Hill { x0: number; z0: number; nx: number; nz: number; cell: number; h: Float32Array }
 
@@ -132,7 +146,8 @@ export class Collider {
 /** 角色所处环境的统一接口：校园和室内房间都实现它 */
 export interface Space {
   collider: Collider;
-  heightAt(x: number, z: number, yRef: number): number;
+  heightAt(x: number, z: number, yRef: number, treads?: boolean): number;
+  flightAt?(x: number, z: number, y: number): Flight | undefined;
   ceilingAt(x: number, z: number, y: number): number;
   surfaceAt(x: number, z: number, y: number): Surf;
 }
@@ -153,6 +168,7 @@ export class Campus implements Space {
   private surf!: Uint8Array; private sw = 0; private sh = 0;
   private byName = new Map<string, Building>();
   private nodeGrid = new Map<number, number[]>();
+  private stairGrid = new Map<number, Flight[]>();
 
   static async load(url: string): Promise<Campus> {
     const res = await fetch(url);
@@ -194,9 +210,9 @@ export class Campus implements Space {
     const n = d.graph.n as number[][]; this.gn = new Float32Array(n.length * 3); this.adj = n.map(() => []);
     n.forEach((p, i) => { this.gn.set([p[0] / 100, p[2] / 100, p[1] / 100], i * 3); const k = this.nkey(p[0] / 100, p[1] / 100); const a = this.nodeGrid.get(k); if (a) a.push(i); else this.nodeGrid.set(k, [i]); });
     for (const [a, b, w] of d.graph.e as number[][]) { this.adj[a].push(b, w); this.adj[b].push(a, w); }
-    this.buildColliders(); this.rasterSurfaces();
+    this.indexStairs(); this.buildColliders(); this.rasterSurfaces();
   }
-  private nkey(x: number, z: number) { return (Math.floor(x / 32) + 512) * 1024 + Math.floor(z / 32) + 512; }
+  private nkey(x: number, z: number) { return (Math.floor(x / gridSize) + 512) * 1024 + Math.floor(z / gridSize) + 512; }
 
   building(name: string): Building { const b = this.byName.get(name); if (!b) throw new Error('地图里没有建筑：' + name); return b; }
   hasBuilding(name: string) { return this.byName.has(name); }
@@ -214,9 +230,14 @@ export class Campus implements Space {
       for (let i = 2; i < s.pts.length; i += 2) {
         const ax = s.pts[i - 2], az = s.pts[i - 1], bx = s.pts[i], bz = s.pts[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 0.05) continue;
         const nx = (-(bz - az) / L) * s.w * 0.5, nz = ((bx - ax) / L) * s.w * 0.5, ya = s.y[i / 2 - 1], yb = s.y[i / 2], n = Math.max(1, Math.round(L));
+        if (s.lib) {
+          // 图书馆外梯是实心基座，平台下方要挡住背墙，同时保留楼上的通道。
+          const x = ya > yb ? ax : bx, z = ya > yb ? az : bz;
+          c.addSeg(x - nx, z - nz, x + nx, z + nz, base - .2, Math.max(ya, yb) - .45);
+        }
         for (let k = 0; k < n; k++) {
-          if ((i === 2 && k === 0) || (i === s.pts.length - 2 && k === n - 1)) if (n > 2) continue; // 两端各留一米，方便斜着上下楼梯
-          const t0 = k / n, t1 = (k + 1) / n, y = ya + (yb - ya) * (t0 + t1) * 0.5, y0 = y - base < 2.1 ? base - 0.2 : y - 0.4;
+          if (!s.lib && n > 2 && ((i === 2 && k === 0) || (i === s.pts.length - 2 && k === n - 1))) continue;
+          const t0 = k / n, t1 = (k + 1) / n, y = ya + (yb - ya) * (t0 + t1) * 0.5, y0 = s.lib || y - base < 2.1 ? base - 0.2 : y - 0.4;
           for (const e of [-1, 1]) c.addSeg(ax + (bx - ax) * t0 + nx * e, az + (bz - az) * t0 + nz * e, ax + (bx - ax) * t1 + nx * e, az + (bz - az) * t1 + nz * e, y0, y + 1.0, true);
         }
       }
@@ -229,27 +250,54 @@ export class Campus implements Space {
     const f = u - i, g = v - j, H = h.h, k = j * h.nx + i;
     return (H[k] * (1 - f) + H[k + 1] * f) * (1 - g) + (H[k + h.nx] * (1 - f) + H[k + h.nx + 1] * f) * g;
   }
-  /** 脚下可站立的最高面；yRef 是当前高度，只允许抬升一个台阶 */
-  heightAt(x: number, z: number, yRef: number): number {
+  // 身体、镜头和左右脚每帧都会多次采样高度，只查所在格的梯段。边界包含两端的接坡区。
+  private indexStairs() {
+    this.stairGrid.clear();
+    for (const { pts: p, y, w } of this.stairs) for (let i = 2; i < p.length; i += 2) {
+      const ax = p[i - 2], az = p[i - 1], dx = p[i] - ax, dz = p[i + 1] - az;
+      const length = Math.hypot(dx, dz), half = w / 2, pad = half + .85;
+      if (length < .01) continue;
+      const start = y[i / 2 - 1], end = y[i / 2];
+      const span = { ax, az, dx, dz, length, half, start, rise: end - start, steps: stairCount(start, end) };
+      const x0 = Math.floor((Math.min(ax, p[i]) - pad) / gridSize), x1 = Math.floor((Math.max(ax, p[i]) + pad) / gridSize);
+      const z0 = Math.floor((Math.min(az, p[i + 1]) - pad) / gridSize), z1 = Math.floor((Math.max(az, p[i + 1]) + pad) / gridSize);
+      for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
+        const key = this.nkey(x * gridSize, z * gridSize), cell = this.stairGrid.get(key);
+        if (cell) cell.push(span);
+        else this.stairGrid.set(key, [span]);
+      }
+    }
+  }
+
+  /** 身体和镜头走连续坡面。鞋底与接触阴影取同一支撑面上渲染出的实际踏步高度。 */
+  heightAt(x: number, z: number, yRef: number, treads = false): number {
     let best = this.hillAt(x, z);
+    let surface = best;
     const lim = yRef + 0.65;
     for (const d of this.decks) {
       if (d.y > lim || d.y <= best) continue;
-      for (let i = 0; i < d.polys.length; i++) { const b = d.boxes[i]; if (x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && pointInPoly(x, z, d.polys[i])) { best = d.y; break; } }
+      for (let i = 0; i < d.polys.length; i++) { const b = d.boxes[i]; if (x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && pointInPoly(x, z, d.polys[i])) { best = d.y; surface = d.y + .02; break; } }
     }
-    for (const s of this.stairs) {
-      const p = s.pts, hw = s.w / 2;
-      for (let i = 2; i < p.length; i += 2) {
-        const ax = p[i - 2], az = p[i - 1], dx = p[i] - ax, dz = p[i + 1] - az;
-        if (Math.abs(x - ax - dx / 2) > Math.abs(dx) / 2 + hw + 0.5 || Math.abs(z - az - dz / 2) > Math.abs(dz) / 2 + hw + 0.5) continue;
-        const L2 = dx * dx + dz * dz; if (L2 < 1e-4) continue;
-        const L = Math.sqrt(L2), t = ((x - ax) * dx + (z - az) * dz) / L2;
-        if (t < -0.85 / L || t > 1 + 0.85 / L || Math.abs((x - ax) * dz - (z - az) * dx) / L > hw) continue;
-        const y = s.y[i / 2 - 1] + (s.y[i / 2] - s.y[i / 2 - 1]) * clamp(t);
-        if (y <= lim && y > best) best = y;
-      }
+    const flights = this.stairGrid.get(this.nkey(x, z));
+    if (flights) for (const s of flights) {
+      const t = progress(s, x, z);
+      if (t < 0) continue;
+      const y = s.start + s.rise * t;
+      if (y > lim || y <= best) continue;
+      best = y;
+      if (!treads) continue;
+      const k = s.rise > 0 ? Math.ceil(t * s.steps) : Math.floor(t * s.steps);
+      surface = s.start + s.rise * k / s.steps;
     }
-    return best;
+    return treads ? surface : best;
+  }
+  /** 只匹配脚下那一层，不能让桥下的人吸附到头顶的楼梯。 */
+  flightAt(x: number, z: number, y: number) {
+    const flights = this.stairGrid.get(this.nkey(x, z));
+    if (flights) for (const s of flights) {
+      const t = progress(s, x, z);
+      if (t >= 0 && Math.abs(s.start + t * s.rise - y) < .035 && Math.abs(s.rise) > .05) return s;
+    }
   }
   /** 头顶最近的楼板高度（没有则为无穷大），给镜头避让和雨声遮挡用 */
   ceilingAt(x: number, z: number, y: number): number {
@@ -288,8 +336,8 @@ export class Campus implements Space {
   surfaceAt(x: number, z: number, y: number): Surf { return y > 1 && this.hillAt(x, z) < y - 0.5 ? Surf.Pave : this.groundSurface(x, z); }
 
   nearestNode(x: number, z: number, y = 0, maxR = 200): number {
-    let best = -1, bd = maxR * maxR; const cx = Math.floor(x / 32), cz = Math.floor(z / 32);
-    for (let r = 0; r <= Math.ceil(maxR / 32); r++) {
+    let best = -1, bd = maxR * maxR; const cx = Math.floor(x / gridSize), cz = Math.floor(z / gridSize);
+    for (let r = 0; r <= Math.ceil(maxR / gridSize); r++) {
       for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) {
         if (Math.max(Math.abs(i), Math.abs(j)) !== r) continue;
         for (const n of this.nodeGrid.get((cx + i + 512) * 1024 + cz + j + 512) ?? []) {
@@ -297,7 +345,7 @@ export class Campus implements Space {
           if (d < bd) { bd = d; best = n; }
         }
       }
-      if (best >= 0 && r * 32 > Math.sqrt(bd)) break;
+      if (best >= 0 && r * gridSize > Math.sqrt(bd)) break;
     }
     return best;
   }

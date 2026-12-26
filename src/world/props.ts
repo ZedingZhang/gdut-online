@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { Surf, type Campus, type Door } from './campus';
 import { Mesher } from './geo';
+import { Entrances } from './entrances';
 import type { Court } from './ground';
 import { BASKET, type Hoop } from '../game/basketball';
 import { basketFrame, basketNet } from './basket';
@@ -16,7 +17,7 @@ export type { Hoop };
 
 export class Props {
   group = new THREE.Group(); benches: Bench[] = []; racks: Rack[] = []; hoops: Hoop[] = [];
-  lamps: [number, number][] = []; private lampMat: THREE.MeshStandardMaterial; private pool: THREE.InstancedMesh; private lights: THREE.PointLight[] = []; private flags: THREE.Mesh[] = []; private doorGlass: THREE.MeshStandardMaterial; private signMat!: THREE.MeshStandardMaterial; private gate!: THREE.MeshStandardMaterial; private upMat!: THREE.MeshStandardMaterial; private gateLights: THREE.SpotLight[] = []; private tiles: THREE.InstancedMesh[] = [];
+  lamps: [number, number][] = []; private lampMat: THREE.MeshStandardMaterial; private pool: THREE.InstancedMesh; private lights: THREE.PointLight[] = []; private flags: THREE.Mesh[] = []; private entrances!: Entrances; private signMat!: THREE.MeshStandardMaterial; private gate!: THREE.MeshStandardMaterial; private upMat!: THREE.MeshStandardMaterial; private gateLights: THREE.SpotLight[] = []; private tiles: THREE.InstancedMesh[] = [];
 
   private doorLights: [number, number, number][] = [];
   private flowerBed!: THREE.BufferGeometry;
@@ -41,11 +42,15 @@ export class Props {
 
     // ------- 路灯：沿路两侧交替
     const used = new Set<string>(), lm: THREE.Matrix4[] = [];
+    const entries = c.buildings.filter(b => b.campus).flatMap(b => b.doors).filter(d => d.y < 1);
     for (const r of c.roads) {
       if (r.crossing || ['steps', 'path', 'cycleway'].includes(r.kind)) continue; const gap = r.kind === 'primary' ? 32 : 24; let acc = gap / 2, side = 1;
       for (let i = 2; i < r.pts.length; i += 2) {
         const ax = r.pts[i - 2], az = r.pts[i - 1], dx = r.pts[i] - ax, dz = r.pts[i + 1] - az, L = Math.hypot(dx, dz); if (L < 0.1) continue;
-        for (; acc < L; acc += gap) { side = -side; const o = (r.w / 2 + 0.7) * side, x = ax + (dx * acc) / L - (dz / L) * o, z = az + (dz * acc) / L + (dx / L) * o, k = `${Math.round(x / 17)},${Math.round(z / 17)}`; if (used.has(k) || !free(x, z) || c.hillAt(x, z) > 0.1) continue; used.add(k); this.lamps.push([x, z]); lm.push(RY(x, 0, z, Math.atan2(dz * side, dx * -0) + (side > 0 ? 0 : Math.PI))); col.addCircle(x, z, 0.12, 4); }
+        for (; acc < L; acc += gap) { side = -side; const o = (r.w / 2 + 0.7) * side, x = ax + (dx * acc) / L - (dz / L) * o, z = az + (dz * acc) / L + (dx / L) * o, k = `${Math.round(x / 17)},${Math.round(z / 17)}`; if (used.has(k) || !free(x, z) || c.hillAt(x, z) > 0.1) continue;
+          // 门前已有雨棚灯，避免把路灯放进楼牌或贴着玻璃产生极亮的反射。
+          if (entries.some(d => (d.x - x) ** 2 + (d.z - z) ** 2 < 4.3 ** 2)) continue;
+          used.add(k); this.lamps.push([x, z]); lm.push(RY(x, 0, z, Math.atan2(dz * side, dx * -0) + (side > 0 ? 0 : Math.PI))); col.addCircle(x, z, 0.12, 4); }
         acc -= L;
       }
     }
@@ -63,47 +68,52 @@ export class Props {
     const bw = new Mesher(), bf = new Mesher(); for (let i = 0; i < 4; i++) bw.box(0, -0.17 + i * 0.12, 0.42, 0.46, 1.7, 0.1, 0, 1, true); for (let i = 0; i < 3; i++) bw.box(0, -0.27, 0.56 + i * 0.13, 0.66 + i * 0.13, 1.7, 0.035); for (const s of [-0.7, 0.7]) { bf.box(s, 0, 0, 0.42, 0.07, 0.44); bf.box(s, -0.27, 0.4, 0.95, 0.06, 0.05); }
     this.tile(bw.build(), new THREE.MeshStandardMaterial({ color: 0x9a6a42, roughness: 0.75 }), bm); this.tile(bf.build(), metal, bm); for (const b of this.benches) col.addCircle(b.x, b.z, 0.42, 0.9);
 
-    this.doorGlass = new THREE.MeshStandardMaterial({ color: 0x476170, roughness: 0.08, metalness: 0.24, emissive: 0xffd8a0, emissiveIntensity: 0 });
-    this.buildDoors(add, white, metal); this.buildGate(add, white, metal); this.buildCourts(courts, add, white, RY); this.buildCanopies(add, metal, white);
+
+    this.buildDoors(add, metal); this.buildGate(add, white, metal); this.buildCourts(courts, add, white, RY); this.buildCanopies(add, metal, white);
   }
 
-  private buildDoors(add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, white: THREE.Material, metal: THREE.Material) {
-    const c = this.c, frame = new Mesher(), glass = new Mesher(), slab = new Mesher(), sign = new Mesher(), luminaires = new Mesher(), bs = c.buildings.filter((b) => b.campus && b.doors.length);
-    const items = bs.map((b) => ({ text: b.name, bg: b.kind === 'dorm' ? '#f4efe4' : '#8f1220', fg: b.kind === 'dorm' ? '#8f1220' : '#fff4dc' })), at = T.signAtlas(items);
-    bs.forEach((b, i) => b.doors.forEach((d) => {
-      const rot = Math.atan2(d.nx, d.nz), tx = d.nz, tz = -d.nx, P = (a: number, o: number): [number, number] => [d.x + tx * a + d.nx * o, d.z + tz * a + d.nz * o], y = d.y;
-      const [gx, gz] = P(0, 0.08); glass.box(gx, gz, y, y + 2.55, 2.5, 0.1, rot); for (const a of [-1.3, 0, 1.3]) { const [x, z] = P(a, 0.12); frame.box(x, z, y, y + 2.65, a ? 0.12 : 0.07, 0.16, rot); } { const [x, z] = P(0, 0.12); frame.box(x, z, y + 2.55, y + 2.72, 2.72, 0.18, rot); }
-      if (!y) { const [x, z] = P(0, 0.8); slab.box(x, z, 0, 0.07, 3.4, 1.7, rot, 2); }
-      const part = (m: Mesher, a: number, offset: number, dy: number, w: number, h: number, depth: number) => {
-        const [x, z] = P(a, offset);
-        m.box(x, z, y + dy, y + dy + h, w, depth, rot, 1, true);
+  private buildDoors(add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, metal: THREE.Material) {
+    const frame = new Mesher(), sign = new Mesher(), buildings = this.c.buildings.filter(b => b.campus && b.doors.length);
+    this.entrances = new Entrances(buildings.flatMap(b => b.doors));
+    this.group.add(this.entrances.mesh);
+    const sub: Record<string, string> = { teach: 'TEACHING BUILDING', eng: 'ENGINEERING', library: 'LIBRARY',
+      dorm: 'RESIDENCE HALL', canteen: 'DINING HALL', gym: 'SPORTS CENTRE' };
+    const items = buildings.map(b => ({ text: b.name, bg: b.kind === 'dorm' ? '#f4efe4' : '#8f1220',
+      fg: b.kind === 'dorm' ? '#8f1220' : '#fff4dc', sub: sub[b.kind] }));
+    const notice = items.push({ text: '信息公告栏', bg: '#315363', fg: '#fff9e6', sub: 'NOTICE BOARD' }) - 1;
+    const push = items.push({ text: '推', bg: '#743038', fg: '#fff9e6', sub: 'PUSH' }) - 1;
+    const at = T.signAtlas(items);
+    buildings.forEach((b, i) => b.doors.forEach(d => {
+      const rot = Math.atan2(d.nx, d.nz), tx = d.nz, tz = -d.nx;
+      const P = (a: number, o: number): [number, number] => [d.x + tx * a + d.nx * o, d.z + tz * a + d.nz * o];
+      const label = (index: number, offset: number, center: number, y: number, width: number, h: number) => {
+        const [sx, sz] = P(center, offset), hx = tx * width / 2, hz = tz * width / 2, u = at.uv[index];
+        sign.quad([sx - hx, y, sz - hz], [sx + hx, y, sz + hz], [sx + hx, y + h, sz + hz],
+          [sx - hx, y + h, sz - hz], [d.nx, 0, d.nz], [u.u0, u.v0, u.u1, u.v1]);
       };
-      // 门底护板、玻璃防撞带、两侧长把手及横向气窗。
-      part(frame, 0, 0.14, 0.06, 2.54, 0.21, 0.07);
-      part(frame, 0, 0.14, 2.15, 2.54, 0.07, 0.07);
-      part(slab, 0, 0.14, 1.26, 2.54, 0.055, 0.025);
+      const school = b.kind === 'eng' || b.kind === 'teach', dorm = b.kind === 'dorm';
+      const offset = school ? 1.02 : dorm ? 1.24 : 0.39;
+      const sy = d.y + (dorm ? 3.16 : school ? 4.02 : 3.13);
+      const h = dorm ? 0.85 : b.kind === 'library' ? 0.72 : 1.05, w = Math.min(h * at.uv[i].ar, 9);
+      const [ox, oz] = P(0, offset - 0.084);
+      frame.box(ox, oz, sy - 0.058, sy + h + 0.058, w + 0.116, 0.131, rot, 1, true);
       for (const s of [-1, 1]) {
-        for (const h of [0.82, 1.56]) part(frame, s * 0.18, 0.195, h, 0.06, 0.055, 0.16);
-        part(slab, s * 0.18, 0.28, 0.71, 0.042, 1.04, 0.05);
+        const [x, z] = P(s * Math.min(w * 0.32, 1.2), offset - 0.083);
+        frame.box(x, z, d.y + 2.99, sy, 0.082, 0.08, rot, 1, true);
+        label(push, 0.16, s * 0.315, d.y + 1.399, 0.117, 0.133);
       }
-      // 雨棚悬挑在通行高度以上。灯条使用路灯的发光材质和最近六盏灯的预算。
-      part(frame, 0, 0.86, 2.78, 4.32, 0.16, 1.78);
-      part(slab, 0, 0.88, 2.94, 4.44, 0.065, 1.88);
-      for (const s of [-1, 1]) {
-        part(frame, s * 1.29, 0.74, 2.65, 0.13, 0.13, 1.42);
-        part(luminaires, s * 0.7, 1.58, 2.748, 1.28, 0.04, 0.108);
-      }
-      const [lx, lz] = P(0, 1.38);
-      this.doorLights.push([lx, lz, y + 2.61]);
-      const off = b.kind === 'eng' || b.kind === 'teach' ? 1.02 : b.kind === 'dorm' ? 1.24 : 0.22, sy = y + (b.kind === 'dorm' ? 3.1 : b.kind === 'eng' || b.kind === 'teach' ? 4.0 : b.kind === 'library' ? 2.95 : 3.1), h = b.kind === 'dorm' ? 0.85 : 1.05, u = at.uv[i], w = Math.min(h * u.ar, 9);
-      if (sy > y + 3.02) for (const s of [-1, 1])
-        part(frame, s * Math.min(w * 0.32, 1.2), off - 0.08, 3, 0.082, sy - y - 3, 0.08);
-      const [sx, sz] = P(0, off), hx = (tx * w) / 2, hz = (tz * w) / 2; sign.quad([sx - hx, sy, sz - hz], [sx + hx, sy, sz + hz], [sx + hx, sy + h, sz + hz], [sx - hx, sy + h, sz - hz], [d.nx, 0, d.nz], [u.u0, u.v0, u.u1, u.v1]); const [ox, oz] = P(0, off - 0.07); frame.box(ox, oz, sy - 0.05, sy + h + 0.05, w + 0.12, 0.1, rot, 1, true);
-      if (!y && ['dorm', 'canteen', 'library', 'teach', 'eng', 'gym'].includes(b.kind)) this.rack(d, b.kind === 'dorm' ? 5.5 : 6.5);
+      label(i, offset, 0, sy, w, h);
+      label(notice, 0.262, 1.951, d.y + 1.875, 0.814, 0.235);
+      const [lx, lz] = P(0, 1.45);
+      this.doorLights.push([lx, lz, d.y + 2.48]);
+      if (!d.y && ['dorm', 'canteen', 'library', 'teach', 'eng', 'gym'].includes(b.kind)) this.rack(d, dorm ? 5.5 : 6.5);
     }));
-    add(luminaires, this.lampMat, false);
-    add(frame, metal); add(glass, this.doorGlass); add(slab, white); this.signMat = new THREE.MeshStandardMaterial({ map: at.tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: at.tex, emissiveIntensity: 0 }); add(sign, this.signMat, false);
+    add(frame, metal);
+    this.signMat = new THREE.MeshStandardMaterial({ map: at.tex, roughness: 0.68,
+      emissive: 0xffffff, emissiveMap: at.tex, emissiveIntensity: 0 });
+    add(sign, this.signMat, false);
   }
+
   private rack(d: Door, along: number) { for (const s of [1, -1]) { const x = d.x + d.nz * along * s + d.nx * 3, z = d.z - d.nx * along * s + d.nz * 3; const sf = this.c.groundSurface(x, z); if (sf === Surf.Building || sf === Surf.Water || sf === Surf.Road || this.racks.some((r) => Math.hypot(r.x - x, r.z - z) < 25)) continue; const p = { x, z }; if (this.c.collider.resolve(p, 0, 1.6)) continue; this.racks.push({ x, z, rot: Math.atan2(d.nx, d.nz) }); return; } }
 
   /** 实例化小物件，按 90 米分块，镜头和阴影都能单独剔除 */
@@ -141,7 +151,19 @@ export class Props {
     for (const s of [-1, 1]) for (const i of [-1, 1]) { const l = new THREE.SpotLight(0xffcf94, 0, 16, 1.15, 0.9, 1.2); l.position.set(nx + i * 5, 0.2, nz + s * 4.2); l.target.position.set(nx + i * 4.6, 1.9, nz); this.group.add(l, l.target); this.gateLights.push(l); }
     // 旗杆
     const fp = new Mesher(); for (let i = 0; i < 3; i++) { const x = 392 + i * 5; fp.box(x, 447, 0, i === 1 ? 14 : 12.5, 0.14, 0.14); fp.box(x, 447, 0, 0.4, 1, 1); col.addCircle(x, 447, 0.5, 2); } add(fp, metal);
-    const cols = [0x9e1626, 0xd22222, 0x9e1626]; for (let i = 0; i < 3; i++) { const f = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 1.9, 14, 6).translate(1.5, 0, 0), new THREE.MeshStandardMaterial({ color: cols[i], side: THREE.DoubleSide, roughness: 0.8 })); f.position.set(392 + i * 5, i === 1 ? 12.9 : 11.4, 447); f.userData.base = (f.geometry.attributes.position.array as Float32Array).slice(); f.castShadow = true; this.flags.push(f); this.group.add(f); }
+    const cols = [0x9e1626, 0xd22222, 0x9e1626];
+    for (let i = 0; i < 3; i++) {
+      const geo = new THREE.PlaneGeometry(2.9, 1.9, 14, 6).translate(1.5, 0, 0);
+      const pos = geo.attributes.position as THREE.BufferAttribute;
+      for (let j = 0; j < pos.count; j++) pos.setY(j, pos.getY(j) - pos.getX(j) ** 2 * .03);
+      pos.setUsage(THREE.DynamicDrawUsage);
+      (geo.attributes.normal as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+      geo.computeBoundingSphere(); geo.boundingSphere!.radius += .45;
+      const f = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: cols[i], side: THREE.DoubleSide, roughness: 0.8 }));
+      f.position.set(392 + i * 5, i === 1 ? 12.9 : 11.4, 447);
+      f.castShadow = true;
+      this.flags.push(f); this.group.add(f);
+    }
   }
 
   private flowers(nx: number, nz: number) {
@@ -198,16 +220,23 @@ export class Props {
     this.tile(this.rackDetail, bikeMaterial(), ms, true, cs);
   }
 
-  update(p: THREE.Vector3, night: number, time: number) {
+  update(p: THREE.Vector3, night: number, time: number, cam: THREE.Camera) {
     this.netPulse.value.z = Math.min(1, time - this.netStart);
     for (const t of this.tiles) {
-      const s = t.boundingSphere!, d = Math.hypot(s.center.x - p.x, s.center.z - p.z) - s.radius;
-      t.visible = d < (t.geometry === this.flowerBed ? 100 : 260);
-      if (t.geometry === this.basketDetail || t.geometry === this.basketSimple) t.geometry = d < 45 ? this.basketDetail : this.basketSimple;
-      if (t.geometry === this.hoopNet.geometry) t.visible = d < 60;
-      if (t.geometry === this.rackDetail || t.geometry === this.rackSimple) t.geometry = d < 42 ? this.rackDetail : this.rackSimple;
+      const s = t.boundingSphere!, d2 = (s.center.x - p.x) ** 2 + (s.center.z - p.z) ** 2;
+      t.visible = d2 < (s.radius + (t.geometry === this.flowerBed ? 100 : 260)) ** 2;
+      if (t.geometry === this.basketDetail || t.geometry === this.basketSimple) t.geometry = d2 < (s.radius + 45) ** 2 ? this.basketDetail : this.basketSimple;
+      if (t.geometry === this.hoopNet.geometry) t.visible = d2 < (s.radius + 60) ** 2;
+      if (t.geometry === this.rackDetail || t.geometry === this.rackSimple) t.geometry = d2 < (s.radius + 42) ** 2 ? this.rackDetail : this.rackSimple;
     }
-    const on = night > 0.35 ? (night - 0.35) / 0.65 : 0; this.lampMat.emissiveIntensity = on * 5; this.gate.emissiveIntensity = on * 0.35; this.upMat.emissiveIntensity = on * 4; for (const l of this.gateLights) l.intensity = on * 22; (this.pool.material as THREE.MeshBasicMaterial).opacity = on * 0.34; this.pool.visible = on > 0.01; this.doorGlass.emissiveIntensity = on * 0.55; this.signMat.emissiveIntensity = 0.05 + on * 0.5;
+    const on = THREE.MathUtils.smoothstep(night, 0.22, 0.96);
+    this.entrances.update(cam, on);
+    this.lampMat.emissiveIntensity = on * 2.55;
+    this.gate.emissiveIntensity = on * 0.35; this.upMat.emissiveIntensity = on * 3.4;
+    for (const l of this.gateLights) l.intensity = on * 22;
+    (this.pool.material as THREE.MeshBasicMaterial).opacity = on * 0.29;
+    this.pool.visible = on > 0.01;
+    this.signMat.emissiveIntensity = 0.05 + on * 0.48;
     if (on > 0) {
       const near: [number, number, number, number?][] = [];
       for (const [x, z] of this.lamps) {
@@ -223,9 +252,24 @@ export class Props {
         const n = near[i];
         if (n) l.position.set(n[0], n[3] ?? 4.1, n[1]);
         l.distance = n?.[3] ? 7 : 22;
-        l.intensity = !n ? 0 : n[3] ? on * 10 * (1 - n[2] / 400) : on * 42 * (1 - n[2] / 2600);
+        l.intensity = !n ? 0 : n[3] ? on * 8.6 * (1 - n[2] / 400) : on * 31 * (1 - n[2] / 2600);
       });
     } else for (const l of this.lights) l.intensity = 0;
-    for (const f of this.flags) { if ((f.position.x - p.x) ** 2 + (f.position.z - p.z) ** 2 > 260 ** 2) continue; const a = f.geometry.attributes.position as THREE.BufferAttribute, b = f.userData.base as Float32Array; for (let i = 0; i < a.count; i++) { const x = b[i * 3]; a.setZ(i, Math.sin(x * 2.4 - time * 5) * 0.13 * x); a.setY(i, b[i * 3 + 1] - x * x * 0.03); } a.needsUpdate = true; f.geometry.computeVertexNormals(); }
+    for (const f of this.flags) {
+      if ((f.position.x - p.x) ** 2 + (f.position.z - p.z) ** 2 > 260 ** 2) continue;
+      // 主波由旗杆传向旗尾，斜向小波随阵风起伏。用曲面的偏导直接求光照法线。
+      const { position, normal } = f.geometry.attributes;
+      const t = time - (f.position.x - 392) * .08, gust = .025 + .01 * Math.sin(t * 1.4);
+      for (let i = 0; i < position.count; i++) {
+        const x = position.getX(i), y = position.getY(i);
+        const a = x * 2.4 + y * .35 - t * 5, b = x * 4.3 - y * .6 - t * 7.45;
+        const z = .11 * Math.sin(a) + gust * Math.sin(b), u = .11 * Math.cos(a), v = gust * Math.cos(b);
+        const dx = z + x * (2.4 * u + 4.3 * v), dy = x * (.35 * u - .6 * v);
+        const k = 1 / Math.sqrt(1 + dx * dx + dy * dy);
+        position.setZ(i, x * z);
+        normal.setXYZ(i, -dx * k, -dy * k, k);
+      }
+      position.needsUpdate = normal.needsUpdate = true;
+    }
   }
 }

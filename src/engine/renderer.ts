@@ -125,7 +125,11 @@ export class Engine {
   private build() {
     const q = QUALITY[this.quality]; for (const t of [this.rt, this.hdr, this.shaft, ...this.ao]) { t?.depthTexture?.dispose(); t?.dispose(); } this.bloom?.dispose();
     const flat = (type: THREE.TextureDataType = THREE.HalfFloatType, format: THREE.PixelFormat = THREE.RGBAFormat) => new THREE.WebGLRenderTarget(4, 4, { type, format, depthBuffer: false });
-    this.rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: q.msaa, depthTexture: new THREE.DepthTexture(4, 4, THREE.UnsignedIntType) });
+    // 不透明物体遮住的路面和标线无需着色。模板只供主场景使用，后处理仅解析深度。
+    const depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedInt248Type);
+    depthTexture.format = THREE.DepthStencilFormat;
+    this.rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: q.msaa,
+      depthTexture, stencilBuffer: true, resolveStencilBuffer: false });
     this.hdr = flat(); this.shaft = flat(); this.ao = q.ao ? [0, 1].map(() => { const t = flat(THREE.HalfFloatType, THREE.RGFormat); return t; }) : [];
     this.bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.2, 0.7, 1.05); this.resize();
   }

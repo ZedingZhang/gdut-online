@@ -1,5 +1,6 @@
 // 室内房间：每间都是独立场景，实现 Space 接口，角色和镜头可直接复用。
 import * as THREE from 'three';
+import { NEAR_SHADOW } from '../engine/layers';
 import { Collider, Surf, type Space } from '../world/campus';
 import { Mesher } from '../world/geo';
 import * as T from '../engine/textures';
@@ -36,6 +37,7 @@ export class Room implements Space {
     this.r = makeRng(seed); const s = this.scene; s.background = new THREE.Color(0x20242a); s.add(this.hemi, this.sun, this.sun.target);
     this.lamps = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6e6, emissiveIntensity: 1.6 }); this.windowMat = new THREE.MeshBasicMaterial({ color: 0xbfe0ff });
     const sh = this.sun.shadow; this.sun.castShadow = true; sh.mapSize.set(2048, 2048); sh.bias = -0.0006; sh.normalBias = 0.03; const c = sh.camera; c.left = c.bottom = -17; c.right = c.top = 17; c.near = 1; c.far = 60;
+    c.layers.enable(NEAR_SHADOW);
     ({ class: () => this.classroom(false), hall: () => this.classroom(true), library: () => this.library(), canteen: () => this.canteen(), dorm: () => this.dorm() })[kind]();
     s.add(this.kit.mesh()); const bt = new THREE.MeshBasicMaterial({ map: blobTex(), transparent: true, depthWrite: false, opacity: 0.55 }), im = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), bt, Math.max(1, this.blobs.length)); im.count = this.blobs.length; this.blobs.forEach((m, i) => im.setMatrixAt(i, m)); im.frustumCulled = false; im.renderOrder = 1; s.add(im);
   }

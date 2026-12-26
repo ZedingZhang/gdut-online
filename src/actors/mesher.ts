@@ -5,7 +5,7 @@ export type V3 = [number, number, number];
 /** 骨骼 a, 骨骼 b, a→b 权重；可选第三根骨骼及其权重 */
 export type W = [number, number, number?, number?, number?];
 /** 材质种类，着色器按它区分质感 */
-export const K = { skin: 0, cloth: 1, hair: 2, hard: 3, camo: 4, glint: 5, metal: 6 } as const;
+export const K = { skin: 0, cloth: 1, hair: 2, hard: 3, camo: 4, iris: 5, metal: 6 } as const;
 export type Lod = 0 | 1 | 2;
 export interface Ring {
   c: V3; rx: number; /** 前半深度 */ rz: number; /** 后半深度，缺省同前 */ rb?: number; w: W; col: number;
@@ -21,7 +21,7 @@ export class Mesher {
   pos: number[] = []; col: number[] = []; si: number[] = []; sw: number[] = []; idx: number[] = []; kinds: number[] = [];
   /** 后续顶点的材质种类 */ kind: number = K.cloth;
   private c = new THREE.Color(); private welds: { a: [number, number]; b: [number, number]; r: number }[] = [];
-  constructor(readonly lod: Lod) {}
+  constructor(readonly lod: Lod, readonly closeUp = lod === 0, readonly shadowOnly = false) {}
   get mark() { return this.pos.length / 3; }
   vert(x: number, y: number, z: number, w: W, col: number | THREE.Color) {
     const c = typeof col === 'number' ? this.c.set(col) : col, t = w[2] ?? 0, t2 = w[4] ?? 0;
@@ -71,13 +71,39 @@ export class Mesher {
   weld(a: [number, number], b: [number, number], r: number) { if (!this.lod) this.welds.push({ a, b, r }); }
 
   build(): THREE.BufferGeometry {
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3)); g.setAttribute('kind', new THREE.Float32BufferAttribute(this.kinds, 1)); g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4)); g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4)); g.setIndex(this.idx); g.computeVertexNormals(); this.seams(g); for (const w of this.welds) this.blend(g, w.a, w.b, w.r); return g;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4));
+    g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4));
+    g.setIndex(this.idx);
+    if (this.shadowOnly) return g;
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('kind', new THREE.Float32BufferAttribute(this.kinds, 1));
+    g.computeVertexNormals(); this.seams(g);
+    for (const w of this.welds) this.blend(g, w.a, w.b, w.r);
+    return g;
   }
   /** 合并同位置顶点的法线，消除接缝 */
   private seams(g: THREE.BufferGeometry) {
-    const p = g.attributes.position, n = g.attributes.normal, map = new Map<string, number[]>();
-    for (let i = 0; i < p.count; i++) { const k = `${Math.round(p.getX(i) * 4000)},${Math.round(p.getY(i) * 4000)},${Math.round(p.getZ(i) * 4000)}`, a = map.get(k); if (a) a.push(i); else map.set(k, [i]); }
-    const v = new THREE.Vector3(), s = new THREE.Vector3(); for (const a of map.values()) { if (a.length < 2) continue; s.set(0, 0, 0); for (const i of a) s.add(v.fromBufferAttribute(n, i)); s.normalize(); for (const i of a) if (v.fromBufferAttribute(n, i).dot(s) > 0.3) n.setXYZ(i, s.x, s.y, s.z); }
+    const p = g.attributes.position, n = g.attributes.normal;
+    // 每轴以 0.25 mm 量化。人物在局部 ±4 m 内，三个 15 位整数可无损放进一个 JS number。
+    // 单独的顶点不分配数组，重复点以索引串联，0 作为链尾。
+    const heads = new Map<number, number>(), next = new Uint32Array(p.count);
+    for (let i = 0; i < p.count; i++) {
+      const x = Math.round(p.getX(i) * 4000), y = Math.round(p.getY(i) * 4000), z = Math.round(p.getZ(i) * 4000);
+      const key = (x * 32768 + y) * 32768 + z;
+      next[i] = heads.get(key) ?? 0; heads.set(key, i + 1);
+    }
+    const v = new THREE.Vector3(), s = new THREE.Vector3();
+    for (const head of heads.values()) {
+      if (!next[head - 1]) continue;
+      s.set(0, 0, 0);
+      for (let i = head - 1; i >= 0; i = next[i] - 1) s.add(v.fromBufferAttribute(n, i));
+      s.normalize();
+      for (let i = head - 1; i >= 0; i = next[i] - 1) {
+        if (v.fromBufferAttribute(n, i).dot(s) > 0.3) n.setXYZ(i, s.x, s.y, s.z);
+      }
+    }
   }
   private blend(g: THREE.BufferGeometry, A: [number, number], B: [number, number], r: number) {
     const p = g.attributes.position, n = g.attributes.normal, out: number[] = [];

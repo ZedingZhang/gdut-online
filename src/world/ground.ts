@@ -1,7 +1,8 @@
-// 地面：所有铺装都画在 y=0 的同一平面上，按 renderOrder 逐层覆盖（画家算法），因此远处也不会闪面。
+// 地面：铺装都在 y=0。建筑之后，从标线到草地只着色最上层，避免反复覆盖和远处闪面。
 import * as THREE from 'three';
 import type { Campus, Poly, Ring } from './campus';
 import { Mesher } from './geo';
+import { spatialMesh } from './visibility';
 import * as T from '../engine/textures';
 import type { Water } from './water';
 
@@ -16,7 +17,10 @@ float puddle(vec2 p){ return smoothstep(.48, .72, gn(p * .33) * .7 + gn(p * 1.1)
 function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: number; uniforms: GroundUniforms; overlay?: boolean; ns?: number }): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ map: p.map, normalMap: p.normalMap ?? null, color: o.color ?? 0xffffff, roughness: o.rough ?? 0.95, metalness: 0 });
   if (p.normalMap) m.normalScale.set(o.ns ?? 0.7, o.ns ?? 0.7);
-  if (o.overlay) { m.depthTest = false; m.depthWrite = false; }
+  if (o.overlay) {
+    m.stencilWrite = true; m.stencilRef = 1; m.stencilFunc = THREE.NotEqualStencilFunc;
+    m.stencilZPass = THREE.ReplaceStencilOp;
+  }
   const mac = (o.macro ?? 0.25).toFixed(3), soft = p === T.grassTex() || p === T.forestTex() || p === T.turfTex(); // 草地渗水，不积水
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, o.uniforms);
@@ -104,8 +108,8 @@ export function obb(r: Ring): { cx: number; cz: number; ax: number; az: number; 
 export interface Court { sport: string; x: number; z: number; ax: number; az: number; L: number; W: number }
 
 export function buildGround(c: Campus, uniforms: GroundUniforms): { group: THREE.Group; courts: Court[] } {
-  const group = new THREE.Group(); let order = -100;
-  const add = (m: Mesher, mat: THREE.Material) => { if (!m.count) return; const me = new THREE.Mesh(m.build(), mat); me.receiveShadow = true; me.renderOrder = order++; me.matrixAutoUpdate = false; me.frustumCulled = false; group.add(me); };
+  const group = new THREE.Group(); let order = 8;
+  const add = (m: Mesher, mat: THREE.Material) => { if (!m.count) return; const me = spatialMesh(m, mat, 1); me.receiveShadow = true; me.renderOrder = order; order -= 0.125; me.matrixAutoUpdate = false; group.add(me); };
   const S = (p: T.Pbr, o: Partial<Parameters<typeof surfaceMat>[1]> = {}) => surfaceMat(p, { uniforms, overlay: true, ...o });
   const [x0, z0, x1, z1] = c.bounds;
 
@@ -113,7 +117,7 @@ export function buildGround(c: Campus, uniforms: GroundUniforms): { group: THREE
   const base = new Mesher(); for (const p of c.ground) base.flat(p, 0, 4);
   const far = 4200, bx0 = x0 - 160, bz0 = z0 - 160, bx1 = x1 + 160, bz1 = z1 + 160;
   for (const [a, b, d, e] of [[-far, -far, far, bz0], [-far, bz1, far, far], [-far, bz0, bx0, bz1], [bx1, bz0, far, bz1]]) base.flat([Float32Array.of(a, b, d, b, d, e, a, e)], 0, 4);
-  add(base, S(T.grassTex(), { color: 0xdad6c4, overlay: false, macro: 0.3 }));
+  add(base, S(T.grassTex(), { color: 0xdad6c4, macro: 0.3 }));
 
   const areaMesh = (k: string, s: number) => { const m = new Mesher(); for (const a of c.areas) if (a.kind === k) for (const p of a.polys) m.flat(p, 0, s); return m; };
   add(areaMesh('grass', 4), S(T.grassTex(), { color: 0xd2dcc0, macro: 0.22 }));

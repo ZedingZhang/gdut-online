@@ -5,6 +5,13 @@ import { Human, humanMaterial, strideOf, type Action } from './humanoid';
 import { NEAR_SHADOW } from '../engine/layers';
 import { AXLES, CRANK, bikeLodGeometry, bikeMaterial, riderParts } from './bike';
 
+/** 投影只读位置与骨骼权重。统一属性后，路人和剧情角色共用同一套骨骼深度着色器。 */
+export function shadowGeometry(source: THREE.BufferGeometry) {
+  const shape = new THREE.BufferGeometry().setIndex(source.index);
+  for (const key of ['position', 'skinIndex', 'skinWeight']) shape.setAttribute(key, source.getAttribute(key));
+  return shape;
+}
+
 export const CLIP = { walk: 0, run: 1, umbrella: 2, phone: 3, ride: 4 } as const;
 const FRAMES = 32, BONES = 17, SPEC: [Action, number, 0 | 1][] = [['move', 1.4, 0], ['move', 3.4, 0], ['move', 1.4, 1], ['phone', 1.4, 0], ['ride', 4, 0]];
 
@@ -54,8 +61,8 @@ export class CrowdMesh {
     });
     // 每种中景衣着使用对应的远景轮廓投影，复用已有顶点缓冲、实例变换和动作相位。
     this.shadows = far.map((g, k) => {
-      const shape = new THREE.BufferGeometry().setIndex(g.index);
-      for (const key of ['position', 'skinIndex', 'skinWeight']) shape.setAttribute(key, g.getAttribute(key));
+      const shape = shadowGeometry(g);
+      // 实例化的中景投影还需读取烘焙好的动画相位。
       shape.setAttribute('anim', this.anim[k]);
       const m = setup(new THREE.InstancedMesh(shape, mat, 0));
       m.instanceMatrix = this.body[k].instanceMatrix;
