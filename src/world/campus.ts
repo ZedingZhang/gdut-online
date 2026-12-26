@@ -51,22 +51,28 @@ export class Collider {
   private put(g: Map<number, number[]>, k: number, i: number) { const a = g.get(k); if (a) a.push(i); else g.set(k, [i]); }
   addSeg(x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, see = false) {
     const i = this.segs.length; this.segs.push(x0, z0, x1, z1, y0, y1); this.see.push(see);
-    const L = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.ceil(L / 4)); let last = -1;
-    for (let k = 0; k <= n; k++) {
-      const key = this.key(Math.floor((x0 + ((x1 - x0) * k) / n) / CELL), Math.floor((z0 + ((z1 - z0) * k) / n) / CELL));
-      if (key !== last) { const a = this.gs.get(key); if (!a || a[a.length - 1] !== i) this.put(this.gs, key, i); last = key; }
+    // 按网格列裁剪，登记穿过的每个格子。等距采样会漏掉只擦过格角的斜墙。
+    if (x0 > x1) { [x0, x1] = [x1, x0]; [z0, z1] = [z1, z0]; }
+    for (let cx = Math.floor(x0 / CELL); cx <= Math.floor(x1 / CELL); cx++) {
+      const a = x0 === x1 ? z0 : z0 + (z1 - z0) * clamp((cx * CELL - x0) / (x1 - x0));
+      const b = x0 === x1 ? z1 : z0 + (z1 - z0) * clamp(((cx + 1) * CELL - x0) / (x1 - x0));
+      for (let cz = Math.floor(Math.min(a, b) / CELL); cz <= Math.floor(Math.max(a, b) / CELL); cz++) this.put(this.gs, this.key(cx, cz), i);
     }
   }
   addRing(r: Ring, y0: number, y1: number) { for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) this.addSeg(r[j], r[j + 1], r[i], r[i + 1], y0, y1); }
   addLine(r: Ring, y0: number, y1: number, see = false) { for (let i = 2; i < r.length; i += 2) this.addSeg(r[i - 2], r[i - 1], r[i], r[i + 1], y0, y1, see); }
-  addCircle(x: number, z: number, r: number, y1 = 3) { const i = this.circ.length; this.circ.push(x, z, r, y1); this.put(this.gc, this.key(Math.floor(x / CELL), Math.floor(z / CELL)), i); }
+  addCircle(x: number, z: number, r: number, y1 = 3) {
+    const i = this.circ.length; this.circ.push(x, z, r, y1);
+    for (let cx = Math.floor((x - r) / CELL); cx <= Math.floor((x + r) / CELL); cx++)
+      for (let cz = Math.floor((z - r) / CELL); cz <= Math.floor((z + r) / CELL); cz++) this.put(this.gc, this.key(cx, cz), i);
+  }
 
   /** 把半径 r 的圆柱推出所有障碍，返回是否发生碰撞 */
   resolve(p: { x: number; z: number }, y: number, r: number): boolean {
     let hit = false;
     for (let it = 0; it < 4; it++) {
       let moved = false;
-      const cx0 = Math.floor((p.x - r - 0.5) / CELL), cx1 = Math.floor((p.x + r + 0.5) / CELL), cz0 = Math.floor((p.z - r - 0.5) / CELL), cz1 = Math.floor((p.z + r + 0.5) / CELL);
+      const cx0 = Math.floor((p.x - r) / CELL), cx1 = Math.floor((p.x + r) / CELL), cz0 = Math.floor((p.z - r) / CELL), cz1 = Math.floor((p.z + r) / CELL);
       for (let cx = cx0; cx <= cx1; cx++) for (let cz = cz0; cz <= cz1; cz++) {
         const k = this.key(cx, cz), sl = this.gs.get(k), cl = this.gc.get(k), s = this.segs, c = this.circ;
         if (sl) for (const i of sl) {
@@ -83,20 +89,33 @@ export class Collider {
         if (cl) for (const i of cl) {
           if (y > c[i + 3]) continue;
           const ox = p.x - c[i], oz = p.z - c[i + 1], R = r + c[i + 2], d2 = ox * ox + oz * oz;
-          if (d2 < R * R) { const d = Math.sqrt(d2) || 1e-3; p.x += (ox / d) * (R - d + 1e-4); p.z += (oz / d) * (R - d + 1e-4); moved = hit = true; }
+          if (d2 < R * R) {
+            const d = Math.sqrt(d2);
+            if (d < 1e-6) p.x = c[i] + R + 1e-4;
+            else { p.x += (ox / d) * (R - d + 1e-4); p.z += (oz / d) * (R - d + 1e-4); }
+            moved = hit = true;
+          }
         }
       }
       if (!moved) break;
     }
     return hit;
   }
-  /** 从 a 到 b 的首个墙面交点参数 t（0..1，无遮挡为 1） */
+  /** 从 a 到 b 的首个墙面或柱体交点参数 t（0..1，无遮挡为 1） */
   ray(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
     let best = 1;
-    const s = this.segs, rx = bx - ax, rz = bz - az;
+    const s = this.segs, rx = bx - ax, rz = bz - az, len2 = rx * rx + rz * rz;
     for (let cx = Math.floor(Math.min(ax, bx) / CELL); cx <= Math.floor(Math.max(ax, bx) / CELL); cx++)
       for (let cz = Math.floor(Math.min(az, bz) / CELL); cz <= Math.floor(Math.max(az, bz) / CELL); cz++) {
-        const sl = this.gs.get(this.key(cx, cz)); if (!sl) continue;
+        const key = this.key(cx, cz), cl = this.gc.get(key), c = this.circ;
+        if (cl && len2 > 1e-8) for (const i of cl) {
+          const dx = c[i] - ax, dz = c[i + 1] - az, dot = dx * rx + dz * rz;
+          const disc = dot * dot - len2 * (dx * dx + dz * dz - c[i + 2] ** 2);
+          if (disc < 0 || dot <= 0) continue;
+          const t = Math.max(0, (dot - Math.sqrt(disc)) / len2);
+          if (t < best && ay + (by - ay) * t <= c[i + 3]) best = t;
+        }
+        const sl = this.gs.get(key); if (!sl) continue;
         for (const i of sl) {
           if (this.see[i / 6]) continue;
           const sx = s[i + 2] - s[i], sz = s[i + 3] - s[i + 1], den = rx * sz - rz * sx; if (Math.abs(den) < 1e-9) continue;
@@ -186,10 +205,10 @@ export class Campus implements Space {
     const c = this.collider;
     for (const b of this.buildings) for (const s of b.slabs) for (const p of s.polys) for (const r of p) c.addRing(r, s.y0, s.y1);
     for (const b of this.buildings) for (const d of b.doors) c.addSeg(d.x + d.nz * 1.4 + d.nx * 0.25, d.z - d.nx * 1.4 + d.nz * 0.25, d.x - d.nz * 1.4 + d.nx * 0.25, d.z + d.nx * 1.4 + d.nz * 0.25, d.y - 0.1, d.y + 2.8); // 门扇突出墙面，别让镜头钻进去
-    for (const b of this.banks) c.addLine(b.p, -3, 1.05, true);
-    for (const d of this.decks) for (const r of d.rails) c.addLine(r, d.y - 0.3, d.y + 1.1, true);
+    for (const b of this.banks) c.addLine(b.p, -3, 1.25, true); // 跳跃最高点也不能越过湖岸
+    for (const d of this.decks) for (const r of d.rails) c.addLine(r, d.y - 0.3, d.y + 1.25, true);
     for (const [x, z, y] of this.columns) c.addCircle(x, z, 0.26, y - 0.6);
-    for (const [x, z, k, s] of this.trees) c.addCircle(x, z, (k === 1 ? 0.55 : 0.24) * s, 3);
+    for (const [x, z, k, s] of this.trees) c.addCircle(x, z, (k === 1 ? 0.55 : 0.24) * s, this.hillAt(x, z) + (k === 2 ? 8 : 3) * s);
     for (const s of this.stairs) {
       const base = Math.min(...s.y);
       for (let i = 2; i < s.pts.length; i += 2) {

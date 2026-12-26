@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { Campus } from './campus';
 import { Mesher } from './geo';
 import * as T from '../engine/textures';
+import { smooth } from '../util/math';
 
 /** 离岸距离图：沿岸线叠画由宽到窄的描边，越靠岸越亮，水色据此由深变浅 */
 function shoreMap(c: Campus): THREE.Texture {
@@ -15,12 +16,24 @@ export const WATER_Y = -0.75;
 export class Water {
   group = new THREE.Group(); mesh: THREE.Mesh; reflect = true;
   readonly mat: THREE.ShaderMaterial;
-  private rt: THREE.WebGLRenderTarget; private cam = new THREE.PerspectiveCamera(); private texM = new THREE.Matrix4();
-  private box = new THREE.Box3(); private boxes: THREE.Box3[] = [];
-  hide: THREE.Object3D[] = [];
+  private rt = new THREE.WebGLRenderTarget(960, 540, { type: THREE.HalfFloatType });
+  private cam = new THREE.PerspectiveCamera(); private texM = new THREE.Matrix4();
+  private frustum = new THREE.Frustum(); private vp = new THREE.Matrix4(); private boxes: THREE.Box3[] = [];
+  private query: WebGLQuery | null = null;
+  private testing = false; private pending = false; private occluded = false; private near = false;
+  private lastUpdate = -Infinity;
+  private lastPosition = new THREE.Vector3();
+  private lastRotation = new THREE.Quaternion();
+  private direction = new THREE.Vector3();
+  private clip = new THREE.Plane();
+  private clipV = new THREE.Vector4();
+  private corner = new THREE.Vector4();
+  readonly puddles = {
+    tMirror: { value: this.rt.texture }, uMirrorVP: { value: this.texM },
+    uMirrorY: { value: WATER_Y }, uMirror: { value: 0 }, uRain: { value: 0 }, uTime: { value: 0 },
+  };
 
-  constructor(c: Campus, uniforms: { uWet: { value: number } }) {
-    this.rt = new THREE.WebGLRenderTarget(960, 540, { type: THREE.HalfFloatType, samples: 0 });
+  constructor(c: Campus, private wet: { uWet: { value: number } }) {
     const m = new Mesher(); for (const p of c.water) { m.flat(p, WATER_Y, 1); const b = new THREE.Box3(); for (let i = 0; i < p[0].length; i += 2) b.expandByPoint(new THREE.Vector3(p[0][i], WATER_Y, p[0][i + 1])); this.boxes.push(b); }
     this.mat = new THREE.ShaderMaterial({
       uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { tRef: { value: null }, tNor: { value: null }, uTexM: { value: this.texM }, uTime: { value: 0 }, uSun: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color() }, uDeep: { value: new THREE.Color(0x16302b) }, uShallow: { value: new THREE.Color(0x6b7350) }, tShore: { value: null }, uBox: { value: new THREE.Vector4() }, uSky: { value: new THREE.Color() }, uTop: { value: new THREE.Color() }, uRef: { value: 1 }, uRain: { value: 0 } }]),
@@ -40,11 +53,16 @@ export class Water {
           vec3 V = normalize(cameraPosition - vW); float dist = length(cameraPosition - vW);
           vec3 n1 = texture2D(tNor, vW.xz * .055 + vec2(uTime*.010, uTime*.006)).xyz * 2. - 1., n2 = texture2D(tNor, vW.xz * .16 - vec2(uTime*.018, -uTime*.012)).xyz * 2. - 1., n3 = texture2D(tNor, vW.xz * .011 + uTime*.002).xyz*2.-1.;
           vec3 n4 = texture2D(tNor, vW.xz * .43 + vec2(-uTime*.035, uTime*.028)).xyz * 2. - 1.; float gust = smoothstep(-.35, .45, n3.x + n3.y), near = smoothstep(60., 6., dist); // 阵风吹过的水面更皱
-          vec2 dn = (n1.xy * .55 + n2.xy * .5 + n4.xy * .42 * near) * mix(.45, 1.35, gust) + n3.xy * .3 + drops(vW.xz * 1.6) * uRain * smoothstep(40., 5., dist);
+          vec2 dn = (n1.xy * .55 + n2.xy * .5 + n4.xy * .42 * near) * mix(.45, 1.35, gust) + n3.xy * .3;
+          if (uRain > .01 && dist < 40.) dn += drops(vW.xz * 1.6) * uRain * (1. - smoothstep(5., 40., dist));
           vec3 N = normalize(vec3(dn.x, mix(3.4, 5.88, uRef), dn.y)); // 没有倒影时靠更明显的波纹撑住水感
           float F = .02 + .98 * pow(1. - max(dot(N, V), 0.), 5.), shore = texture2D(tShore, (vW.xz - uBox.xy) / uBox.zw).r;
-          vec2 uv = vR.xy / vR.w + dn * vec2(.018, .040); // 倒影沿视线方向拉得更长
-          vec2 su = vec2(.0012, .0045) * (1. + gust); vec3 ref = mix(mix(uSky, uTop, smoothstep(.05, .75, reflect(-V, N).y)) * 1.25, (texture2D(tRef, clamp(uv, .002, .998)).rgb * 2. + texture2D(tRef, clamp(uv + su, .002, .998)).rgb + texture2D(tRef, clamp(uv - su, .002, .998)).rgb) * .25, uRef);
+          vec3 ref = mix(uSky, uTop, smoothstep(.05, .75, reflect(-V, N).y)) * 1.25;
+          if (uRef > .5) {
+            vec2 uv = vR.xy / max(vR.w, .001) + dn * vec2(.018, .040);
+            vec2 su = vec2(.0012, .0045) * (1. + gust);
+            ref = (texture2D(tRef, clamp(uv, .002, .998)).rgb * 2. + texture2D(tRef, clamp(uv + su, .002, .998)).rgb + texture2D(tRef, clamp(uv - su, .002, .998)).rgb) * .25;
+          }
           F = mix(max(F, .16), F, uRef); float light = dot(uSunCol, vec3(.3333)) * .30 * max(uSun.y, 0.) + dot(uSky, vec3(.3333)) * .55 + .003, ca = pow(1. - abs(n1.x + n2.y), 6.) * shore;
           vec3 body = mix(uDeep, uShallow, clamp(shore * .85 + .12 * n3.x, 0., 1.)) * light * (1. + ca * .8 * uSun.y) * mix(vec3(1.), normalize(uSunCol + .01) * 1.732, .35);
           vec3 H = normalize(V + uSun), G = normalize(vec3(dn.x*.20,1.,dn.y*.20)); float ndh = max(dot(G, H), 0.), sp = pow(ndh, 900.) * 5. + pow(ndh, 90.) * .10;
@@ -56,6 +74,24 @@ export class Water {
     });
     this.mat.uniforms.tRef.value = this.rt.texture; const [bx0, bz0, bx1, bz1] = c.bounds; this.mat.uniforms.tShore.value = shoreMap(c); (this.mat.uniforms.uBox.value as THREE.Vector4).set(bx0, bz0, bx1 - bx0, bz1 - bz0); this.mat.uniforms.tNor.value = T.waterNormals(); this.mat.uniforms.uTexM.value = this.texM;
     this.mesh = new THREE.Mesh(m.build(), this.mat); this.mesh.frustumCulled = false; this.group.add(this.mesh);
+    // 在不透明建筑、地面之后测试真实水面。只读取已返回的结果，不等待 GPU。
+    this.mesh.renderOrder = 10;
+    this.mesh.onBeforeRender = (r) => {
+      if (!this.near || this.pending) return;
+      const gl = r.getContext() as WebGL2RenderingContext;
+      this.query ??= gl.createQuery();
+      if (this.query) {
+        gl.beginQuery(gl.ANY_SAMPLES_PASSED, this.query);
+        this.testing = true;
+      }
+    };
+    this.mesh.onAfterRender = (r) => {
+      if (!this.testing) return;
+      const gl = r.getContext() as WebGL2RenderingContext;
+      gl.endQuery(gl.ANY_SAMPLES_PASSED);
+      this.testing = false;
+      this.pending = true;
+    };
 
     const wall = new Mesher(), cap = new Mesher();
     const rail = new Mesher(), post = new Mesher();
@@ -74,30 +110,62 @@ export class Water {
     const con = new THREE.MeshStandardMaterial({ map: T.concreteTex().map, color: 0xd8d2c6, roughness: 0.85 });
     const rm = new THREE.MeshStandardMaterial({ map: T.railTex(), alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.5, metalness: 0.3 });
     for (const [g, mt, sh] of [[wall, stone, false], [cap, con, false], [rail, rm, true], [post, con, true]] as const) { if (!g.count) continue; const me = new THREE.Mesh(g.build(), mt); me.receiveShadow = true; me.castShadow = sh; this.group.add(me); }
-    void uniforms;
   }
-  setSize(w: number, h: number) { this.rt.setSize(Math.max(64, w >> 1), Math.max(64, h >> 1)); }
+  setSize(w: number, h: number) {
+    this.rt.setSize(Math.max(64, w >> 1), Math.max(64, h >> 1));
+    this.lastUpdate = -Infinity;
+  }
 
-  /** 渲染倒影。水面在视野内才做 */
+  /** 湖面和路面积水共用一次镜像渲染，湖面优先。 */
   update(r: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, time: number) {
-    this.mat.uniforms.uTime.value = time;
-    const fr = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    const near = this.boxes.some((b) => b.distanceToPoint(camera.position) < 300 && fr.intersectsBox(this.box.copy(b)));
-    this.mat.uniforms.uRef.value = near && this.reflect ? 1 : 0;
-    if (!near || !this.reflect) return;
-    const v = this.cam, h = camera.position.y - WATER_Y; if (h < 0.1) return;
-    v.copy(camera, false); v.far = 900; v.layers.set(1);
+    const u = this.puddles;
+    u.uTime.value = this.mat.uniforms.uTime.value = time;
+    u.uRain.value = this.mat.uniforms.uRain.value;
+    const gl = r.getContext() as WebGL2RenderingContext;
+    if (this.pending && this.query && gl.getQueryParameter(this.query, gl.QUERY_RESULT_AVAILABLE)) {
+      this.occluded = !gl.getQueryParameter(this.query, gl.QUERY_RESULT);
+      this.pending = false;
+    }
+    const fr = this.frustum.setFromProjectionMatrix(this.vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    this.near = this.reflect && camera.position.y > WATER_Y + 0.1 && this.boxes.some((b) => b.distanceToPoint(camera.position) < 300 && fr.intersectsBox(b));
+    if (!this.near) this.occluded = false;
+    const lake = this.near && !this.occluded;
+    this.mat.uniforms.uRef.value = lake ? 1 : 0;
+    u.uMirror.value = this.reflect ? smooth(0.2, 0.75, this.wet.uWet.value) : 0;
+    if (!lake && !u.uMirror.value) { this.lastUpdate = -Infinity; return; }
+    const plane = lake ? WATER_Y : 0, v = this.cam, h = camera.position.y - plane;
+    const age = time - this.lastUpdate;
+    // 静止时只低频刷新风吹树叶；转动镜头或改变焦距时立即刷新。
+    if (age >= 0 && age < 1 / 12 && u.uMirrorY.value === plane && camera.fov === v.fov &&
+        this.lastPosition.distanceToSquared(camera.position) < (lake ? 0.000225 : 0.0324) &&
+        Math.abs(this.lastRotation.dot(camera.quaternion)) > 0.999995) return;
+    this.lastUpdate = time;
+    this.lastPosition.copy(camera.position);
+    this.lastRotation.copy(camera.quaternion);
+    u.uMirrorY.value = plane;
+    v.copy(camera, false); v.layers.set(1);
     // 关于水平面镜像：位置取反，视线与上方向的 y 分量取反
-    const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y *= -1; const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion); up.y *= -1;
-    v.position.set(camera.position.x, WATER_Y - h, camera.position.z); v.up.copy(up); v.lookAt(v.position.clone().add(dir)); v.updateMatrixWorld(); v.projectionMatrix.copy(camera.projectionMatrix);
+    const dir = camera.getWorldDirection(this.direction);
+    dir.y *= -1;
+    v.up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    v.up.y *= -1;
+    v.position.set(camera.position.x, plane - h, camera.position.z);
+    v.lookAt(dir.add(v.position));
+    v.updateMatrixWorld();
     this.texM.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(v.projectionMatrix).multiply(v.matrixWorldInverse);
     // 斜裁剪近平面，水下部分不进入倒影
-    const pl = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(WATER_Y + 0.02)).applyMatrix4(v.matrixWorldInverse), cp = new THREE.Vector4(pl.normal.x, pl.normal.y, pl.normal.z, pl.constant), e = v.projectionMatrix.elements, q = new THREE.Vector4();
+    const pl = this.clip.setComponents(0, 1, 0, -(plane + 0.02)).applyMatrix4(v.matrixWorldInverse);
+    const cp = this.clipV.set(pl.normal.x, pl.normal.y, pl.normal.z, pl.constant), e = v.projectionMatrix.elements, q = this.corner;
     q.x = (Math.sign(cp.x) + e[8]) / e[0]; q.y = (Math.sign(cp.y) + e[9]) / e[5]; q.z = -1; q.w = (1 + e[10]) / e[14]; cp.multiplyScalar(2 / cp.dot(q));
     e[2] = cp.x; e[6] = cp.y; e[10] = cp.z + 1; e[14] = cp.w;
-    const vis = this.hide.map((o) => o.visible); this.hide.forEach((o) => (o.visible = false)); this.mesh.visible = false;
-    const sh = r.shadowMap.autoUpdate, old = r.getRenderTarget(); r.shadowMap.autoUpdate = false;
-    r.setRenderTarget(this.rt); r.clear(); r.render(scene, v); r.setRenderTarget(old); r.shadowMap.autoUpdate = sh;
-    this.mesh.visible = true; this.hide.forEach((o, i) => (o.visible = vis[i]));
+    const sh = r.shadowMap.autoUpdate, old = r.getRenderTarget();
+    r.shadowMap.autoUpdate = false;
+    this.mesh.visible = false;
+    try {
+      r.setRenderTarget(this.rt); r.render(scene, v);
+    } finally {
+      r.setRenderTarget(old); r.shadowMap.autoUpdate = sh;
+      this.mesh.visible = true;
+    }
   }
 }

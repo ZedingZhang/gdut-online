@@ -109,13 +109,13 @@ void main(){
 const quad = (fs: string, u: Record<string, unknown>, toneMapped = false) => new THREE.ShaderMaterial({ vertexShader: VS, fragmentShader: fs, uniforms: Object.fromEntries(Object.entries(u).map(([k, value]) => [k, { value }])), depthTest: false, depthWrite: false, toneMapped });
 
 export class Engine {
-  renderer: THREE.WebGLRenderer; camera = new THREE.PerspectiveCamera(58, 1, 0.08, 6000); quality: Quality = 'high';
+  renderer: THREE.WebGLRenderer; camera = new THREE.PerspectiveCamera(58, 1, 0.08, 6000);
   private rt!: THREE.WebGLRenderTarget; private hdr!: THREE.WebGLRenderTarget; private ao: THREE.WebGLRenderTarget[] = []; private shaft!: THREE.WebGLRenderTarget; private bloom!: UnrealBloomPass; private fsq = new FullScreenQuad();
-  private nf = new THREE.Vector2(); private tan = new THREE.Vector2(); private px = new THREE.Vector2(); private aoPx = new THREE.Vector2(); private sunUV = new THREE.Vector2(); private rot = new THREE.Matrix3(); private tmp = new THREE.Vector3();
+  private nf = new THREE.Vector2(); private tan = new THREE.Vector2(); private px = new THREE.Vector2(); private aoPx = new THREE.Vector2(); private sunUV = new THREE.Vector2(); private rot = new THREE.Matrix3(); private rotAxis = new THREE.Vector3(); private tmp = new THREE.Vector3();
   private mAO = quad(AO_FS, { tDepth: null, uNF: this.nf, uTan: this.tan, uPx: this.px }); private mBlur = quad(BLUR_FS, { tAO: null, uDir: new THREE.Vector2() }); private mShaft = quad(SHAFT_FS, { tScene: null, tDepth: null, uSunUV: this.sunUV, uAspect: 1 });
   private mComp = quad(COMP_FS, { tScene: null, tAO: null, tShaft: null, tDepth: null, uNF: this.nf, uTan: this.tan, uAO: 0, uShaft: 0, uScatter: 0, uMist: 0, uSun: new THREE.Vector3(), uSunCol: new THREE.Color(), uMistCol: new THREE.Color(), uCam: new THREE.Vector3(), uRot: this.rot });
   readonly grade = quad(FINAL_FS, { tDiffuse: null, uFade: 0, uSat: 1.05, uVig: 0.22, uSharp: 0.3, uPx: this.px }, true); onResize: (w: number, h: number) => void = () => {};
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, public quality: Quality = 'high') {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
     const r = this.renderer; r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.toneMapping = THREE.ACESFilmicToneMapping; r.info.autoReset = false; setAnisotropy(Math.min(16, r.capabilities.getMaxAnisotropy()));
     this.build(); addEventListener('resize', () => this.resize());
@@ -136,16 +136,19 @@ export class Engine {
   private pass(m: THREE.ShaderMaterial, to: THREE.WebGLRenderTarget | null) { this.renderer.setRenderTarget(to); this.fsq.material = m; this.fsq.render(this.renderer); }
   render(scene: THREE.Scene, exposure: number, night: number, atmo?: Atmo) {
     const r = this.renderer, q = QUALITY[this.quality], cam = this.camera, u = this.mComp.uniforms, depth = this.rt.depthTexture; r.info.reset(); r.toneMappingExposure = exposure;
-    r.setRenderTarget(this.rt); r.clear(); r.render(scene, cam);
+    r.setRenderTarget(this.rt); r.render(scene, cam);
     this.nf.set(cam.near, cam.far); this.tan.y = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2); this.tan.x = this.tan.y * cam.aspect; this.rot.setFromMatrix4(cam.matrixWorld);
     if (this.ao.length) {
       const [a, b] = this.ao, dir = this.mBlur.uniforms.uDir.value as THREE.Vector2; this.mAO.uniforms.tDepth.value = depth; this.pass(this.mAO, a);
       this.mBlur.uniforms.tAO.value = a.texture; dir.set(this.aoPx.x, 0); this.pass(this.mBlur, b); this.mBlur.uniforms.tAO.value = b.texture; dir.set(0, this.aoPx.y); this.pass(this.mBlur, a); u.tAO.value = a.texture;
     }
+    else u.tAO.value = null;
     u.uAO.value = this.ao.length ? 0.92 : 0; let shaft = 0;
     if (atmo && q.shafts && atmo.shaft > 0.01) { // 太阳在镜头前方时才算光束
-      const p = this.tmp.copy(atmo.sun).multiplyScalar(1000).add(cam.position).project(cam), facing = atmo.sun.dot(cam.getWorldDirection(new THREE.Vector3())), edge = THREE.MathUtils.smoothstep(1.7 - Math.max(Math.abs(p.x), Math.abs(p.y)), 0, 0.7);
+      this.rotAxis.setFromMatrixColumn(cam.matrixWorld, 2);
+      const p = this.tmp.copy(atmo.sun).multiplyScalar(1000).add(cam.position).project(cam), facing = -atmo.sun.dot(this.rotAxis), edge = THREE.MathUtils.smoothstep(1.7 - Math.max(Math.abs(p.x), Math.abs(p.y)), 0, 0.7);
       shaft = facing > 0.1 ? atmo.shaft * edge : 0; if (shaft > 0.01) { this.sunUV.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5); const s = this.mShaft.uniforms; s.tScene.value = this.rt.texture; s.tDepth.value = depth; s.uAspect.value = cam.aspect; this.pass(this.mShaft, this.shaft); }
+      else shaft = 0;
     }
     u.tShaft.value = this.shaft.texture; u.uShaft.value = shaft; u.tScene.value = this.rt.texture; u.tDepth.value = depth; u.uScatter.value = atmo?.scatter ?? 0; u.uMist.value = atmo?.mist ?? 0; u.uCam.value.copy(cam.position);
     if (atmo) { u.uSun.value.copy(atmo.sun); u.uSunCol.value.copy(atmo.sunCol); u.uMistCol.value.copy(atmo.mistCol); }

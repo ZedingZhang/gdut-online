@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Human, humanMaterial, strideOf, type Action } from './humanoid';
-import { bikeLodGeometry } from './bike';
+import { bikeLodGeometry, bikeMaterial } from './bike';
 
 export const CLIP = { walk: 0, run: 1, umbrella: 2, phone: 3, ride: 4 } as const;
 const FRAMES = 32, BONES = 17, SPEC: [Action, number, 0 | 1][] = [['move', 1.4, 0], ['move', 3.4, 0], ['move', 1.4, 1], ['phone', 1.4, 0], ['ride', 4, 0]];
@@ -38,7 +38,7 @@ export class CrowdMesh {
     const setup = (m: THREE.InstancedMesh) => { m.count = 0; m.frustumCulled = false; m.castShadow = m.receiveShadow = true; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.group.add(m); return m; };
     this.anim = caps.map((n) => new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, n) * 2), 2).setUsage(THREE.DynamicDrawUsage) as THREE.InstancedBufferAttribute);
     this.body = geos.map((g, k) => { g.setAttribute('anim', this.anim[k]); const m = setup(new THREE.InstancedMesh(g, mat, Math.max(1, caps[k]))); m.customDepthMaterial = depth; if (k >= this.n) m.castShadow = false; return m; });
-    const bg = bikeLodGeometry(), bm = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.35 }); this.bikes = [0, 1].map((f) => { const m = setup(new THREE.InstancedMesh(bg, bm, total)); if (f) m.castShadow = false; return m; });
+    const bg = bikeLodGeometry(), bm = bikeMaterial(); this.bikes = [0, 1].map((f) => { const m = setup(new THREE.InstancedMesh(bg, bm, total)); if (f) m.castShadow = false; return m; });
     const tint = (g: THREE.BufferGeometry, v: number) => g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(v), 3));
     this.umb = setup(new THREE.InstancedMesh(mergeGeometries([tint(new THREE.ConeGeometry(0.58, 0.26, 8, 1, true).translate(0, 0.98, 0), 1), tint(new THREE.CylinderGeometry(0.009, 0.009, 0.85, 5).translate(0, 0.55, 0), 0.12)])!.translate(-0.2, 1.05, 0.16), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, side: THREE.DoubleSide }), total));
     for (const m of [...this.bikes, this.umb]) m.setColorAt(0, this.c.set(0xffffff));

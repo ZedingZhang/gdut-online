@@ -95,6 +95,17 @@ export const tileTex = () => memo('tile', () => {
   return { map: tex(c), normalMap: normalFrom(h, S, 0.7) };
 });
 export const stoneTex = () => pavers('stone', 5, 6, [hex('#8f8a80'), hex('#9c968a'), hex('#837d72')], hex('#4f4b44'), 91, 5);
+/** 整块暖灰色花岗岩，云纹和矿物颗粒使用不同尺度。 */
+export const graniteTex = () => memo('granite', () => {
+  const S = 512, cloud = fractal(S, 3, 6, 87), grain = fractal(S, 128, 3, 89, 0.8);
+  const c = paint(S, (i) => {
+    const fleck = grain[i] - 0.5, k = 176 + (cloud[i] - 0.5) * 66 + fleck * 110 + (fleck < -0.25 ? -53 : 0);
+    return [k + 5, k * 0.98, k * 0.91];
+  });
+  const map = tex(c), normalMap = normalFrom(grain, S, 0.42);
+  map.repeat.set(5, 0.76); normalMap.repeat.copy(map.repeat);
+  return { map, normalMap };
+});
 export const waterNormals = () => memo('water', () => { const S = 512, a = fractal(S, 8, 4, 95, 0.55); return { map: normalFrom(a, S, 5) }; }).map;
 
 /** 叶簇图集：左上阔叶、右上榕树、左下棕榈叶、右下紫荆花，每格 960px；右侧 128px 是树皮 */
@@ -143,15 +154,39 @@ export const railTex = () => memo('rail', () => {
 export const glowTex = () => memo('glow', () => { const c = canvas(128), g = c.getContext('2d')!, k = g.createRadialGradient(64, 64, 0, 64, 64, 64); k.addColorStop(0, 'rgba(255,255,255,1)'); k.addColorStop(0.25, 'rgba(255,255,255,.45)'); k.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = k; g.fillRect(0, 0, 128, 128); return { map: tex(c, false, false) }; }).map;
 
 export const FONT = '"Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif';
+/** 正反两行各占半张图，逐字排版，字体回退时字距也保持一致。 */
+export function gateLetters() {
+  const c = canvas(2048, 512), g = c.getContext('2d')!;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const [row, text] of ['广东工业大学', '团结勤奋求是创新'].entries()) {
+    const size = row ? 159 : 198, spacing = row ? 224 : 292;
+    g.font = `bold ${size}px "STXingkai", "Xingkai SC", "KaiTi", "STKaiti", ${FONT}`;
+    for (let i = 0; i < text.length; i++) {
+      const x = 1024 + (i - (text.length - 1) * 0.5) * spacing + (row ? (i % 2 ? -16 : 16) : 0);
+      const y = 128 + 256 * row;
+      g.fillStyle = '#5a1917'; g.fillText(text[i], x + 3, y + 5);
+      g.fillStyle = '#ed5b41'; g.fillText(text[i], x, y - 2);
+      g.fillStyle = '#b51520'; g.fillText(text[i], x, y);
+    }
+  }
+  return tex(c, true, false);
+}
 /** 招牌图集：把一批文字排进一张大贴图，返回每条的 uv 矩形和宽高比 */
 export function signAtlas(items: { text: string; bg: string; fg: string; sub?: string }[]): { tex: THREE.Texture; uv: { u0: number; v0: number; u1: number; v1: number; ar: number }[] } {
-  const W = 2048, RH = 96, c = canvas(W, 2048), g = c.getContext('2d')!; let x = 0, y = 0;
-  const uv = items.map((it) => {
-    g.font = `700 56px ${FONT}`; const w = Math.ceil(Math.max(g.measureText(it.text).width, it.sub ? it.sub.length * 11 : 0) + 56);
+  const W = 2048, RH = 96, c = canvas(W, 1), g = c.getContext('2d')!; let x = 0, y = 0;
+  g.font = `700 56px ${FONT}`;
+  const slots = items.map((it) => {
+    const w = Math.ceil(Math.max(g.measureText(it.text).width, it.sub ? it.sub.length * 11 : 0) + 56);
     if (x + w > W) { x = 0; y += RH + 4; }
+    const slot = { x, y, w }; x += w + 4; return slot;
+  });
+  c.height = y + RH;
+  const uv = items.map((it, i) => {
+    const { x, y, w } = slots[i];
+    g.font = `700 56px ${FONT}`;
     g.fillStyle = it.bg; g.fillRect(x, y, w, RH); g.fillStyle = it.fg; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillText(it.text, x + w / 2, y + (it.sub ? 38 : 51)); if (it.sub) { g.font = `500 18px ${FONT}`; g.globalAlpha = 0.8; g.fillText(it.sub, x + w / 2, y + 79); g.globalAlpha = 1; }
-    const o = { u0: x / W, u1: (x + w) / W, v0: 1 - (y + RH) / 2048, v1: 1 - y / 2048, ar: w / RH }; x += w + 4; return o;
+    return { u0: x / W, u1: (x + w) / W, v0: 1 - (y + RH) / c.height, v1: 1 - y / c.height, ar: w / RH };
   });
   return { tex: tex(c, true, false), uv };
 }

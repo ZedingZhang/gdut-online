@@ -49,6 +49,7 @@ function flows(hour: number, day: number): Flow[] {
 
 export class Crowd {
   group = new THREE.Group(); list: Walker[] = []; private hot: Record<Kind, { n: number; b: number }[]> = { dorm: [], teach: [], canteen: [], library: [] }; private rigs: Rig[] = []; private mesh: CrowdMesh; private cool = 0; private bindT = 0; private frustum = new THREE.Frustum(); private m4 = new THREE.Matrix4(); private n = 0; private rigN = 0; enabled = true; private frame = 0; private avoid: Avoid; private me: Body = { x: 0, y: 0, z: 0, yaw: 0, v: 0, speed: 0, mode: 'me', seed: -1, hello: 0, cap: 0, shift: 0, jam: 0, fixed: true };
+  private bounds = new THREE.Sphere();
   constructor(private c: Campus, private props: Props, max: number, rigMax: number) {
     const L = crowdLooks(), kind = (k: string): Kind | null => (k === 'eng' || k === 'teach' ? 'teach' : k === 'dorm' || k === 'canteen' || k === 'library' ? k : null);
     for (const b of c.buildings) { const k = kind(b.kind); if (!k || !b.campus) continue; for (const d of b.doors) { const x = d.x + d.nx * 1.5, z = d.z + d.nz * 1.5, n = c.nearestNode(x, z, d.y, 30), g = c.nearestNode(x, z, 0, 40); if (n >= 0) for (let i = b.kind === 'teach' ? 2 : 1; i > 0; i--) this.hot[k].push({ n, b: g >= 0 && c.gn[g * 3 + 1] < 0.8 ? g : -1 }); } }
@@ -139,7 +140,12 @@ export class Crowd {
       w.hello = Math.max(0, w.hello - dt); w.t += dt; const lod = d > 55 ? 3 : d > 32 ? 2 : 1;
       if (w.mode === 'bench') { const h = rig!.h; if (d < 60) { h.lookYaw = d < 4 ? clamp(Math.atan2(-dx, -dz) - w.yaw, -0.9, 0.9) : 0; h.update(dt, 0); } if (rain || hour > 22.5) this.off(w); continue; }
       if (w.mode === 'court') { const h = rig!.h, p = w.t % 4.2; h.action = p < 1 ? 'shoot' : p < 1.3 ? 'cheer' : 'move'; h.group.position.set(w.x, w.y, w.z); h.group.rotation.y = w.yaw; if (d < 70) h.update(dt, 0); if (rain || hour > 22.4) this.off(w); continue; }
-      const um = rain && w.mode === 'walk' && w.seed % 5 !== 0 && this.c.ceilingAt(w.x, w.z, w.y) === Infinity; if (um) this.mesh.addUmbrella(w.x, w.y, w.z, w.yaw, w.s, UMB[w.seed % UMB.length]); if (rig) rig.h.hold = um ? 1 : 0;
+      // 屏外仍按路线走、避让和推进动作，只省去实例提交。近景留出斜照时影子的余量。
+      const far = d > 58;
+      this.bounds.center.set(w.x, w.y + 1, w.z);
+      this.bounds.radius = far ? 1.9 : 18;
+      const visible = !!rig || this.frustum.intersectsSphere(this.bounds);
+      const um = visible && rain && w.mode === 'walk' && w.seed % 5 !== 0 && this.c.ceilingAt(w.x, w.z, w.y) === Infinity; if (um) this.mesh.addUmbrella(w.x, w.y, w.z, w.yaw, w.s, UMB[w.seed % UMB.length]); if (rig) rig.h.hold = um ? 1 : 0;
       if (w.hello > 0 && rig) { w.v = damp(w.v, 0, 10, dt); w.yaw = dampAngle(w.yaw, Math.atan2(-dx, -dz), 7, dt); rig.h.action = 'wave'; rig.h.update(dt, 0); rig.h.group.position.set(w.x, w.y, w.z); rig.h.group.rotation.y = w.yaw; if (w.hello - dt <= 0) rig.h.action = w.act; continue; }
       // 沿路线走，靠右；避开玩家
       const a = w.path[w.i - 1] * 3, b = w.path[w.i] * 3, sx = g[b] - g[a], sz = g[b + 2] - g[a + 2], L = Math.hypot(sx, sz) || 1, o = this.offset(w), steep = Math.abs(g[b + 1] - g[a + 1]) > 0.3; let tx = g[b] - (sz / L) * o - w.x, tz = g[b + 2] + (sx / L) * o - w.z; const tl = Math.hypot(tx, tz);
@@ -150,14 +156,14 @@ export class Crowd {
       const block = e < (w.mode === 'ride' ? 1.2 : 0.75) && -ex * Math.sin(w.yaw) - ez * Math.cos(w.yaw) > e * 0.7 && Math.abs(w.y - py) < 1.5 && w.jam < 2, /* 玩家挡在正前方才停；挡久了就绕 */ dir = Math.atan2(tx, tz); w.yaw = dampAngle(w.yaw, dir, w.mode === 'ride' ? 3.5 : 6, dt); { const to = block ? 0 : Math.min(w.cap, w.speed * (steep ? 0.75 : 1)); w.v = damp(w.v, to, to < w.v ? 9 : 2.5, dt); } w.x += Math.sin(w.yaw) * w.v * dt; w.z += Math.cos(w.yaw) * w.v * dt;
       if (steep || g[b + 1] > 0.8) { const l = ((w.x - g[a]) * -sz + (w.z - g[a + 2]) * sx) / L, over = l - clamp(l, -1.5, 1.5); w.x += (sz / L) * over; w.z -= (sx / L) * over; } // 楼梯和连廊上不会被挤出栏杆
       const t = clamp(((w.x - g[a]) * sx + (w.z - g[a + 2]) * sz) / (L * L)), yy = g[a + 1] + (g[b + 1] - g[a + 1]) * t; w.y = rig ? damp(w.y, this.c.heightAt(w.x, w.z, yy + 0.1), 14, dt) : damp(w.y, yy, 14, dt); if (Math.abs(w.y - yy) > 1.2) w.y = yy;
-      if (rig) { const h = rig.h; h.group.position.set(w.x, w.y, w.z); h.group.rotation.y = w.yaw; if (w.mode === 'ride') { h.pedal += w.v * dt * 1.35; rig.bike!.spin(w.v * dt, h.pedal); } if ((this.frame + w.seed) % lod === 0) h.update(dt * lod, w.v); }
-      else { const ride = w.mode === 'ride', far = d > 58; w.phase = (w.phase + (ride ? w.v * dt * 1.35 : (w.v / strideOf(w.v)) * Math.PI * 2 * dt)) % (Math.PI * 2); this.mesh.person(w.k, far, w.x, w.y, w.z, w.yaw, w.s, ride ? CLIP.ride : um ? CLIP.umbrella : w.v > 2.4 ? CLIP.run : w.act === 'phone' ? CLIP.phone : CLIP.walk, w.phase); if (ride) this.mesh.addBike(far, w.x, w.y, w.z, w.yaw, w.s, BIKES[w.seed % BIKES.length]); }
+      if (rig) { const h = rig.h; h.group.position.set(w.x, w.y, w.z); h.group.rotation.y = w.yaw; if (w.mode === 'ride') { const travel = w.v * dt / w.s; h.pedal += travel * 1.35; rig.bike!.spin(travel, h.pedal); } if ((this.frame + w.seed) % lod === 0) h.update(dt * lod, w.v); }
+      else { const ride = w.mode === 'ride'; w.phase = (w.phase + (ride ? w.v * dt * 1.35 / w.s : (w.v / strideOf(w.v)) * Math.PI * 2 * dt)) % (Math.PI * 2); if (!visible) continue; this.mesh.person(w.k, far, w.x, w.y, w.z, w.yaw, w.s, ride ? CLIP.ride : um ? CLIP.umbrella : w.v > 2.4 ? CLIP.run : w.act === 'phone' ? CLIP.phone : CLIP.walk, w.phase); if (ride) this.mesh.addBike(far, w.x, w.y, w.z, w.yaw, w.s, BIKES[w.seed % BIKES.length]); }
     }
     this.mesh.end(); this.frame++;
   }
   /** 离玩家最近、可以搭话的人 */
   nearest(x: number, y: number, z: number, r: number): Walker | null { let b: Walker | null = null, bd = r; for (const w of this.list) { if (w.mode === 'off' || w.mode === 'ride' || Math.abs(w.y - y) > 1.2) continue; const d = Math.hypot(w.x - x, w.z - z); if (d < bd) { bd = d; b = w; } } return b; }
-  collide(p: { x: number; z: number }, y: number, r: number, yaw: number, riding: boolean) { for (const w of this.list) { if (w.mode === 'off' || Math.abs(w.y - y) > 1.3) continue; const dx = p.x - w.x, dz = p.z - w.z, d = Math.hypot(dx, dz); if (d > 2) continue; if (riding) { pushRider(p, yaw, w); continue; } const R = r + 0.22; if (d < R && d > 1e-3) { p.x += (dx / d) * (R - d) * 0.5; p.z += (dz / d) * (R - d) * 0.5; } } }
+  collide(p: { x: number; z: number }, y: number, r: number, yaw: number, riding: boolean) { for (const w of this.list) { if (w.mode === 'off' || Math.abs(w.y - y) > 1.3) continue; const dx = p.x - w.x, dz = p.z - w.z; if (dx * dx + dz * dz > 4) continue; if (riding) { pushRider(p, yaw, w); continue; } const d = Math.hypot(dx, dz), R = r + 0.22; if (d < R && d > 1e-3) { p.x += (dx / d) * (R - d) * 0.5; p.z += (dz / d) * (R - d) * 0.5; } } }
 }
 export type { Walker };
 export const idleActs: Action[] = ['move', 'talk', 'phone'];

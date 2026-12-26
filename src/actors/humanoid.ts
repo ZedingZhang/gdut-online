@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { clamp, damp, lerp, pick, type Rng } from '../util/math';
 import { B, REST, type Look } from './figure';
+import { CRANK, HANDLE } from './bike';
 export { buildHumanGeometry, type Look } from './figure';
 
 export type Action = 'move' | 'sit' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'shoot' | 'read' | 'pet' | /* 课堂 */ 'raise' | 'nap' | 'write' | 'point' | 'list';
@@ -35,16 +36,47 @@ export function humanMaterial(plain = false) { // plain：给远处人群用，�
 }
 /** 走一整个步态周期前进的距离 */
 export const strideOf = (speed: number) => lerp(1.35, 3.0, clamp((speed - 2.4) / 2.2));
+// 骑姿的躯干角度固定。沿静止骨架把肩关节变换到车身坐标系，所有骑手共用。
+const RIDE = { y: 1.02, z: -0.17, root: 0.2, spine: 0.16, chest: 0.1 };
+const chestPitch = RIDE.root + RIDE.spine + RIDE.chest;
+function riderShoulder() {
+  const shoulder = new THREE.Vector3(0, RIDE.y, RIDE.z);
+  const axis = new THREE.Vector3(1, 0, 0);
+  for (const [bone, pitch] of [[B.spine, RIDE.root], [B.chest, RIDE.root + RIDE.spine], [B.armL, chestPitch]]) {
+    const [, x, y, z] = REST[bone];
+    shoulder.add(new THREE.Vector3(x, y, z).applyAxisAngle(axis, pitch));
+  }
+  return shoulder;
+}
+const shoulder = riderShoulder(), chestCos = Math.cos(chestPitch), chestSin = Math.sin(chestPitch);
+
 export class Human {
-  group = new THREE.Group(); mesh: THREE.SkinnedMesh; bones: THREE.Bone[] = []; action: Action = 'move'; phase = 0; private t = Math.random() * 20; private cur = new Float32Array(17 * 3); private tgt = new Float32Array(17 * 3); private py = 0.93; private pz = 0; pedal = 0; lookYaw = 0; lookPitch = 0; /** 由剧情驱动的人物的行走速度 */ pace = 0; air = 0; seatY = 0.46; /** 1 撑伞 2 双手抱箱子 */ hold: 0 | 1 | 2 = 0; /** 眨眼倒计时、眼皮开合、马尾摆动 */ private blinkT = 1 + Math.random() * 4; private lid = 1; private tx = 0; private tz = 0;
+  group = new THREE.Group(); mesh: THREE.SkinnedMesh; bones: THREE.Bone[] = []; action: Action = 'move'; phase = 0; private t = Math.random() * 20; private cur = new Float32Array(17 * 3); private tgt = new Float32Array(17 * 3); private py = 0.93; private pz = 0; pedal = 0; steer = 0; lookYaw = 0; lookPitch = 0; /** 由剧情驱动的人物的行走速度 */ pace = 0; air = 0; seatY = 0.46; /** 1 撑伞 2 双手抱箱子 */ hold: 0 | 1 | 2 = 0; /** 眨眼倒计时、眼皮开合、马尾摆动 */ private blinkT = 1 + Math.random() * 4; private lid = 1; private tx = 0; private tz = 0;
   constructor(geo: THREE.BufferGeometry, height = 1) {
     sharedMat ??= humanMaterial();
     REST.forEach(([p, x, y, z]) => { const b = new THREE.Bone(); b.position.set(x, y, z); b.rotation.order = 'YXZ'; this.bones.push(b); if (p >= 0) this.bones[p].add(b); });
     this.mesh = new THREE.SkinnedMesh(geo, sharedMat); this.mesh.add(this.bones[0]); this.mesh.bind(new THREE.Skeleton(this.bones)); /* 绑定之后再放大头部、压短脖子 */ this.bones[B.head].scale.setScalar(1.13); this.bones[B.neck].position.y -= 0.018; this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.6); this.group.add(this.mesh); this.group.scale.setScalar(height); const g = this.group, up = g.updateMatrixWorld; g.updateMatrixWorld = (f) => { if (g.visible) up.call(g, f); }; // 隐藏的路人不必更新骨骼
   }
   private set(b: number, x: number, y = 0, z = 0) { this.tgt[b * 3] = x; this.tgt[b * 3 + 1] = y; this.tgt[b * 3 + 2] = z; }
+  /** 把旋转后的握把变换到肩关节坐标系，反解上臂和前臂。 */
+  private grip(side: number, arm: number, fore: number, hand: number) {
+    const c = Math.cos(this.steer), s = Math.sin(this.steer), dz = HANDLE.z - HANDLE.pivot;
+    const x = side * HANDLE.x * c + dz * s - side * shoulder.x;
+    const y = HANDLE.y - shoulder.y;
+    const z = HANDLE.pivot + dz * c - side * HANDLE.x * s - shoulder.z;
+    const down = -y * chestCos - z * chestSin, forward = z * chestCos - y * chestSin;
+    const elbowX = REST[fore][1];
+    const reach = Math.sqrt(Math.max(0, x * x + forward * forward - elbowX * elbowX));
+    const yaw = Math.atan2(x, forward) - Math.atan2(elbowX, reach);
+    const a = -REST[fore][2], b = 0.06 - REST[hand][2]; // 前臂延长至掌心
+    const elbow = Math.acos(clamp((down * down + reach * reach - a * a - b * b) / (2 * a * b), -1, 1));
+    this.set(arm, Math.atan2(b * Math.sin(elbow), a + b * Math.cos(elbow)) - Math.atan2(reach, down), yaw);
+    this.set(fore, -elbow);
+    this.set(hand, 0.16, 0, -side * 0.1);
+  }
   /** speed：实际水平速度（米/秒），决定走/跑混合与步频 */
   update(dt: number, speed: number) {
+    this.tgt.fill(0); // 清掉上一动作独有的手腕、颈部和脚踝偏转
     this.t += dt; const t = this.t, S = (b: number, x: number, y = 0, z = 0) => this.set(b, x, y, z), breathe = Math.sin(t * 1.7) * 0.018; let k = 16, baseY = -1, pz = 0;
     if (this.action === 'move' || this.action === 'phone') {
       const w = clamp(speed / 1.2), run = clamp((speed - 2.4) / 2.2), stride = strideOf(speed); this.phase += (speed / stride) * Math.PI * 2 * dt; const p = this.phase, s = Math.sin(p), A = w * lerp(0.46, 0.88, run);
@@ -61,9 +93,20 @@ export class Human {
       baseY = this.seatY + 0.1; pz = 0; S(B.root, -0.06); S(B.spine, 0.06 + breathe); S(B.chest, 0.04); S(B.legL, -1.5, 0.1, 0.05); S(B.shinL, 1.42); S(B.legR, -1.5, -0.1, -0.05); S(B.shinR, 1.42); S(B.footL, 0.06); S(B.footR, 0.06);
       if (this.action === 'read') { S(B.armL, -0.72, 0.25, 0.1); S(B.foreL, -1.0); S(B.armR, -0.72 + Math.sin(t * 5) * 0.012, -0.25, -0.1); S(B.foreR, -1.0 + Math.sin(t * 6.3) * 0.03); S(B.head, 0.38, Math.sin(t * 0.6) * 0.09); } else if (this.action === 'nap') { S(B.spine, 0.5 + breathe * 2); S(B.chest, 0.42); S(B.head, 0.25, 0.75); S(B.armL, -1.5, 0.5, 0.1); S(B.foreL, -1.1, 0.5); S(B.armR, -1.5, -0.5, -0.1); S(B.foreR, -1.1, -0.5); } else if (this.action === 'raise') { S(B.armL, -0.72, 0.25, 0.1); S(B.foreL, -1.0); S(B.armR, -0.25, 0, -2.75); S(B.foreR, -0.2, 0, 0.12); S(B.head, -0.06, this.lookYaw); } else { S(B.armL, -0.45, 0, 0.08); S(B.foreL, -0.8); S(B.armR, -0.45, 0, -0.08); S(B.foreR, -0.8); S(B.head, 0.02 + this.lookPitch, this.lookYaw + Math.sin(t * 0.4) * 0.25); }
     } else if (this.action === 'ride') {
-      baseY = 1.02; pz = -0.17; const ped = (q: number, th: number, sh: number, ft: number, s: number) => { // 两段骨骼反解到踏板
-        const fy = 0.34 + Math.cos(q) * 0.17 + 0.1, fz = -0.05 + Math.sin(q) * 0.17 - pz - 0.04, dy = 0.99 - fy, d = clamp(Math.hypot(dy, fz), 0.3, 0.825), kn = Math.PI - Math.acos(clamp((0.415 * 0.415 * 2 - d * d) / (2 * 0.415 * 0.415), -1, 1)), hip = -(Math.atan2(fz, dy) + kn / 2); S(th, hip - 0.2, 0, s * 0.03); S(sh, kn); S(ft, -(hip + kn) + 0.1); };
-      ped(this.pedal, B.legL, B.shinL, B.footL, 1); ped(this.pedal + Math.PI, B.legR, B.shinR, B.footR, -1); S(B.root, 0.2); S(B.spine, 0.16); S(B.chest, 0.1); S(B.head, -0.32 + this.lookPitch, this.lookYaw); S(B.armL, -1.12, 0, 0.1); S(B.foreL, -0.42); S(B.armR, -1.12, 0, -0.1); S(B.foreR, -0.42); k = 24;
+      baseY = RIDE.y; pz = RIDE.z;
+      const ped = (q: number, th: number, sh: number, ft: number, s: number) => {
+        const fy = CRANK.y + Math.cos(q) * CRANK.radius + 0.1;
+        const fz = CRANK.z + Math.sin(q) * CRANK.radius - pz - 0.04;
+        const dy = baseY + REST[th][2] - fy, len = -REST[sh][2];
+        const kn = 2 * Math.acos(clamp(Math.hypot(dy, fz) / (2 * len)));
+        const hip = -(Math.atan2(fz, dy) + kn / 2);
+        S(th, hip - RIDE.root, 0, s * 0.03); S(sh, kn); S(ft, -(hip + kn) + 0.1);
+      };
+      ped(this.pedal, B.legL, B.shinL, B.footL, 1); ped(this.pedal + Math.PI, B.legR, B.shinR, B.footR, -1);
+      S(B.root, RIDE.root); S(B.spine, RIDE.spine); S(B.chest, RIDE.chest); S(B.head, -0.32 + this.lookPitch, this.lookYaw);
+      this.grip(1, B.armL, B.foreL, B.handL);
+      this.grip(-1, B.armR, B.foreR, B.handR);
+      k = 24;
     } else {
       baseY = 0.93; S(B.root, 0); S(B.spine, breathe); S(B.chest, breathe); for (const b of [B.legL, B.legR]) S(b, 0, 0, b === B.legL ? 0.04 : -0.04); for (const b of [B.shinL, B.shinR, B.footL, B.footR]) S(b, 0); S(B.head, Math.sin(t * 1.3) * 0.05 + this.lookPitch, this.lookYaw + Math.sin(t * 0.8) * 0.06);
       if (this.action === 'talk') { const g = Math.sin(t * 2.3), h = Math.sin(t * 1.7 + 1); S(B.armR, -0.42 - 0.16 * g, 0, -0.16); S(B.foreR, -1.12 - 0.3 * h); S(B.handR, 0, 0.3 * g); S(B.armL, -0.12, 0, 0.1); S(B.foreL, -0.3 - Math.max(0, h) * 0.6); S(B.chest, breathe, 0.06 * h); }
@@ -76,7 +119,11 @@ export class Human {
       else if (this.action === 'list') { S(B.armL, -0.6, 0.2, 0.05); S(B.foreL, -1.25); S(B.armR, -0.5, -0.2, -0.05); S(B.foreR, -1.2 + Math.sin(t * 3) * 0.04); S(B.head, 0.28 - Math.max(0, Math.sin(t * 1.4)) * 0.3, Math.sin(t * 0.7) * 0.2); }
       k = 10;
     }
-    for (let i = 0; i < 51; i++) this.cur[i] = damp(this.cur[i], this.tgt[i], k, dt); for (let i = 0; i < 17; i++) this.bones[i].rotation.set(this.cur[i * 3], this.cur[i * 3 + 1], this.cur[i * 3 + 2]);
+    // 上车时平滑过渡，坐稳后让手脚直接跟随车把和曲柄，避免高速下滞后半拍。
+    const seated = this.action === 'ride' && Math.abs(this.pz - pz) < 0.008;
+    const blend = 1 - Math.exp(-k * dt);
+    for (let i = 0; i < this.cur.length; i++) this.cur[i] = seated && i >= B.armL * 3 ? this.tgt[i] : lerp(this.cur[i], this.tgt[i], blend);
+    for (let i = 0; i < 17; i++) this.bones[i].rotation.set(this.cur[i * 3], this.cur[i * 3 + 1], this.cur[i * 3 + 2]);
     this.py = damp(this.py, baseY, Math.max(k, 14), dt); this.pz = damp(this.pz, pz, 14, dt); this.bones[0].position.set(0, this.py, this.pz);
     // 眨眼：眼白压扁，睫毛翻成向下的弧；打瞌睡时一直闭着
     this.blinkT -= dt; if (this.blinkT < -0.16) this.blinkT = 1.6 + Math.random() * 4.2; const open = this.action === 'nap' ? 0 : this.blinkT < 0 ? Math.abs(this.blinkT + 0.08) / 0.08 : 1; this.lid = this.action === 'nap' ? damp(this.lid, 0, 8, dt) : clamp(open); this.bones[B.eye].scale.y = Math.max(0.02, this.lid); this.bones[B.lash].scale.y = lerp(-0.42, 1, this.lid);

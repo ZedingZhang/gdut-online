@@ -3,19 +3,22 @@ import * as THREE from 'three';
 import type { Campus, Poly, Ring } from './campus';
 import { Mesher } from './geo';
 import * as T from '../engine/textures';
+import type { Water } from './water';
+
+type GroundUniforms = Water['puddles'] & { uWet: { value: number } };
 
 const noiseGLSL = /* glsl */ `
 float gh(vec2 p){ p = mod(p, 1024.); vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }
 `;
 /** 地表材质：贴图 + 大尺度明暗斑驳 + 雨天湿润 */
-export function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: number; uniforms: { uWet: { value: number } }; overlay?: boolean; ns?: number }): THREE.MeshStandardMaterial {
+function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: number; uniforms: GroundUniforms; overlay?: boolean; ns?: number }): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ map: p.map, normalMap: p.normalMap ?? null, color: o.color ?? 0xffffff, roughness: o.rough ?? 0.95, metalness: 0 });
   if (p.normalMap) m.normalScale.set(o.ns ?? 0.7, o.ns ?? 0.7);
   if (o.overlay) { m.depthTest = false; m.depthWrite = false; }
   const mac = (o.macro ?? 0.25).toFixed(3), soft = p === T.grassTex() || p === T.forestTex() || p === T.turfTex(); // 草地渗水，不积水
   m.onBeforeCompile = (s) => {
-    s.uniforms.uWet = o.uniforms.uWet;
+    Object.assign(s.uniforms, o.uniforms);
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.)).xyz;');
     s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uWet;${noiseGLSL}`)
       .replace('#include <map_fragment>', `#include <map_fragment>
@@ -27,10 +30,42 @@ export function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?
         diffuseColor.rgb *= 1. + (mac - .5) * 2. * ${mac};
         diffuseColor.rgb *= mix(1., .62, uWet);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        float pud = ${soft ? '0.' : 'smoothstep(.55, .7, gn(vWP.xz * .33) * .7 + gn(vWP.xz * 1.1) * .3)'};
+        float pud = ${soft ? '0.' : 'uWet < .01 ? 0. : smoothstep(.48, .72, gn(vWP.xz * .33) * .7 + gn(vWP.xz * 1.1) * .3)'};
         roughnessFactor = mix(roughnessFactor, mix(${soft ? '.78' : '.42'}, .06, pud), uWet); diffuseColor.rgb *= 1. - .45 * pud * uWet;`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         normal = normalize(mix(normal, normalize((viewMatrix * vec4(0., 1., 0., 0.)).xyz), pud * uWet * .94));`);
+    if (!soft) s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform sampler2D tMirror;
+        uniform mat4 uMirrorVP;
+        uniform float uMirrorY, uMirror, uTime, uRain;`)
+      .replace('#include <opaque_fragment>', `// 雨点的圆波固定在世界坐标，每格一圈，远处淡出以免闪烁。
+        if (uWet > .01 && pud > .01) {
+          vec3 eye = cameraPosition - vWP;
+          float dist = length(eye), facing = clamp(eye.y / max(dist, .01), 0., 1.);
+          vec2 ripple = vec2(0.);
+          if (uRain > .01 && dist < 15.) {
+            vec2 cell = vWP.xz * 1.85, key = floor(cell);
+            vec2 d = fract(cell) - .5 + (vec2(gh(key + 7.), gh(key - 9.)) - .5) * .34;
+            float age = fract(uTime * 1.55 + gh(key)), radius = length(d);
+            float wave = (radius - .31 * age) * 40.;
+            float weight = (1. - age) * uRain * (1. - smoothstep(6., 15., dist)) * exp(-wave * wave * .55);
+            ripple = d / max(.001, radius) * wave * weight;
+            outgoingLight += vec3(.32, .38, .44) * weight * pud * uWet * (.05 + dot(outgoingLight, vec3(.333)));
+          }
+          if (uMirror > .001 && dist < 75.) {
+            vec4 q = uMirrorVP * vec4(vWP.x, 2. * uMirrorY, vWP.z, 1.);
+            vec2 uv = q.xy / max(.001, q.w);
+            vec2 border = smoothstep(vec2(0.), vec2(.055), min(uv, 1. - uv));
+            vec2 jitter = (vec2(gn(vWP.xz * 7.), gn(vWP.xz * 11.)) - .5) * .011 + ripple * .042;
+            uv += jitter * vec2(.5, 1.);
+            vec2 blur = vec2(.0008, .0025) * (2. - pud);
+            vec3 mirror = (texture2D(tMirror, uv).rgb * 2. + texture2D(tMirror, uv + blur).rgb + texture2D(tMirror, uv - blur).rgb) * .25;
+            float fresnel = .18 + .62 * pow(1. - facing, 3.);
+            outgoingLight = mix(outgoingLight, mirror, border.x * border.y * fresnel * pud * uMirror * (1. - smoothstep(25., 75., dist)));
+          }
+        }
+        #include <opaque_fragment>`);
   };
   m.customProgramCacheKey = () => 'surf' + mac + soft;
   return m;
@@ -67,7 +102,7 @@ export function obb(r: Ring): { cx: number; cz: number; ax: number; az: number; 
 }
 export interface Court { sport: string; x: number; z: number; ax: number; az: number; L: number; W: number }
 
-export function buildGround(c: Campus, uniforms: { uWet: { value: number } }): { group: THREE.Group; courts: Court[] } {
+export function buildGround(c: Campus, uniforms: GroundUniforms): { group: THREE.Group; courts: Court[] } {
   const group = new THREE.Group(); let order = -100;
   const add = (m: Mesher, mat: THREE.Material) => { if (!m.count) return; const me = new THREE.Mesh(m.build(), mat); me.receiveShadow = true; me.renderOrder = order++; me.matrixAutoUpdate = false; me.frustumCulled = false; group.add(me); };
   const S = (p: T.Pbr, o: Partial<Parameters<typeof surfaceMat>[1]> = {}) => surfaceMat(p, { uniforms, overlay: true, ...o });

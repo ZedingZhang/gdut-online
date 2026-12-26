@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import type { Engine } from '../engine/renderer';
 import { QUALITY, type Quality } from '../engine/renderer';
+import { glowTex } from '../engine/textures';
+import { AXLES } from '../actors/bike';
 import type { Input } from '../engine/input';
 import type { Audio } from '../audio/audio';
 import type { UI, MapMark } from '../ui/ui';
@@ -27,13 +29,30 @@ export interface Person { def: PersonDef; h: Human; x: number; y: number; z: num
 interface Act { d: number; label: string; run: () => void | Promise<void>; key?: string }
 export interface Settings { quality: Quality; volume: number; music: number; sens: number }
 const SKEY = 'gdut-day-settings';
-export const loadSettings = (): Settings => { const d: Settings = { quality: 'high', volume: 0.8, music: 0.5, sens: 1 }; try { return { ...d, ...(JSON.parse(localStorage.getItem(SKEY) ?? '{}') as Partial<Settings>) }; } catch { return d; } };
+export const loadSettings = (): Settings => {
+  const defaults: Settings = { quality: 'high', volume: 0.8, music: 0.5, sens: 1 };
+  try {
+    const saved = JSON.parse(localStorage.getItem(SKEY) ?? '{}') as Partial<Settings>;
+    const settings = { ...defaults, ...saved };
+    if (!Object.hasOwn(QUALITY, settings.quality)) settings.quality = defaults.quality;
+    return settings;
+  } catch { return defaults; }
+};
 
 export class Game {
+  private contact = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ map: glowTex(), color: 0x0b0b18, transparent: true, depthWrite: false }), 2);
+  private contactMatrix = new THREE.Matrix4();
+  private foot = new THREE.Vector3();
+  private contactSize = new THREE.Vector3();
   s!: GameState; player!: Player; cam: FollowCam; crowd: Crowd; people: Person[] = []; cats: { def: CatDef; cat: Cat }[] = []; play: Play; places: Places; lesson: Lesson; guide: Guide; room: Room | null = null; roomPeople: Human[] = [];
   time = 0; running = false; doing = false; settings: Settings; courier: V3; cardPos: V3; private card: THREE.Mesh; private parcel: THREE.Mesh; private umb: THREE.Group; private nav: { x: number; y: number; z: number; name: string } | null = null; route: V3[] = []; private routeT = 0; private hudT = 0; private saveT = 0; private photo = false; private finder: HTMLElement | null = null; private fov = 58; private sheltered = false; private shelterT = 0; private warned: Record<string, number> = {}; private roadD = 99; private back: { x: number; y: number; z: number; yaw: number } | null = null; titleCam = true; titleHour = 17.7; private lastBell = -1; private shotReq = false; private idle = 0; private held = false;
 
   constructor(readonly engine: Engine, readonly input: Input, readonly ui: UI, readonly audio: Audio, readonly campus: Campus, readonly world: World) {
+    this.contact.frustumCulled = false;
+    this.contact.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    world.scene.add(this.contact);
     this.settings = loadSettings(); this.cam = new FollowCam(engine.camera); this.crowd = new Crowd(campus, world.props, QUALITY.high.crowd, QUALITY.high.rigs); world.scene.add(this.crowd.group); this.play = new Play(this); this.places = new Places(this); this.lesson = new Lesson(this); this.guide = new Guide(campus); world.scene.add(this.guide.group); this.guide.group.visible = false;
     const node = (x: number, z: number): V3 => { const n = campus.nearestNode(x, z), g = campus.gn; return [g[n * 3], g[n * 3 + 1], g[n * 3 + 2]]; }, dry = (x: number, z: number): V3 => { for (let r = 0; r < 60; r += 1.5) for (let a = 0; a < 12; a++) { const p = { x: x + Math.cos(a / 1.9) * r, z: z + Math.sin(a / 1.9) * r }, s = campus.groundSurface(p.x, p.z); if (s !== Surf.Grass && s !== Surf.Pave && s !== Surf.Forest) continue; const q = { ...p }; if (campus.collider.resolve(q, 0, 0.5)) continue; return [p.x, campus.hillAt(p.x, p.z), p.z]; } return node(x, z); };
     const pt = campus.points.find((p) => p.n.includes('菜鸟')); this.courier = node(pt?.x ?? -445, pt?.z ?? 103); this.cardPos = dry(262, 60); world.scene.add(buildKiosk(campus, this.courier[0], this.courier[2]));
@@ -41,7 +60,7 @@ export class Game {
     for (const def of CATS) { const cat = new Cat(def.col[0], def.col[1], def.id === 'tabby' || def.id === 'orange'), p = dry(def.x, def.z); cat.group.position.set(...p); cat.group.rotation.y = def.x; world.scene.add(cat.group); this.cats.push({ def, cat }); }
     this.card = new THREE.Mesh(new THREE.BoxGeometry(0.086, 0.004, 0.054), new THREE.MeshStandardMaterial({ color: 0xc4283a, emissive: 0x9e1626, emissiveIntensity: 0.8 })); this.card.position.set(this.cardPos[0], this.cardPos[1] + 0.12, this.cardPos[2]); this.card.scale.setScalar(2.2); this.card.visible = false; world.scene.add(this.card);
     this.parcel = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.3, 0.32), new THREE.MeshStandardMaterial({ color: 0xb98a55, roughness: 0.9 })); this.parcel.position.set(0, 1.08, 0.36); this.parcel.castShadow = true; this.umb = umbrella(1); this.umb.visible = false;
-    world.water.hide.push(this.crowd.group, this.guide.group); this.applySettings();
+    this.applySettings(true);
   }
   get majorName() { return MAJORS[this.s.d.major].name; }
   get outdoors() { return !this.room; }
@@ -54,7 +73,18 @@ export class Game {
   setLook(look: Look) { const h = this.player.human; h.mesh.geometry.dispose(); h.mesh.geometry = buildHumanGeometry(look); h.group.scale.setScalar(look.height); }
   createPlayer(look: Look) { this.player = new Player(this.campus, look); this.world.scene.add(this.player.human.group); this.player.human.mesh.layers.enable(1); const g = this.player.human.group; g.add(this.umb, this.parcel); this.parcel.visible = false; this.player.onStep = (run) => { const p = this.player.pos, s = this.room ? Surf.Building : this.campus.surfaceAt(p.x, p.z, p.y); this.audio.step(s, run, !this.room && !this.sheltered && this.world.sky.wet.uWet.value > 0.4); }; this.player.onLand = () => this.audio.land(); this.player.extraCollide = (p, y, r) => { if (this.room) { this.lesson.collide(p, r); return; } this.crowd.collide(p, y, r, this.player.yaw, this.player.riding); this.world.traffic.collide(p, y, r); for (const q of this.people) if (q.h.group.visible && Math.abs(q.y - y) < 1.5) { const dx = p.x - q.x, dz = p.z - q.z, d = Math.hypot(dx, dz), R = r + 0.25; if (d < R && d > 1e-3) { p.x += (dx / d) * (R - d); p.z += (dz / d) * (R - d); } } }; }
   save(silent = true) { if (!this.s) return; const p = this.back ?? { x: this.player.pos.x, y: this.player.pos.y, z: this.player.pos.z, yaw: this.player.yaw }; this.s.d.pos = [p.x, p.y, p.z, p.yaw]; this.s.d.weather = this.world.sky.weather; const ok = this.s.save(); if (!silent || !ok) this.ui.toast(ok ? '进度已保存' : '浏览器存储空间不足，没能保存', ok ? 'good' : 'bad'); }
-  applySettings() { const s = this.settings; if (this.engine.quality !== s.quality) this.engine.setQuality(s.quality); this.world.applyQuality(); this.engine.resize(); this.crowd.setMax(QUALITY[s.quality].crowd, QUALITY[s.quality].rigs); this.audio.setVolume(s.volume, s.music); this.input.sensitivity = s.sens; try { localStorage.setItem(SKEY, JSON.stringify(s)); } catch { /* 隐私模式下不保存设置 */ } }
+  applySettings(initial = false) {
+    const s = this.settings, q = QUALITY[s.quality];
+    if (initial || this.engine.quality !== s.quality) {
+      if (this.engine.quality !== s.quality) this.engine.setQuality(s.quality);
+      else this.engine.resize();
+      this.world.applyQuality();
+      this.crowd.setMax(q.crowd, q.rigs);
+    }
+    this.audio.setVolume(s.volume, s.music);
+    this.input.sensitivity = s.sens;
+    try { localStorage.setItem(SKEY, JSON.stringify(s)); } catch { /* 隐私模式下不保存设置 */ }
+  }
 
   // ---------------------------------------------------------------- 任务、成就、钱
   questStep(id: string): number | undefined { return this.s.d.quests[id]; }
@@ -119,7 +149,7 @@ export class Game {
     const w = this.crowd.nearest(p.x, p.y, p.z, 1.9); if (w && !w.hello) out.push({ d: Math.hypot(w.x - p.x, w.z - p.z) + 0.7, label: '打个招呼', run: () => { w.hello = 2.6; const h = this.s.d.hour, rain = this.world.sky.rain > 0.5; this.player.human.action = 'wave'; setTimeout(() => { if (this.player.human.action === 'wave') this.player.human.action = 'move'; }, 1100); this.ui.toast(`同学：${pick(w.camo ? CHATS_CAMO : rain ? CHATS_RAIN : h > 20.5 || h < 5 ? CHATS_NIGHT : CHATS)}`); this.s.xp('social', 0.6); this.s.add('mood', 0.8); } });
     return out;
   }
-  mount() { if (!this.pay(1.5, '共享单车')) return; this.player.setRiding(true); this.audio.bikeBell(); if (!this.s.d.flags.rideTip) { this.s.d.flags.rideTip = 1; this.ui.toast('W 踩踏，A/D 转向，Shift 加速，B 打铃，E 下车'); } }
+  mount() { if (!this.pay(1.5, '共享单车')) return; this.player.setRiding(true); this.audio.bikeBell(); if (!this.s.d.flags.rideTip) { this.s.d.flags.rideTip = 1; this.ui.toast('W 踩踏，A/D 转向，Shift 加速，空格刹车，B 打铃，减速后 E 下车'); } }
   dismount() { this.player.setRiding(false); this.ui.toast('已锁车'); }
   private async petCat(c: { def: CatDef; cat: Cat }) { const h = this.player.human, g = c.cat.group.position; this.player.yaw = Math.atan2(g.x - this.player.pos.x, g.z - this.player.pos.z); this.player.frozen = true; h.action = 'pet'; c.cat.happy = 4; this.audio.meow(); await this.ui.wait(1700); this.s.add('mood', 6); const fed = (this.s.d.bag.catfood ?? 0) > 0; if (fed) { this.s.d.bag.catfood--; this.s.add('mood', 6); this.ui.toast('喂了一根猫条，它蹭了蹭你'); } await this.ui.wait(700); this.player.frozen = false; h.action = 'move'; if (!this.s.d.cats.includes(c.def.id)) { this.s.d.cats.push(c.def.id); this.ui.banner(c.def.name, c.def.line); this.s.xp('social', 3); if (this.s.d.cats.length >= CATS.length) this.achieve('cats'); this.save(); } }
   private roomActs(): Act[] {
@@ -161,7 +191,7 @@ export class Game {
     const M = Math.floor(d.hour * 60 + 1e-6), bells = [510, 605, 625, 720, 830, 925, 945, 1040, 1110, 1205]; if (M !== this.lastBell) { if (this.lastBell >= 0 && bells.includes(M) && d.day > 0 && weekday(d.day) % 6 !== 0) this.audio.bell(); this.lastBell = M; const c = s.nextClass(); if (c && d.enrolled) { const left = Math.round(c.start * 60) - M, k = `c${c.day}-${c.slot}`; if (left === 40 && !this.warned[k]) { this.warned[k] = 1; this.audio.open(); this.ui.toast(`课程提醒：${hhmm(c.start)} ${COURSES[c.id].name}，${c.place} ${c.room}`); } } }
     if (Math.random() < dt / 700) this.rollWeather(); for (const [id, n] of Object.entries(d.quests)) { if (n === DONE) continue; const st = questOf(id).steps[n]; if (st.when?.(this) && free) this.advance(id); }
     // 移动
-    const px = p.pos.x, pz = p.pos.z; p.frozen = this.photo || this.places.sitting !== null || (this.play.cur?.freeze ?? false) || (this.doing && !this.play.busy) || this.ui.busy || (held && !this.play.busy); p.energyFactor = s.energyFactor; p.human.lookPitch = clamp(this.cam.pitch * 0.4 - 0.05, -0.4, 0.5); p.update(dt, i, this.cam.yaw); const mv = Math.hypot(p.pos.x - px, p.pos.z - pz); if (mv < 3) { if (p.riding) { d.ridden += mv; if (d.ridden > 3000) this.achieve('rider'); } else { d.walked += mv; if (d.walked > 5000) this.achieve('walker'); } } if (Math.abs(p.speed) > 4.5 && !p.riding) s.xp('fit', dt * 0.012);
+    const px = p.pos.x, pz = p.pos.z; p.frozen = this.photo || this.places.sitting !== null || (this.play.cur?.freeze ?? false) || (this.doing && !this.play.busy) || this.ui.busy || (held && !this.play.busy); p.energyFactor = s.energyFactor; p.human.lookPitch = clamp(this.cam.pitch * 0.4 - 0.05, -0.4, 0.5); p.update(dt, i, this.cam.yaw, this.sheltered || this.room ? 0 : this.world.sky.wet.uWet.value); const mv = Math.hypot(p.pos.x - px, p.pos.z - pz); if (mv < 3) { if (p.riding) { d.ridden += mv; if (d.ridden > 3000) this.achieve('rider'); } else { d.walked += mv; if (d.walked > 5000) this.achieve('walker'); } } if (Math.abs(p.speed) > 4.5 && !p.riding) s.xp('fit', dt * 0.012);
     this.play.update(dt); this.places.update(dt); this.lesson.update(dt);
     // 镜头
     if (this.photo) this.updatePhoto(dt); else if (this.play.cur?.cam) this.play.cur.cam(dt, this.engine.camera); else this.cam.update(dt, i, p, this.room ? this.room.maxCam : 9);
@@ -170,17 +200,35 @@ export class Game {
     this.saveT += dt; if (this.saveT > 60 && free && this.outdoors) { this.saveT = 0; this.save(); }
   }
 
+  /** 雨天、夜间和低画质下也能看清落脚点。两个接触阴影共用一次绘制。 */
+  private contactShadows() {
+    const p = this.player, h = p.human, mesh = this.contact;
+    mesh.visible = !this.titleCam && h.group.visible && !this.photo;
+    if (!mesh.visible) return;
+    const floor = this.campus.heightAt(p.pos.x, p.pos.z, p.pos.y);
+    const air = clamp(p.pos.y - floor);
+    mesh.material.opacity = 0.55 * (1 - air);
+    this.contactSize.set(p.riding ? 0.52 : 0.64, 1, p.riding ? 0.93 : 0.76).multiplyScalar(h.group.scale.y * (1 + air));
+    for (let i = 0; i < 2; i++) {
+      const pos = p.riding ? h.group.localToWorld(this.foot.set(0, 0, AXLES[i])) : h.boneWorld(i ? 'footR' : 'footL', this.foot);
+      pos.y = this.campus.heightAt(pos.x, pos.z, floor) + 0.018;
+      mesh.setMatrixAt(i, this.contactMatrix.makeRotationY(p.yaw).scale(this.contactSize).setPosition(pos));
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
   frame(dt: number) {
     this.time += dt; const w = this.world, hour = (this.running ? this.s.d.hour : this.titleHour); if (this.running) this.tick(dt); else { this.player.update(dt, this.input, 0); if (this.titleCam) { const a = this.time * 0.035 + 0.5, c = this.engine.camera; c.position.set(205 + Math.sin(a) * 26, 7 + Math.sin(a * 0.7) * 2, 120 + Math.cos(a) * 16); c.lookAt(140, 11, -10); if (c.fov !== 52) { c.fov = 52; c.updateProjectionMatrix(); } } }
     const p = this.player.pos, cam = this.engine.camera; cam.updateMatrixWorld(); this.shelterT -= dt; if (this.shelterT <= 0) { this.shelterT = 0.25; this.sheltered = !!this.room || this.campus.ceilingAt(p.x, p.z, p.y) < Infinity; let r = 99; for (const l of this.campus.lanes) for (let k = 0; k < l.length; k += 8) { const q = Math.hypot(l[k] - p.x, l[k + 1] - p.z); if (q < r) r = q; } this.roadD = r; }
     const focus = this.titleCam ? cam.position : p; this.audio.update(dt, { night: w.sky.night, rain: w.sky.rain, indoor: !!this.room, sheltered: this.sheltered, road: this.roadD, crowd: this.roomPeople.length / 20, speed: Math.abs(this.player.speed) });
     if (this.room) { const r = this.room; w.sky.update(hour, dt, this.time, cam.position, p, true); const u = w.sky.mat.uniforms; r.update(dt, hour, w.sky.night, w.scene.environment, (u.uMid.value as THREE.Color).clone().lerp(u.uHor.value as THREE.Color, 0.5), w.sky.weather === 'sunny' ? 0 : 0.7); for (const h of this.roomPeople) h.update(dt, h.pace); this.engine.render(r.scene, 1.0, w.sky.night * 0.4); }
     else {
-      if (w.update(dt, this.time, hour, new THREE.Vector3(focus.x, focus.y, focus.z), this.sheltered) && this.running) this.audio.honk(); const rain = w.sky.rain > 0.4, day = this.s?.d.day ?? 0; this.crowd.setPlayer(this.player.yaw, this.player.speed, this.player.riding); this.crowd.update(dt, p.x, p.y, p.z, cam, hour, day, rain);
+      if (w.update(dt, this.time, hour, focus, this.sheltered) && this.running) this.audio.honk(); const rain = w.sky.rain > 0.4, day = this.s?.d.day ?? 0; this.crowd.setPlayer(this.player.yaw, this.player.speed, this.player.riding); this.crowd.update(dt, p.x, p.y, p.z, cam, hour, day, rain);
       for (const q of this.people) { const d = Math.hypot(q.x - p.x, q.z - p.z), on = hour >= q.def.hours[0] && hour < q.def.hours[1] && !(this.play.busy && q.def.id === 'coach' && d < 1); q.h.group.visible = on && d < 160; if (!q.h.group.visible || d > 60) continue; const face = Math.atan2(p.x - q.x, p.z - q.z), near = d < 5; q.h.group.rotation.y = dampAngle(q.h.group.rotation.y, near ? face : q.yaw, 4, dt); q.h.action = near && this.ui.busy ? 'talk' : near && q.def.act !== 'wave' ? 'move' : q.def.act; q.h.update(dt, 0); }
       for (const c of this.cats) { const d = Math.hypot(c.cat.group.position.x - p.x, c.cat.group.position.z - p.z); c.cat.group.visible = d < 90; if (d < 40) c.cat.update(dt, p.x, p.z); } if (this.card.visible) { this.card.rotation.y += dt * 1.6; this.card.position.y = this.cardPos[1] + 0.3 + Math.sin(this.time * 2) * 0.06; }
       if (this.running) { const u = rain && !this.sheltered && (this.s.d.bag.umbrella ?? 0) > 0 && !this.player.riding && !this.photo; this.umb.visible = u; this.player.human.hold = this.parcel.visible ? 2 : u ? 1 : 0; const t = this.play.busy || this.photo ? null : this.updateRoute(dt); this.guide.update(this.time, this.ahead, p.x, p.y, p.z, t?.p ?? null); }
-      cam.updateMatrixWorld(); w.renderReflection(this.time); this.engine.render(w.scene, w.sky.exposure, w.sky.night, w.sky.atmo);
+      this.contactShadows();
+      w.renderReflection(this.time); this.engine.render(w.scene, w.sky.exposure, w.sky.night, w.sky.atmo);
     }
     if (this.shotReq) this.capture(); if (this.running) { this.hudT -= dt; if (this.hudT <= 0) { this.hudT = 0.05; this.hud(this.outdoors ? this.target() : null); } } this.input.endFrame();
   }

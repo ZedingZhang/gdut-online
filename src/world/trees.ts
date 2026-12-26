@@ -58,20 +58,37 @@ function treeGeo(kind: number, lod: number): THREE.BufferGeometry {
 }
 
 export class Trees {
-  group = new THREE.Group(); private chunks: { cx: number; cz: number; hi: THREE.InstancedMesh; lo: THREE.InstancedMesh }[] = [];
+  group = new THREE.Group();
+  private chunks: { cx: number; cz: number; hi: THREE.InstancedMesh; far: THREE.InstancedMesh; bounds: THREE.Sphere; visibleFar: boolean }[] = [];
+  private distant: THREE.InstancedMesh[];
+  private frustum = new THREE.Frustum();
+  private vp = new THREE.Matrix4();
   readonly uTime = { value: 0 }; readonly uWind = { value: 1 }; range = 150; private mat: THREE.MeshStandardMaterial;
   constructor(c: Campus) {
     this.mat = this.material(); const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: this.mat.map, alphaTest: 0.42, side: THREE.DoubleSide });
     const geos = [0, 1, 2, 3].map((k) => [treeGeo(k, 0), treeGeo(k, 1)]), S = 150, map = new Map<string, number[]>();
     c.trees.forEach((t, i) => { const k = `${Math.floor(t[0] / S)},${Math.floor(t[1] / S)},${t[2]}`; const a = map.get(k); if (a) a.push(i); else map.set(k, [i]); });
+    // 远树不投影，每种只提交一次。近树保留分块，供两级阴影相机独立剔除。
+    this.distant = geos.map((pair, kind) => {
+      const count = c.trees.filter((t) => t[2] === kind).length;
+      const im = new THREE.InstancedMesh(pair[1], this.mat, count);
+      im.count = 0; im.visible = im.frustumCulled = false;
+      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage);
+      this.group.add(im);
+      return im;
+    });
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), col = new THREE.Color();
     for (const [k, ids] of map) {
-      const [a, b, kind] = k.split(',').map(Number), mk = (l: number) => {
-        const im = new THREE.InstancedMesh(geos[kind][l], this.mat, ids.length);
-        ids.forEach((id, i) => { const [x, z, , s] = c.trees[id], h = hash2(id, 3), h2 = hash2(id, 9); m.compose(new THREE.Vector3(x, c.hillAt(x, z), z), q.setFromAxisAngle(up, h * 6.28), new THREE.Vector3(s * (0.92 + h2 * 0.16), s * (0.9 + h * 0.25), s * (0.92 + h2 * 0.16))); im.setMatrixAt(i, m); const v = 1.12 + h2 * 0.5; im.setColorAt(i, col.setRGB(v * (0.9 + h * 0.24), v, v * (0.84 + h * 0.2))); });
-        im.computeBoundingSphere(); im.receiveShadow = l === 0; im.castShadow = l === 0; im.customDepthMaterial = depth; this.group.add(im); return im;
-      };
-      this.chunks.push({ cx: (a + 0.5) * S, cz: (b + 0.5) * S, hi: mk(0), lo: mk(1) });
+      const [a, b, kind] = k.split(',').map(Number);
+      const im = new THREE.InstancedMesh(geos[kind][0], this.mat, ids.length);
+      ids.forEach((id, i) => { const [x, z, , s] = c.trees[id], h = hash2(id, 3), h2 = hash2(id, 9); m.compose(new THREE.Vector3(x, c.hillAt(x, z), z), q.setFromAxisAngle(up, h * 6.28), new THREE.Vector3(s * (0.92 + h2 * 0.16), s * (0.9 + h * 0.25), s * (0.92 + h2 * 0.16))); im.setMatrixAt(i, m); const v = 1.12 + h2 * 0.5; im.setColorAt(i, col.setRGB(v * (0.9 + h * 0.24), v, v * (0.84 + h * 0.2))); });
+      im.computeBoundingSphere(); im.receiveShadow = im.castShadow = true; im.customDepthMaterial = depth; this.group.add(im);
+      // 包围球同时覆盖树冠、风摆和关于湖面的镜像。
+      const bounds = im.boundingSphere!.clone();
+      bounds.radius += Math.abs(bounds.center.y) + 4;
+      bounds.center.y = 0;
+      this.chunks.push({ cx: (a + 0.5) * S, cz: (b + 0.5) * S, hi: im, far: this.distant[kind], bounds, visibleFar: false });
     }
   }
   private material() {
@@ -96,9 +113,29 @@ export class Trees {
     };
     return m;
   }
-  update(cam: THREE.Vector3, time: number) {
+  update(camera: THREE.Camera, time: number) {
     this.uTime.value = time;
-    for (const c of this.chunks) { const d = Math.max(Math.abs(cam.x - c.cx), Math.abs(cam.z - c.cz)) - 75, hi = d < this.range; c.hi.visible = hi; c.lo.visible = !hi; }
+    const cam = camera.position;
+    this.frustum.setFromProjectionMatrix(this.vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    let changed = false;
+    for (const c of this.chunks) {
+      const d = Math.max(Math.abs(cam.x - c.cx), Math.abs(cam.z - c.cz)) - 75;
+      c.hi.visible = d < this.range;
+      const show = !c.hi.visible && this.frustum.intersectsSphere(c.bounds);
+      if (show !== c.visibleFar) { c.visibleFar = show; changed = true; }
+    }
+    if (!changed) return;
+    for (const m of this.distant) m.count = 0;
+    for (const { hi, far, visibleFar } of this.chunks) {
+      if (!visibleFar) continue;
+      far.instanceMatrix.array.set(hi.instanceMatrix.array, far.count * 16);
+      far.instanceColor!.array.set(hi.instanceColor!.array, far.count * 3);
+      far.count += hi.count;
+    }
+    for (const m of this.distant) {
+      m.visible = m.count > 0;
+      if (m.visible) m.instanceMatrix.needsUpdate = m.instanceColor!.needsUpdate = true;
+    }
   }
 }
 
@@ -106,6 +143,14 @@ export class Trees {
 export class Grass {
   mesh: THREE.Mesh; readonly uTime = { value: 0 }; private readonly uP = { value: new THREE.Vector3() }; private readonly uR = { value: 30 };
   private n = 0; private cs = 0.3; private cx = 1e9; private cz = 1e9; private inst!: THREE.InstancedBufferAttribute; private readonly tuft: THREE.BufferGeometry;
+  private cells!: Float32Array;
+  private view = new THREE.Frustum();
+  private vp = new THREE.Matrix4();
+  private cameraPos = new THREE.Vector3();
+  private cameraRot = new THREE.Quaternion();
+  private fov = 0;
+  private aspect = 0;
+  private tuftBounds = new THREE.Sphere();
   constructor(private c: Campus) {
     const p: number[] = [], nr: number[] = [], h: number[] = [], idx: number[] = [], r = makeRng(3);
     for (let i = 0; i < 7; i++) { // 一簇七片细叶，分段弯曲
@@ -132,24 +177,52 @@ export class Grass {
           reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.1,1.15,.5) * directLight.color * min(pow(max(dot(normalize(vViewPosition), -directionalLights[0].direction), 0.), 3.), .5) * .2 * vH * vG.w; reflectedLight.directSpecular *= .25; reflectedLight.indirectSpecular *= .4;
           #endif`);
     };
-    this.mesh = new THREE.Mesh(g, m); this.mesh.frustumCulled = false; this.mesh.receiveShadow = true; this.setDensity(1);
+    this.mesh = new THREE.Mesh(g, m); this.mesh.frustumCulled = false; this.mesh.receiveShadow = true;
   }
   /** 密度 1 约为每平方米 11 簇 */
   setDensity(d: number) {
     const R = d >= 1 ? 27 : 22; this.cs = 0.3 / Math.sqrt(d); this.n = Math.ceil((2 * R) / this.cs); this.uR.value = R; const g = new THREE.InstancedBufferGeometry(); for (const k of ['position', 'normal', 'ht']) g.setAttribute(k, this.tuft.getAttribute(k)); g.setIndex(this.tuft.index);
-    this.inst = new THREE.InstancedBufferAttribute(new Float32Array(this.n * this.n * 4), 4).setUsage(THREE.DynamicDrawUsage); g.setAttribute('inst', this.inst); g.instanceCount = this.n * this.n; if (this.mesh.geometry !== this.tuft) this.mesh.geometry.dispose(); this.mesh.geometry = g; this.cx = 1e9;
+    this.cells = new Float32Array(this.n * this.n * 4);
+    this.inst = new THREE.InstancedBufferAttribute(new Float32Array(this.cells.length), 4).setUsage(THREE.DynamicDrawUsage); g.setAttribute('inst', this.inst); g.instanceCount = 0; if (this.mesh.geometry !== this.tuft) this.mesh.geometry.dispose(); this.mesh.geometry = g; this.cx = 1e9;
   }
   private cell(gx: number, gz: number) {
-    const n = this.n, a = this.inst.array as Float32Array, o = ((((gz % n) + n) % n) * n + (((gx % n) + n) % n)) * 4, x = (gx + hash2(gz, gx)) * this.cs, z = (gz + hash2(gx + 7, gz)) * this.cs, s = this.c.groundSurface(x, z), k = hash2(gx, gz), ok = (s === Surf.Grass || (s === Surf.Forest && k < 0.5)) && this.edge(x, z);
-    a[o] = x; a[o + 1] = ok ? this.c.hillAt(x, z) : -50; a[o + 2] = z; a[o + 3] = ok ? Math.floor(75 + k * 70) + hash2(gz + 3, gx) * 0.999 : 0;
+    const n = this.n, a = this.cells, o = ((((gz % n) + n) % n) * n + (((gx % n) + n) % n)) * 4, x = (gx + hash2(gz, gx)) * this.cs, z = (gz + hash2(gx + 7, gz)) * this.cs, s = this.c.groundSurface(x, z), k = hash2(gx, gz), ok = (s === Surf.Grass || (s === Surf.Forest && k < 0.5)) && this.edge(x, z);
+    if (!ok) { a[o + 3] = 0; return; }
+    a[o] = x; a[o + 1] = this.c.hillAt(x, z); a[o + 2] = z; a[o + 3] = Math.floor(75 + k * 70) + hash2(gz + 3, gx) * 0.999;
   }
   /** 贴着路缘的半格不种，免得草叶穿到路面上 */
   private edge(x: number, z: number) { const G = (s: Surf) => s === Surf.Grass || s === Surf.Forest; return G(this.c.groundSurface(x + 0.3, z)) && G(this.c.groundSurface(x - 0.3, z)) && G(this.c.groundSurface(x, z + 0.3)) && G(this.c.groundSurface(x, z - 0.3)); }
-  update(p: THREE.Vector3, time: number) {
-    this.uTime.value = time; this.uP.value.copy(p); const x = Math.floor(p.x / this.cs), z = Math.floor(p.z / this.cs), dx = x - this.cx, dz = z - this.cz, n = this.n, h = n >> 1; if (Math.abs(dx) < 3 && Math.abs(dz) < 3) return;
+  update(p: THREE.Vector3, time: number, cam: THREE.PerspectiveCamera) {
+    this.uTime.value = time; this.uP.value.copy(p);
+    const x = Math.floor(p.x / this.cs), z = Math.floor(p.z / this.cs);
+    const dx = x - this.cx, dz = z - this.cz, n = this.n, h = n >> 1;
+    const shifted = Math.abs(dx) >= 3 || Math.abs(dz) >= 3;
+    if (!shifted && this.cameraPos.distanceToSquared(cam.position) < 1 &&
+        Math.abs(this.cameraRot.dot(cam.quaternion)) > 0.9994 &&
+        this.aspect === cam.aspect && Math.abs(this.fov - cam.fov) < 1) return;
+    this.cameraPos.copy(cam.position); this.cameraRot.copy(cam.quaternion);
+    this.aspect = cam.aspect; this.fov = cam.fov;
+    this.view.setFromProjectionMatrix(this.vp.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    if (shifted) this.shift(x, z, dx, dz, n, h);
+    // 只上传视野内可能看见的草。余量包含叶片宽度、1 米平移、约 4° 转动与变焦。
+    const a = this.cells, out = this.inst.array, radius = this.uR.value + 4.25 * this.cs;
+    const sphere = this.tuftBounds;
+    sphere.radius = 1.6 + 0.1 * (radius + p.distanceTo(cam.position));
+    let j = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      if (!a[i + 3] || (a[i] - p.x) ** 2 + (a[i + 2] - p.z) ** 2 > radius * radius) continue;
+      sphere.center.fromArray(a, i);
+      if (!this.view.intersectsSphere(sphere)) continue;
+      out[j++] = a[i]; out[j++] = a[i + 1]; out[j++] = a[i + 2]; out[j++] = a[i + 3];
+    }
+    (this.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount = j / 4;
+    this.inst.clearUpdateRanges();
+    if (j) { this.inst.addUpdateRange(0, j); this.inst.needsUpdate = true; }
+  }
+
+  private shift(x: number, z: number, dx: number, dz: number, n: number, h: number) {
     const all = Math.abs(dx) >= n || Math.abs(dz) >= n, x0 = x - h, z0 = z - h; this.cx = x; this.cz = z;
     if (all) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) this.cell(x0 + i, z0 + j);
     else { for (let k = 0; k < Math.abs(dx); k++) { const gx = dx > 0 ? x0 + n - 1 - k : x0 + k; for (let j = 0; j < n; j++) this.cell(gx, z0 + j); } for (let k = 0; k < Math.abs(dz); k++) { const gz = dz > 0 ? z0 + n - 1 - k : z0 + k; for (let i = 0; i < n; i++) this.cell(x0 + i, gz); } }
-    this.inst.needsUpdate = true;
   }
 }

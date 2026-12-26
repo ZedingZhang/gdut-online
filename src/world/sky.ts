@@ -67,9 +67,10 @@ export class Sky {
 
   constructor(scene: THREE.Scene, private r: THREE.WebGLRenderer) {
     this.scene = scene;
-    this.mat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false, vertexShader: 'varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix * mat4(mat3(modelViewMatrix)) * vec4(position, 1.); gl_Position = p.xyww; }', fragmentShader: SKY_FRAG,
+    this.mat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false, vertexShader: 'varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix * mat4(mat3(modelViewMatrix)) * vec4(position, 1.); gl_Position = p.xyww; }', fragmentShader: SKY_FRAG,
       uniforms: { uTop: { value: new THREE.Color() }, uMid: { value: new THREE.Color() }, uHor: { value: new THREE.Color() }, uSunCol: { value: new THREE.Color() }, uSun: { value: this.sunDir }, uMoon: { value: new THREE.Vector3(0.3, 0.6, -0.7).normalize() }, uTime: { value: 0 }, uCloud: { value: 0 }, uNight: { value: 0 }, uSunVis: { value: 1 }, uEnv: { value: 0 } } });
-    this.dome = new THREE.Mesh(new THREE.IcosahedronGeometry(50, 4), this.mat); this.dome.frustumCulled = false; this.dome.renderOrder = -200; scene.add(this.dome);
+    // 天空写在远平面，不透明物体先写深度，遮住的区域就能跳过云层噪声计算。
+    this.dome = new THREE.Mesh(new THREE.IcosahedronGeometry(50, 4), this.mat); this.dome.frustumCulled = false; this.dome.renderOrder = 100; scene.add(this.dome);
     this.envScene.add(new THREE.Mesh(this.dome.geometry, this.mat));
     const g = new THREE.Mesh(new THREE.CircleGeometry(49, 24).rotateX(-Math.PI / 2).translate(0, -2, 0), new THREE.MeshBasicMaterial({ color: 0x5a5f4c })); this.envScene.add(g);
     scene.fog = this.fog; scene.add(this.sun, this.sun.target, this.sunFar, this.sunFar.target, this.hemi);
@@ -87,14 +88,15 @@ export class Sky {
   }
   setShadows(size: number, d: number, far: number) {
     const s = this.sun.shadow, c = s.camera, f = this.sunFar; c.left = c.bottom = -d; c.right = c.top = d; c.updateProjectionMatrix(); s.mapSize.set(size, size); s.map?.dispose(); s.map = null;
-    f.visible = f.castShadow = far > 0; if (far) { f.shadow.mapSize.set(far, far); f.shadow.map?.dispose(); f.shadow.map = null; this.farPos.x = 1e9; }
+    f.visible = f.castShadow = far > 0;
+    f.shadow.map?.dispose(); f.shadow.map = null;
+    if (far) { f.shadow.mapSize.set(far, far); this.farPos.x = 1e9; }
   }
   /** 阴影相机按纹素对齐，避免移动时边缘闪动 */
   private aim(L: THREE.DirectionalLight, dir: THREE.Vector3, focus: THREE.Vector3, back: number) {
     const sh = L.shadow.camera, texel = (sh.right - sh.left) / L.shadow.mapSize.x, m = new THREE.Matrix4().lookAt(dir, new THREE.Vector3(), new THREE.Vector3(0, 1, 0)), q = focus.clone().applyMatrix4(m.clone().invert());
     q.x = Math.round(q.x / texel) * texel; q.y = Math.round(q.y / texel) * texel; q.applyMatrix4(m); L.target.position.copy(q); L.position.copy(q).addScaledVector(dir, back); L.target.updateMatrixWorld(); L.updateMatrixWorld();
   }
-  get rainObject() { return this.rainMesh; }
 
   /** 远处城市天际线与广州塔剪影（方位：校区西北） */
   private skyline() {
@@ -124,7 +126,8 @@ export class Sky {
     const dir = isDay ? this.sunDir.clone() : (u.uMoon.value as THREE.Vector3).clone(); if (dir.y < 0.13) { dir.y = 0.13; dir.normalize(); }
     this.lightDir.copy(dir); this.aim(L, dir, focus, 330);
     if (this.sunFar.visible && (this.farPos.distanceToSquared(focus) > 144 || this.farDir.dot(dir) < 0.999992)) { this.farPos.copy(focus); this.farDir.copy(dir); this.aim(this.sunFar, dir, focus, 750); this.sunFar.shadow.needsUpdate = true; }
-    const calm = (c: THREE.Color, k: number) => { const l = c.r * 0.3 + c.g * 0.59 + c.b * 0.11; return c.lerp(new THREE.Color(l, l, l), k); }; this.hemi.color.copy(calm(grey(C(a.hemiS, b.hemiS), 0.6), 0.6)); this.hemi.groundColor.copy(calm(C(a.hemiG, b.hemiG), 0.7)).multiplyScalar(1 + (1 - this.night) * (1 - g * 0.6) * 0.8); // 日照下地面反光照亮檐底 this.hemi.intensity = lerp(a.hi, b.hi, t) * (1 + g * 0.35);
+    const calm = (c: THREE.Color, k: number) => { const l = c.r * 0.3 + c.g * 0.59 + c.b * 0.11; return c.lerp(new THREE.Color(l, l, l), k); }; this.hemi.color.copy(calm(grey(C(a.hemiS, b.hemiS), 0.6), 0.6)); this.hemi.groundColor.copy(calm(C(a.hemiG, b.hemiG), 0.7)).multiplyScalar(1 + (1 - this.night) * (1 - g * 0.6) * 0.8); // 日照下地面反光照亮檐底
+    this.hemi.intensity = lerp(a.hi, b.hi, t) * (1 + g * 0.35);
     this.exposure = lerp(a.exp, b.exp, t);
     this.fog.color.copy(u.uHor.value).lerp(u.uMid.value, 0.35); this.fog.density = 0.00085 + g * 0.0007 + this.rain * 0.0009;
     const fm = this.far.userData.mat as THREE.MeshBasicMaterial; fm.color.copy(u.uHor.value).lerp(u.uTop.value, 0.42); fm.opacity = 0.62 - g * 0.35; this.far.position.set(camPos.x * 0.85, 0, camPos.z * 0.85);
