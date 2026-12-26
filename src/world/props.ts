@@ -5,7 +5,7 @@ import { avenueSeats } from './landmarks';
 import { Surf, type Campus } from './campus';
 import { buildRacks, PARK_HEIGHT, SLOT_WIDTH, type Rack } from './parking';
 import { approachLamps, grade, LIGHT_ROWS, LIGHT_Z, lower, onBridge, SOFFIT, streetLights, underBridge } from './crossing';
-import { ColoredMesher, Mesher } from './geo';
+import { ColoredMesher, Mesher, outward } from './geo';
 import { Entrances } from './entrances';
 import type { Court } from './ground';
 import { BASKET, type Hoop } from '../game/basketball';
@@ -100,11 +100,15 @@ export class Props {
     this.entrances = new Entrances(buildings.flatMap(b => b.doors));
     this.group.add(this.entrances.mesh);
     const sub: Record<string, string> = { teach: 'TEACHING BUILDING', eng: 'ENGINEERING', library: 'LIBRARY',
-      dorm: 'RESIDENCE HALL', canteen: 'DINING HALL', gym: 'SPORTS CENTRE' };
+      canteen: 'DINING HALL', gym: 'SPORTS CENTRE' };
     const items = buildings.map(b => ({ text: b.name, bg: b.kind === 'dorm' ? '#f4efe4' : '#8f1220',
       fg: b.kind === 'dorm' ? '#8f1220' : '#fff4dc', sub: sub[b.kind] }));
+    const office = items.push({ text: '值班室', bg: '#315363', fg: '#fff9e6', sub: '' }) - 1;
     const notice = items.push({ text: '信息公告栏', bg: '#315363', fg: '#fff9e6', sub: 'NOTICE BOARD' }) - 1;
     const push = items.push({ text: '推', bg: '#743038', fg: '#fff9e6', sub: 'PUSH' }) - 1;
+    const levels = Math.max(0, ...buildings.filter(b => b.dorm).map(b => b.levels));
+    const numbers = Array.from({ length: levels }, (_, i) =>
+      items.push({ text: String(i + 1), bg: '#243b50', fg: '#ffcf7b', sub: '' }) - 1);
     const at = T.signAtlas(items);
     buildings.forEach((b, i) => b.doors.forEach(d => {
       const rot = Math.atan2(d.nx, d.nz), tx = d.nz, tz = -d.nx;
@@ -115,9 +119,9 @@ export class Props {
           [sx - hx, y + h, sz - hz], [d.nx, 0, d.nz], [u.u0, u.v0, u.u1, u.v1]);
       };
       const school = b.kind === 'eng' || b.kind === 'teach', dorm = b.kind === 'dorm';
-      const offset = school ? 1.02 : dorm ? 1.24 : 0.39;
-      const sy = d.y + (dorm ? 3.16 : school ? 4.02 : 3.13);
-      const h = dorm ? 0.85 : b.kind === 'library' ? 0.72 : 1.05, w = Math.min(h * at.uv[i].ar, 9);
+      const offset = school ? 1.02 : dorm ? 1.71 : 0.39;
+      const sy = d.y + (dorm ? 3.09 : school ? 4.02 : 3.13);
+      const h = dorm ? 0.72 : b.kind === 'library' ? 0.72 : 1.05, w = Math.min(h * at.uv[i].ar, 9);
       const [ox, oz] = P(0, offset - 0.084);
       const hasTitle = b.kind === 'library' && d.nx>0;
       if (!hasTitle) frame.box(ox, oz, sy - 0.058, sy + h + 0.058, w + 0.116, 0.131, rot, 1, true);
@@ -127,10 +131,27 @@ export class Props {
         label(push, 0.16, s * 0.315, d.y + 1.399, 0.117, 0.133);
       }
       if (!hasTitle) label(i, offset, 0, sy, w, h);
+      if (dorm) label(office, .185, -2, d.y + 1.968, .58, .235);
       label(notice, 0.262, 1.951, d.y + 1.875, 0.814, 0.235);
       const [lx, lz] = P(0, 1.45);
       this.doorLights.push([lx, lz, d.y + 2.48]);
     }));
+    // 楼梯平台处的圆形层号沿用楼牌图集。编号标的是楼板上方的楼层。
+    for (const b of buildings) if (b.dorm) for (const [r] of b.dorm.deck) {
+      for (const e of outward(r, false)) {
+        if (e.L < 18 || Math.abs(e.nx) < .94) continue;
+        const x = (e.ax + e.bx) / 2 + e.nx * .016, z = (e.az + e.bz) / 2 + e.nz * .016;
+        for (let i = 1; i < b.levels; i++) {
+          const u = at.uv[numbers[i]], y = b.fh * i - .133, first = sign.count;
+          for (let k = 0; k < 12; k++) {
+            const a = Math.cos(k * Math.PI / 6), h = Math.sin(k * Math.PI / 6);
+            sign.v(x + .185 * e.nz*a, y + .185*h, z - .185 * e.nx*a, e.nx, 0, e.nz,
+              (u.u0 + u.u1) * .5 + (u.u1-u.u0) * .46*a, (u.v0 + u.v1) * .5 + (u.v1-u.v0) * .46*h);
+            if (k >= 2) sign.idx.push(first, first + k - 1, first + k);
+          }
+        }
+      }
+    }
     add(frame, metal);
     this.signMat = new THREE.MeshStandardMaterial({ map: at.tex, roughness: 0.68,
       emissive: 0xffffff, emissiveMap: at.tex, emissiveIntensity: 0 });

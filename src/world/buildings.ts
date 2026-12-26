@@ -1,7 +1,8 @@
 // 建筑：几何来自 OSM 轮廓，立面图案在着色器里按"层 × 开间"逐像素生成，因此近看窗框依然锐利。
 import * as THREE from 'three';
 import type { Building, Campus, Poly } from './campus';
-import { Mesher, outward } from './geo';
+import { ColoredMesher, Mesher, outward } from './geo';
+import { buildDorm, DORM_WALL, guardMaterial } from './dorms';
 import { buildStadium, centralStand } from './stadium';
 import { galleries } from './galleries';
 import { spatialMesh } from './visibility';
@@ -194,31 +195,8 @@ void facade(){
     fEmi *= 1.-.85*frame;
     fTilt.y = (face-.5)*.37*detail;
     ao = 1.;
-  } else if (st < 3.5) { // 宿舍：白灰墙 + 赭橙色外廊栏板
-    float bay = L / max(1., floor(L / 3.6 + .5)), bx = floor(p.x / bay), x = p.x - bx * bay; vec2 id = vec2(bx, fl), q = vec2(x, y);
-    float side = step(L, 24.);
-    fCol = vec3(.78,.762,.706) * (.96 + .073 * fh(vec2(fl, vB.w)));
-    fCol *= 1. - .29 * smoothstep(H - 1.34, H, y);
-    fCol = mix(fCol, vec3(.42,.465,.48), bandY(0., .16, y) * (1. - side));
-    fCol *= 1. - .085 * fK * bandY(.192,.212,mod(y,.25));
-    vec3 dc = mix(vec3(.25,.35,.42), vec3(.38,.31,.25), step(.5, fh(vec2(vB.w))));
-    if (side < .5) { g = recess(q, vec4(.35, 0., 1.25, 2.55), .14, h, lit); float tr = bandY(2.16, 2.22, h.y); fCol = mix(fCol, dc * lit * (1. - .3 * bandX(.52, .55, h.x) - .3 * bandX(1.05, 1.08, h.x)), g); fCol = mix(fCol, vec3(.75,.7,.5), g * bandX(1.08, 1.13, h.x) * bandY(.95, 1.1, h.y)); glass(g * bandY(2.22, 2.5, h.y) * bandX(.42, 1.18, h.x), id + 70., vec3(.09,.12,.14), h, vec2(bay, H - .2), lit); fCol = mix(fCol, dc * .8, g * tr); }
-    vec4 r = vec4(1.6, 1.0, bay - .35, 2.45); g = recess(q, r, .16, h, lit) * (1. - side * step(.4, fh(id)));
-    float fr = (1. - bandX(bay*.5+.55, bay*.5+.6, h.x)) * bandX(r.x+.05, r.z-.05, h.x) * bandY(r.y+.05, r.w-.05, h.y); fCol = mix(fCol, vec3(.78) * lit, g * (1.-fr));
-    glass(g * fr, id, vec3(.09,.12,.14), h, vec2(bay, H - .2), lit);
-    // 晾在外廊里的衣服：上端平齐、长短不一
-    float slot = floor(x / .42), cx = fract(x / .42), hs = fh(vec2(slot + bx * 13., fl * 7. + vB.w)), len = .45 + .35 * fh(vec2(hs * 91., 3.)), cl = step(.66, fh(id + 21.)) * (1.-side) * bandX(1.5, bay - .5, x) * step(.25, hs) * step(1., fl) * smoothstep(.08, .14, cx) * (1.-smoothstep(.88, .95, cx)) * bandY(2.3 - len, 2.3, y) * step(abs(cx - .5) * 2., 1. - .35 * step(y, 2.12) * step(.5, hs));
-    vec3 cc = hs < .4 ? vec3(.80,.80,.78) : hs < .52 ? vec3(.16,.18,.24) : hs < .64 ? vec3(.30,.40,.55) : hs < .74 ? vec3(.62,.20,.20) : hs < .84 ? vec3(.62,.60,.52) : hs < .92 ? vec3(.35,.46,.38) : vec3(.72,.56,.30);
-    float km = cl * .95; fCol = mix(fCol, cc * (.86 + .14 * sin(cx * 19. + hs * 9.)), km); fEmi *= 1. - km; fGl *= 1. - km; fRough = mix(fRough, .9, km); fMetal *= 1. - km;
-    // 外廊壁灯的漫反射和灯罩，利用开间坐标计算，不给每个房间分配点光源。
-    if (side < .5 && fl > 0.) {
-      vec2 pL = vec2(x - 1.54, y - 2.71);
-      float cone = exp(-2.41 * abs(pL.y) - 2.9 * pL.x * pL.x / (1. + abs(pL.y)));
-      float light = bandX(1.37,1.71,x) * bandY(2.63,2.73,y);
-      fCol = mix(fCol, vec3(.83,.77,.64),light);
-      float power = (.036 + .13 * step(.28,fh(id + 9.))) * uNightK;
-      fEmi += vec3(1.,.685,.401) * power * (cone + 4.7 * light) * (1. - fGl);
-    }
+  } else if (st < 3.5) { // 宿舍
+${DORM_WALL}
   } else if (st < 4.5) { // 体育馆：白色金属板 + 竖条高窗
     fCol = vec3(.80,.82,.83); float rb = fract(p.x / .5); fCol *= .93 + .07 * smoothstep(0., .12, rb) * smoothstep(1., .88, rb); fRough = .42; fMetal = .25;
     float bay = 6., x = mod(p.x, bay); vec2 id = vec2(floor(p.x / bay), 0.); g = recess(vec2(x, p.y), vec4(.6, 1., bay - .6, 4.4), .3, h, lit); float mu = (1. - bandX(bay*.5-.05,bay*.5+.05,h.x)) * (1. - bandY(2.68, 2.75, h.y)); fCol = mix(fCol, vec3(.4), g * (1. - mu)); glass(g * mu, id, vec3(.10,.17,.22), h, vec2(bay, 5.), lit);
@@ -320,26 +298,20 @@ export function buildBuildings(c: Campus, uNightK: { value:number }) {
   const group = new THREE.Group(), uniforms: FacadeUniforms = { uLit: { value: 0 }, uNightK, uDay: { value: 1 }, uSunD: { value: new THREE.Vector3(0, 1, 0) } }, fm = facadeMaterial(uniforms);
   const con = T.concreteTex(), concrete = new THREE.MeshStandardMaterial({ map: con.map, normalMap: con.normalMap, color: 0xe6e0d4, roughness: 0.9 }); concrete.normalScale.set(0.5, 0.5);
   const roofM = new THREE.MeshStandardMaterial({ map: con.map, color: 0xb9b2a6, roughness: 0.95 });
-  const orange = new THREE.MeshStandardMaterial({ map: con.map, color: 0xd08a5c, roughness: 0.85 });
-  // 外廊的横向陶砖和金属滴水线。只在可辨识的像素尺度显示勾缝。
-  orange.onBeforeCompile = s => {
-    s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
-      vec2 brick = vMapUv * vec2(8.3333, 20.);
-      brick.x += .5 * mod(floor(brick.y), 2.);
-      vec2 d = abs(fract(brick) - .5), pixel = fwidth(vMapUv) * vec2(8.3333, 20.);
-      vec2 grout = smoothstep(vec2(.479,.465) - pixel * .44, vec2(.48,.466) + pixel * .44, d);
-      float pattern = 1. - smoothstep(.24,1.41,max(pixel.x,pixel.y));
-      float tone = fract(dot(floor(brick),vec2(.7463,.3438)));
-      diffuseColor.rgb *= 1. + pattern * ((tone - .5) * .194 + .37 * max(grout.x,grout.y));
-    `);
-  };
-  const deckRail = new THREE.MeshStandardMaterial({ color: 0xd8b45a, roughness: 0.45, metalness: 0.5 });
-  const k = { f: new Mesher().attr('aB', 4), c: new Mesher(), r: new Mesher(), o: new Mesher(), y: new Mesher() };
+  const dorm = new THREE.MeshStandardMaterial({ map: con.map, vertexColors: true, roughness: .88 });
+  // 混凝土贴图本身偏灰，保留表面肌理并校正白瓷砖与橙色楼板的亮度。
+  dorm.color.setScalar(1.82);
+  const pipe = guardMaterial();
+  const k = { f: new Mesher().attr('aB', 4), c: new Mesher(), r: new Mesher(), dorm: new ColoredMesher(), rail: new Mesher() };
   c.buildings.forEach((b, bi) => {
     const office = b.campus && b.name==='行政楼';
     const seed = Math.floor(hash2(bi, 7) * 97) + 0.5;
     const style = office ? -1 : b.campus && b.kind==='teach' ? -.25 : STYLE[b.kind] ?? 7;
     if (b.kind === 'library') return; // 见 library.ts
+    if (b.dorm) {
+      buildDorm(b, b.dorm, seed, k.f, k.dorm, k.rail);
+      return;
+    }
     if (centralStand(b)) {
       group.add(buildStadium(b,fm,uniforms.uNightK));
       return;
@@ -366,16 +338,12 @@ export function buildBuildings(c: Campus, uNightK: { value:number }) {
       const y = b.h + 3.4; plate(k.c, office && b.ledge ? b.ledge : b.roof, y, y + 0.55, 4);
       for (const p of b.slabs[b.slabs.length - 1].polys) for (const h of p.slice(1)) { let a = 1e9, d = 1e9, e = -1e9, f = -1e9; for (let i = 0; i < h.length; i += 2) { a = Math.min(a, h[i]); e = Math.max(e, h[i]); d = Math.min(d, h[i + 1]); f = Math.max(f, h[i + 1]); } for (let x = a + 2; x < e; x += 3.2) k.c.box(x, (d + f) / 2, y + 0.1, y + 0.45, 0.28, f - d, 0, 3, true); }
     }
-    if (b.ledge && b.kind === 'dorm') for (let f = 1; f < b.levels; f++) {
-      const y = f * b.fh; plate(k.c, b.ledge, y - 0.16, y, 3);
-      for (const p of b.ledge) p.forEach((r, i) => { k.o.wall(r, y - 0.16, y + 0.78, i > 0, 3); for (const e of outward(r, i > 0)) { const w = 0.14; k.o.quad([e.bx - e.nx * w, y, e.bz - e.nz * w], [e.ax - e.nx * w, y, e.az - e.nz * w], [e.ax - e.nx * w, y + 0.78, e.az - e.nz * w], [e.bx - e.nx * w, y + 0.78, e.bz - e.nz * w], [-e.nx, 0, -e.nz]); k.o.quad([e.ax, y + 0.78, e.az], [e.bx, y + 0.78, e.bz], [e.bx - e.nx * w, y + 0.78, e.bz - e.nz * w], [e.ax - e.nx * w, y + 0.78, e.az - e.nz * w], [0, 1, 0]); if (e.L > 1) k.y.box((e.ax + e.bx) / 2 - e.nx * 0.07, (e.az + e.bz) / 2 - e.nz * 0.07, y + 1.05, y + 1.12, e.L, 0.07, Math.atan2(e.nx, e.nz)); } });
-    }
     if (b.kind === 'gym' && b.name === '体育馆') { // 体育馆的大坡屋盖
       const [x0, z0, x1, z1] = b.box, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, y = b.h + 1, q = [[x0 - 3, z0 - 3], [x1 + 3, z0 - 3], [x1 + 3, z1 + 3], [x0 - 3, z1 + 3]];
       for (let i = 0; i < 4; i++) { const a = q[(i + 1) % 4], d = q[i], n = new THREE.Vector3().crossVectors(new THREE.Vector3(d[0] - a[0], 0, d[1] - a[1]), new THREE.Vector3(cx - a[0], 9, cz - a[1])).normalize(); if (n.y < 0) n.negate(); const I = k.r.count; k.r.v(a[0], y, a[1], n.x, n.y, n.z, 0, 0); k.r.v(d[0], y, d[1], n.x, n.y, n.z, 20, 0); k.r.v(cx, y + 9, cz, n.x, n.y, n.z, 10, 20); k.r.idx.push(I, I + 1, I + 2); k.c.quad([d[0], y - 1.2, d[1]], [a[0], y - 1.2, a[1]], [a[0], y, a[1]], [d[0], y, d[1]], [0, 0, 1]); }
     }
   });
-  for (const [m, mt] of [[k.f, fm], [k.c, concrete], [k.r, roofM], [k.o, orange], [k.y, deckRail]] as const) {
+  for (const [m, mt] of [[k.f, fm], [k.c, concrete], [k.r, roofM], [k.dorm, dorm], [k.rail, pipe]] as const) {
     if (!m.count) continue;
     const me = spatialMesh(m, mt);
     me.castShadow = me.receiveShadow = true; me.matrixAutoUpdate = false; group.add(me);

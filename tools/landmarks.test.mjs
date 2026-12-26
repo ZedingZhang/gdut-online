@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { MeshStandardMaterial } from 'three';
+import { MeshStandardMaterial, PerspectiveCamera } from 'three';
 import { runnerImport } from 'vite';
 
 const load = async name => (await runnerImport('./src/world/'+name+'.ts')).module;
-const { Campus, solidStair } = await load('campus');
+const { Campus, solidStair, pointInPoly } = await load('campus');
 const { grade, lower } = await load('crossing');
-const { Mesher } = await load('geo');
+const { Mesher, ColoredMesher } = await load('geo');
+const { entryWall, FASCIA } = await load('dormPlan');
+const { FacadeDetails } = await load('facadeDetails');
+const { buildDorm, guardMaterial } = await load('dorms');
 const { gateFootprints, nameStone, balconyColumns, floodlights } = await load('landmarks');
 const { graniteGeometry } = await load('gate');
 const { librarySides, libraryColumns } = await load('libraryPlan');
@@ -183,4 +186,90 @@ test('800 米起跑线、比赛和道次吻合，两圈连续，过弯不跳道'
       assert.equal(campus.collider.resolve({x:u,z:v},0,.35),false);
     }
   }
+});
+
+test('宿舍门厅和铺装衔接，柱廊可通行且避雨，柱脚有碰撞', () => {
+  const dorms = campus.buildings.filter(b => b.campus && b.kind === 'dorm');
+  assert.equal(dorms.length, 31);
+  for (const b of dorms) {
+    const { ground, deck } = b.dorm;
+    for (const d of b.doors) {
+      assert.ok(pointInPoly(d.x - .3*d.nx, d.z - .3*d.nz, [entryWall(d)]), b.name);
+      const [walk] = campus.areas.find(a => a.kind === 'plaza' && a.name === b.name).polys[0];
+      const end = (walk[8]-d.x)*d.nx + (walk[9]-d.z)*d.nz;
+      assert.ok(end > 1.66, b.name);
+      for (let distance = .8; distance < end; distance += .25) {
+        const x = d.x + d.nx*distance, z = d.z + d.nz*distance;
+        assert.ok(pointInPoly(x,z,[walk]), b.name);
+        assert.ok(!campus.collider.resolve({ x, z }, 0, .29), b.name);
+        if (distance === .8) near(campus.ceilingAt(x, z, 0), b.fh - FASCIA);
+      }
+    }
+    const columns = ground.filter(([r]) => r.length === 8 && Math.hypot(r[2]-r[0],r[3]-r[1]) < 1);
+    assert.ok(columns.length, b.name);
+    for (const [r] of columns) {
+      const x = (r[0]+r[4])/2, z = (r[1]+r[5])/2;
+      assert.ok(deck.some(p => pointInPoly(x,z,p)), b.name);
+      assert.ok(b.slabs[0].polys.some(p => pointInPoly(x,z,p)), b.name);
+      assert.ok(campus.collider.resolve({ x, z }, 0, .3), b.name);
+    }
+  }
+  // 东区五栋门右的柱廊，沿廊穿过多根柱子之间的连续空档。
+  for (let x=132; x<167; x+=.25) {
+    assert.ok(!campus.collider.resolve({ x, z:-509.7 }, 0, .31));
+    near(campus.ceilingAt(x,-509.7,0), 3.3-FASCIA);
+  }
+});
+
+test('宿舍各楼翼的天井贯通，屋面和近远景横栏保留开口', () => {
+  const facade = new Mesher().attr('aB',4), concrete = new ColoredMesher(), rail = new Mesher();
+  for (const b of campus.buildings.filter(b => b.dorm)) {
+    const plan = b.dorm;
+    assert.equal(plan.upper.length, plan.deck.length);
+    for (const p of plan.deck) {
+      assert.ok(p.length > 1, b.name);
+      for (const r of p.slice(1)) {
+        const x = (r[0]+r[4])/2, z = (r[1]+r[5])/2;
+        for (const polys of [plan.ground, plan.upper, plan.deck]) {
+          assert.ok(!polys.some(q => pointInPoly(x,z,q)), b.name);
+        }
+        assert.equal(campus.ceilingAt(x,z,0), Infinity, b.name);
+      }
+    }
+    const start = rail.pos.length;
+    buildDorm(b, plan, 3, facade, concrete, rail);
+    // 每座楼梯棚四面都有扶栏。仅统计超过主屋面两米的顶棚。
+    const top = rail.pos.slice(start).filter((v,i) => i%3===1 && v>b.h+2);
+    assert.equal(top.length, plan.upper.length * 2 * 4 * 4, b.name);
+  }
+  for (const m of [facade, concrete, rail]) validate(m.build());
+  const mat = guardMaterial(), { data, width, height } = mat.map.image;
+  const alpha = y => data[4*(y*width+Math.floor(width/4))+3];
+  const bars = Array.from({ length:height }, (_,i) => i).filter(i => alpha(i) && !alpha(i-1));
+  assert.equal(bars.length, 4);
+  mat.map.dispose(); mat.dispose();
+});
+
+test('对面人行道低画质仍可见阳台衣物和外机，转身后剔除', () => {
+  const building = campus.building('东区五栋'), detail = new FacadeDetails({ buildings: [building] });
+  const cam = new PerspectiveCamera(56, 16/9, .1, 240);
+  cam.position.set(139, 6.6, -532.5);
+  cam.lookAt(120, 10, -510);
+  cam.updateMatrixWorld();
+  const count = quality => {
+    detail.update(cam, quality);
+    const batches = detail.group.children.filter(m => ['shirts', 'trousers', 'condenser'].includes(m.name));
+    assert.equal(batches.length, 3);
+    for (const m of batches) {
+      assert.ok(m.count > 0 && m.count <= m.instanceMatrix.count);
+      validate(m.geometry);
+    }
+    return batches.reduce((sum, m) => sum + m.count, 0);
+  };
+  const low = count('low'), medium = count('medium'), high = count('high');
+  assert.ok(low < medium && medium < high);
+  cam.lookAt(139, 6, -600);
+  cam.updateMatrixWorld();
+  detail.update(cam, 'high');
+  assert.ok(detail.group.children.every(m => !m.visible && m.count === 0));
 });

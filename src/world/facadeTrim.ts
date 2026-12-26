@@ -4,7 +4,7 @@ import { Mesher } from './geo';
 import { makeRng } from '../util/math';
 
 type Pt = [number, number, number];
-export type Trim = 'awning' | 'louver' | 'condenser' | 'flowers' | 'linen';
+export type Trim = 'awning' | 'louver' | 'condenser' | 'flowers' | 'linen' | 'shirts' | 'trousers';
 
 export function facadeTrim(kind: Trim) {
   const m = new Mesher().attr('color', 3), c = new THREE.Color();
@@ -63,6 +63,29 @@ export function facadeTrim(kind: Trim) {
       const a = 2.60 + 0.044 * i;
       panel([a, 2.65, 0.398], [a + 0.019, 2.65, 0.398], [a + 0.019, 2.86, 0.398], [a, 2.86, 0.398], 0x727b7c);
     }
+    return m.build().translate(.4, -.59, 0);
+  } else if (kind === 'shirts' || kind === 'trousers') {
+    // 一组衣架共用一个实例。沿衣肩转一个小角度，两片折面让衣料在侧光下有厚度。
+    const shirt = kind === 'shirts', n = shirt ? 3 : 2;
+    for (let i = 0; i < n; i++) {
+      const x = 1.38 + (i - (n - 1) / 2) * .61, tilt = (i % 2 ? -.32 : .38);
+      const p = (u: number, h: number, d = 0): Pt => [x + u, h, .68 + u * tilt + d];
+      const tint = i === 0 ? 0xffffff : i === 1 ? 0x516078 : 0xe1dbbc;
+      box(x, 2.37, .68, .019, .16, .019, rim);
+      if (!shirt && i === 1) {
+        panel(p(-.21, 2.1), p(.21, 2.1), p(.19, 2.39), p(-.19, 2.39), tint, true);
+        for (const s of [-1, 1]) {
+          panel(p(s * .056, 1.39, .063), p(s * .241, 1.38, .03), p(s * .21, 2.1), p(0, 2.1), tint, true);
+        }
+      } else {
+        const hem = [1.63,1.78,1.71][i];
+        for (const s of [-1, 1]) {
+          panel(p(0, hem, .068), p(s * .224, hem - .018), p(s * .19, 2.33), p(0, 2.407, .027), tint, true);
+          panel(p(s * .19, 2.33), p(s * .20, 2.08), p(s * .318, 2.12, -.021), p(s * .269, 2.28), tint, true);
+        }
+        panel(p(-.076, 2.38, .029), p(-.043, 2.327, .041), p(.043, 2.327, .041), p(.076, 2.38, .029), ink, true);
+      }
+    }
   } else if (kind === 'flowers') {
     // 阳台栏杆外侧的挂盆。叶片以成簇的斜面造型，无透明排序和额外贴图。
     const random = makeRng(3607);
@@ -85,8 +108,8 @@ export function facadeTrim(kind: Trim) {
   } else {
     // 搭在扶手上的毛巾，自顶向下逐渐松开。实例色由楼栋和房间决定。
     const pt = (i: number, j: number): Pt => {
-      const [y, z] = [[0.54, 0.091], [0.59, 0.09], [0.63, 0.086], [0.85, 0.066], [1.08, 0.009],
-        [1.129, -0.026], [1.129, -0.116], [0.86, -0.165]][j];
+      const [y, z] = [[0.54, 0.091], [0.59, 0.09], [0.63, 0.086], [0.85, 0.066], [1.09, 0.015],
+        [1.184, -0.026], [1.184, -0.116], [0.86, -0.165]][j];
       const f = 1 - Math.min(1, j / 5);
       return [2.39 + i * 0.093, y + 0.012 * f * Math.sin(i * 1.2), z + f * Math.cos(i * 1.81) * 0.024];
     };

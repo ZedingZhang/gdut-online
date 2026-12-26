@@ -3,6 +3,7 @@ import { addBridgeColliders, DECK, grade, lower, onBridge, SOFFIT, underBridge, 
 import { clamp, hash2 } from '../util/math';
 import { addLandmarkColliders, gateFootprints, gateStair, nameStone, roadWidth } from './landmarks';
 import { libraryColumns } from './libraryPlan';
+import { dormPlan, entryApron, entryWall, FASCIA, type DormPlan } from './dormPlan';
 
 export type Ring = Float32Array; // x0,z0,x1,z1,...
 export type Poly = Ring[]; // [外环, 内环...]
@@ -12,7 +13,7 @@ export const DOOR_STEP = { halfWidth: 1.91, front: 1.66, back: -0.06 };
 export interface Slab { y0: number; y1: number; polys: Poly[] }
 export interface Building {
   name: string; short: string; kind: string; h: number; fh: number; levels: number; campus: boolean;
-  slabs: Slab[]; roof?: Poly[]; ledge?: Poly[]; doors: Door[]; cx: number; cz: number; box: [number, number, number, number];
+  slabs: Slab[]; dorm?: DormPlan; roof?: Poly[]; ledge?: Poly[]; doors: Door[]; cx: number; cz: number; box: [number, number, number, number];
 }
 export interface Road { bridge?: boolean; kind: string; w: number; pts: Ring; crossing: boolean; sidewalk: boolean; name: string }
 export interface Area { kind: string; polys: Poly[]; name: string; sport: string }
@@ -216,9 +217,13 @@ export class Campus implements Space {
         roof: r.rf && polys(r.rf), ledge: r.lg && polys(r.lg), box, cx: (box[0] + box[2]) / 2, cz: (box[1] + box[3]) / 2,
         doors: (r.d ?? []).map((q) => ({ x: q[0] / 100, z: q[1] / 100, nx: q[2] / 1000, nz: q[3] / 1000, y: q[4] / 100 })),
       };
+      if (o.campus && o.kind === 'dorm') o.dorm = dormPlan(o);
       return o;
     });
-    for (const b of this.buildings) if (b.name && b.campus) this.byName.set(b.name, b);
+    for (const b of this.buildings) {
+      if (b.name && b.campus) this.byName.set(b.name, b);
+      if (b.dorm) this.areas.push({ kind: 'plaza', sport: '', name: b.name, polys: b.doors.map(d => entryApron(d, this.roads, this.trees)) });
+    }
     // 导航图
     const n = d.graph.n as number[][]; this.gn = new Float32Array(n.length * 3); this.adj = n.map(() => []);
     n.forEach((p, i) => { this.gn.set([p[0] / 100, p[2] / 100, p[1] / 100], i * 3); const k = this.nkey(p[0] / 100, p[1] / 100); const a = this.nodeGrid.get(k); if (a) a.push(i); else this.nodeGrid.set(k, [i]); });
@@ -241,8 +246,12 @@ export class Campus implements Space {
       const cube = this.building('图书馆').slabs[2];
       for (const p of cube.polys) for (const [x,z] of libraryColumns(p[0])) c.addCircle(x,z,.7,cube.y0);
     }
-    for (const b of this.buildings) for (const s of b.slabs) for (const p of s.polys) for (const r of p) c.addRing(r, s.y0, s.y1);
+    for (const b of this.buildings) {
+      const slabs = b.dorm ? [{ polys: b.dorm.ground, y0: 0, y1: b.fh }, { polys: b.dorm.upper, y0: b.fh, y1: b.h }] : b.slabs;
+      for (const s of slabs) for (const p of s.polys) for (const r of p) c.addRing(r, s.y0, s.y1);
+    }
     for (const b of this.buildings) for (const d of b.doors) {
+      if (b.dorm) c.addRing(entryWall(d), 0, b.fh - FASCIA);
       const x = d.x + d.nx * .25, z = d.z + d.nz * .25;
       c.addSeg(x + d.nz * 1.4, z - d.nx * 1.4, x - d.nz * 1.4, z + d.nx * 1.4, d.y - .1, d.y + 2.8);
       const x0 = Math.floor((d.x - 9) / gridSize), x1 = Math.floor((d.x + 9) / gridSize);
@@ -379,6 +388,12 @@ export class Campus implements Space {
       for (let i = 0; i < d.polys.length; i++) { const b = d.boxes[i]; if (x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && pointInPoly(x, z, d.polys[i])) { c = d.y - 0.45; break; } }
     }
     for (const b of this.buildings) {
+      if (b.dorm) {
+        const soffit = Math.ceil((y + 1.5 + FASCIA) / b.fh) * b.fh - FASCIA;
+        if (soffit < c && soffit < b.h && x > b.box[0] - 2 && x < b.box[2] + 2 && z > b.box[1] - 2 && z < b.box[3] + 2 &&
+            b.dorm.deck.some(p => pointInPoly(x, z, p))) c = soffit;
+        continue;
+      }
       if (b.campus && b.ledge && (b.name==='行政楼' || b.name==='教学六号楼') &&
         x>b.box[0]-4 && x<b.box[2]+1 && z>b.box[1]-1 && z<b.box[3]+1) {
         const soffit = Math.ceil((y+1.84)/b.fh)*b.fh-.34;
@@ -410,7 +425,10 @@ export class Campus implements Space {
       if (r.bridge) g.restore();
     }
     A('track', Surf.Track); A('pitch', Surf.Pitch); fill(this.water, Surf.Water);
-    for (const b of this.buildings) fill(b.slabs[0].polys, Surf.Building);
+    for (const b of this.buildings) {
+      if (b.dorm) fill(b.dorm.deck, Surf.Pave);
+      fill(b.dorm?.ground ?? b.slabs[0].polys, Surf.Building);
+    }
     const px = g.getImageData(0, 0, this.sw, this.sh).data; this.surf = new Uint8Array(this.sw * this.sh);
     for (let i = 0; i < this.surf.length; i++) this.surf[i] = Math.round(px[i * 4] / 30);
   }
