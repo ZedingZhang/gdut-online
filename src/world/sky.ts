@@ -88,6 +88,10 @@ export class Sky {
   }
   setShadows(size: number, d: number, far: number) {
     const s = this.sun.shadow, c = s.camera, f = this.sunFar; c.left = c.bottom = -d; c.right = c.top = d; c.updateProjectionMatrix(); s.mapSize.set(size, size); s.map?.dispose(); s.map = null;
+    // 偏移按世界空间每个阴影像素的尺寸换算，近景脚底和窗檐保持接触。
+    const footprint = (2 * d) / size;
+    s.bias = -0.74 * footprint / (c.far - c.near);
+    s.normalBias = 0.65 * footprint;
     f.visible = f.castShadow = far > 0;
     f.shadow.map?.dispose(); f.shadow.map = null;
     if (far) { f.shadow.mapSize.set(far, far); this.farPos.x = 1e9; }

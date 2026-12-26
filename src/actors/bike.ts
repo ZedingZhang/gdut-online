@@ -115,6 +115,12 @@ const wheelGeo = wheel(), bodyGeo = frame(), forkGeo = fork();
 const crankGeo = mergeGeometries([1, -1].map((s) => tube([0.093 * s, 0, 0], [0.093 * s, CRANK.radius * s, 0], 0.013, SIL)))!;
 const pedalGeo = box([0.105, 0.022, 0.078], [0, 0, 0], DARK);
 
+/** 近景路人共用车架，车轮、曲柄和脚踏按骑手的步相单独实例化。 */
+export function riderParts() {
+  const frame = mergeGeometries([bodyGeo, forkGeo.clone().translate(0, 0, HANDLE.pivot)])!;
+  return { frame, wheel: wheelGeo, crank: crankGeo, pedal: pedalGeo, radius: R };
+}
+
 export function bikeGeometry() {
   return mergeGeometries([bodyGeo, forkGeo.clone().translate(0, 0, HANDLE.pivot),
     wheelGeo.clone().translate(0, R, REAR), wheelGeo.clone().translate(0, R, FRONT),

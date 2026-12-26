@@ -43,14 +43,38 @@ export class Mesher {
   }
   /** 沿折线铺宽 w 的水平带，拐角补圆 */
   ribbon(r: Ring, w: number, y: number, s = 1, round = true) {
-    const hw = w / 2;
+    const hw = w / 2, segments = w > 5 ? 16 : 10;
+    // 直线段已经覆盖内角，仅在外角补扇形，首尾各补半圆。
+    const arc = (x: number, z: number, start: number, delta: number) => {
+      if (Math.abs(delta) < 1e-6) return;
+      const steps = Math.ceil(Math.abs(delta) * segments / (Math.PI * 2));
+      const k = this.v(x, y, z, 0, 1, 0, x / s, z / s);
+      for (let j = 0; j <= steps; j++) {
+        const a = start + delta * j / steps, px = x + hw * Math.cos(a), pz = z + hw * Math.sin(a);
+        const i = this.v(px, y, pz, 0, 1, 0, px / s, pz / s);
+        if (j) {
+          if (delta > 0) this.idx.push(k, i, i - 1);
+          else this.idx.push(k, i - 1, i);
+        }
+      }
+    };
+    let previous: number | undefined, lastX = 0, lastZ = 0;
     for (let i = 2; i < r.length; i += 2) {
       const ax = r[i - 2], az = r[i - 1], bx = r[i], bz = r[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 0.02) continue;
+      if (round) {
+        const heading = Math.atan2(bz - az, bx - ax);
+        if (previous === undefined) arc(ax, az, heading + Math.PI / 2, Math.PI);
+        else {
+          const turn = Math.atan2(Math.sin(heading - previous), Math.cos(heading - previous));
+          arc(ax, az, previous - Math.sign(turn) * Math.PI / 2, turn);
+        }
+        previous = heading; lastX = bx; lastZ = bz;
+      }
       const nx = (-(bz - az) / L) * hw, nz = ((bx - ax) / L) * hw, k = this.count;
       for (const [x, z] of [[ax - nx, az - nz], [ax + nx, az + nz], [bx + nx, bz + nz], [bx - nx, bz - nz]]) this.v(x, y, z, 0, 1, 0, x / s, z / s);
       this.idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
     }
-    if (round) for (let i = 0; i < r.length; i += 2) this.disc(r[i], r[i + 1], hw, y, s, w > 5 ? 16 : 10);
+    if (previous !== undefined) arc(lastX, lastZ, previous - Math.PI / 2, Math.PI);
   }
   disc(x: number, z: number, rad: number, y: number, s = 1, seg = 12) {
     const k = this.count; this.v(x, y, z, 0, 1, 0, x / s, z / s);

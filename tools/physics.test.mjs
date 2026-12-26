@@ -1,14 +1,17 @@
 // 直接加载游戏里的 TypeScript，在无窗口环境中测试真实移动、镜头和骨骼。
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PerspectiveCamera, Vector3 } from 'three';
+import { Matrix4, PerspectiveCamera, Vector3 } from 'three';
 import { runnerImport } from 'vite';
 
 const { module: { Player, FollowCam } } = await runnerImport('./src/actors/player.ts');
 const { module: { Collider, Surf } } = await runnerImport('./src/world/campus.ts');
 const { module: { DEFAULT_LOOK } } = await runnerImport('./src/game/start.ts');
-const { module: { B } } = await runnerImport('./src/actors/figure.ts');
+const { module: { B, buildHumanGeometry, REST } } = await runnerImport('./src/actors/figure.ts');
 const { module: { HANDLE, CRANK } } = await runnerImport('./src/actors/bike.ts');
+const { module: { Mesher } } = await runnerImport('./src/world/geo.ts');
+const { module: { FacadeDetails } } = await runnerImport('./src/world/facadeDetails.ts');
+const { module: { CrowdMesh } } = await runnerImport('./src/actors/crowdmesh.ts');
 
 function setup() {
   const space = { collider: new Collider(), heightAt: () => 0, ceilingAt: () => Infinity, surfaceAt: () => Surf.Road };
@@ -23,6 +26,91 @@ function setup() {
   };
   return { p, input, space, run };
 }
+
+test('不同身高在步行、慢跑、冲刺时脚底接地稳定，摆动腿抬起且骨盆不骤降', () => {
+  const { p } = setup(), h = p.human;
+  for (const scale of [0.92, 1.06]) for (const speed of [1.45, 3.7, 6.3]) {
+    h.group.scale.setScalar(scale);
+    let last, planted = 0, peak = 0;
+    const foot = h.bones[B.footL];
+    for (let i = 0; i < 300; i++) {
+      h.group.position.z += speed / 120;
+      h.update(1 / 120, speed);
+      if (i < 120) continue;
+      foot.updateWorldMatrix(true, false);
+      const heel = new Vector3(0, -0.07, -0.062).applyMatrix4(foot.matrixWorld);
+      const toe = new Vector3(0, -0.07, 0.176).applyMatrix4(foot.matrixWorld);
+      const low = Math.min(heel.y, toe.y);
+      assert.ok(low > -0.002);
+      assert.ok(h.bones[B.root].position.y > 0.81);
+      peak = Math.max(peak, low);
+      if (Math.max(toe.y, heel.y) < 0.002) {
+        if (last) { assert.ok(last.distanceTo(toe) < 0.002); planted++; }
+        last = toe;
+      } else last = undefined;
+    }
+    assert.ok(planted >= 10 && peak > 0.05);
+  }
+});
+
+test('跳跃落地后屈膝缓冲并回到站姿，传送清除冲击', () => {
+  const { p, input, run } = setup(), root = p.human.bones[B.root];
+  input.pressed.add('Space');
+  run(5); assert.ok(p.human.verticalSpeed > 0);
+  run(26); assert.ok(p.human.verticalSpeed < 0);
+  run(16); assert.ok(p.grounded && root.position.y < 0.87);
+  run(28); assert.ok(root.position.y > 0.91);
+  p.human.land(6); p.place(0, 0, 0); run(6);
+  assert.ok(root.position.y > 0.91);
+});
+
+test('脚步声跟随左右脚着地，停步及跳跃时静音', () => {
+  const { p, input, run } = setup();
+  let hits = 0, last = 0;
+  p.onStep = () => {
+    const halfCycles = p.human.phase / Math.PI;
+    assert.ok(p.grounded);
+    assert.equal(Math.floor(halfCycles), last + 1);
+    assert.ok(halfCycles - Math.floor(halfCycles) < 0.1);
+    hits++;
+  };
+  input.keys.add('KeyW');
+  for (let frame = 0; frame < 180; frame++) {
+    if (frame === 55) input.pressed.add('Space');
+    if (frame === 125) input.keys.clear();
+    last = Math.floor(p.human.phase / Math.PI);
+    run(1);
+  }
+  assert.ok(hits >= 4);
+  const stopped = hits;
+  run(60); assert.equal(hits, stopped);
+});
+
+test('近景单车分四批绘制，脚踏跟随每位骑手的方向、身高和相位', () => {
+  const crowd = new CrowdMesh([], [], [], 3, 3, buildHumanGeometry(DEFAULT_LOOK));
+  crowd.begin();
+  for (let i = 0; i < 3; i++) crowd.addRiderBike(i, 0, 4, Math.PI / 2, 0.9, 0xdbe280, i * Math.PI / 2, i);
+  crowd.end();
+  const parts = crowd.group.children.filter(m => m.visible);
+  assert.deepEqual(parts.map(m => m.count), [3, 6, 3, 6]);
+  const m = new Matrix4();
+  parts[3].getMatrixAt(3, m);
+  const expected = new Vector3(1 + 0.9 * (CRANK.z + CRANK.radius), CRANK.y * 0.9, 4 - CRANK.x * 0.9);
+  assert.ok(new Vector3().setFromMatrixPosition(m).distanceTo(expected) < 1e-6);
+  crowd.begin(); crowd.end();
+  assert.ok(parts.every(m => !m.visible));
+});
+
+test('近景表情及背包的骨骼不会写入人群的 17 骨骼动画贴图', () => {
+  const look = { ...DEFAULT_LOOK, hairStyle: 3, bottom: 'skirt', glasses: true, bag: 0x335588 };
+  for (const lod of [0, 1, 2]) {
+    const { attributes: a } = buildHumanGeometry(look, lod);
+    assert.ok(a.position.array.every(Number.isFinite));
+    assert.ok(a.skinIndex.array.every(i => i < (lod ? 17 : REST.length)));
+    if (lod) { assert.ok(a.skinWeight.array.every((v, i) => i % 4 < 2 || v === 0)); continue; }
+    for (const bone of [B.iris, B.mouth, B.pack, B.tail]) assert.ok(a.skinIndex.array.includes(bone));
+  }
+});
 
 test('20–144 帧下跳跃顶点、落地次数、冲刺距离一致', () => {
   for (const fps of [20, 30, 60, 144]) {
@@ -162,4 +250,34 @@ test('镜头绕开柱体，遮挡消失时平滑拉远', () => {
   assert.ok(cam.cam.position.z > 1.5 && cam.cam.position.z < 2);
   for (let i = 0; i < 90; i++) update();
   assert.ok(cam.cam.position.z > 4.5);
+});
+
+test('弯道只补外角和端点，左右转的三角形均朝上', () => {
+  for (const sign of [-1, 1]) {
+    const mesh = new Mesher();
+    mesh.ribbon(Float32Array.of(0, 0, 4, 0, 8, 0, 8, sign * 8), 6, 0);
+    assert.equal(mesh.idx.length / 3, 6 + 16 + 4);
+    const v = i => new Vector3().fromArray(mesh.pos, mesh.idx[i] * 3);
+    for (let i = 0; i < mesh.idx.length; i += 3) {
+      const a = v(i);
+      assert.ok(v(i + 1).sub(a).cross(v(i + 2).sub(a)).y > 0);
+    }
+  }
+});
+
+test('立面按画质和视锥剔除，底层入口留空并保留上层遮阳板', () => {
+  const face = Float32Array.of(-2.1, 0, 2.1, 0, 2.1, -1, -2.1, -1);
+  const b = { campus: true, fh: 4.2, kind: 'teach', doors: [{ x: 0, y: 0, z: 0 }],
+    slabs: [{ polys: [[face]], y0: 0, y1: 8.4 }] };
+  const detail = new FacadeDetails({ buildings: [b] });
+  const cam = new PerspectiveCamera(60, 1, 0.1, 200);
+  cam.position.set(0, 4, 45); cam.updateMatrixWorld();
+  const count = quality => {
+    detail.update(cam, quality);
+    return detail.group.children.reduce((n, m) => n + m.count, 0);
+  };
+  assert.equal(count('low'), 0);
+  assert.equal(count('high'), 1);
+  cam.rotation.y = Math.PI; cam.updateMatrixWorld();
+  assert.equal(count('high'), 0);
 });

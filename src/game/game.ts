@@ -4,6 +4,7 @@ import type { Engine } from '../engine/renderer';
 import { QUALITY, type Quality } from '../engine/renderer';
 import { glowTex } from '../engine/textures';
 import { AXLES } from '../actors/bike';
+import { B } from '../actors/figure';
 import type { Input } from '../engine/input';
 import type { Audio } from '../audio/audio';
 import type { UI, MapMark } from '../ui/ui';
@@ -22,7 +23,7 @@ import { DONE, PEOPLE, QUESTS, lookOf, questOf, type PersonDef } from './quests'
 import { Play } from './play';
 import { Places } from './places';
 import { Lesson } from './lesson';
-import { clamp, dampAngle, pick } from '../util/math';
+import { clamp, dampAngle, pick, smooth } from '../util/math';
 
 type V3 = [number, number, number];
 export interface Person { def: PersonDef; h: Human; x: number; y: number; z: number; yaw: number }
@@ -208,9 +209,13 @@ export class Game {
     const floor = this.campus.heightAt(p.pos.x, p.pos.z, p.pos.y);
     const air = clamp(p.pos.y - floor);
     mesh.material.opacity = 0.55 * (1 - air);
-    this.contactSize.set(p.riding ? 0.52 : 0.64, 1, p.riding ? 0.93 : 0.76).multiplyScalar(h.group.scale.y * (1 + air));
+    const scale = h.group.scale.y;
     for (let i = 0; i < 2; i++) {
-      const pos = p.riding ? h.group.localToWorld(this.foot.set(0, 0, AXLES[i])) : h.boneWorld(i ? 'footR' : 'footL', this.foot);
+      const pos = p.riding ? h.group.localToWorld(this.foot.set(0, 0, AXLES[i]))
+        : h.bones[i ? B.footR : B.footL].localToWorld(this.foot.set(0, -0.07, 0.056));
+      // 贴住鞋底中心，抬脚时缩小接触区域，落地时自然恢复。
+      const weight = p.riding ? 1 : 1 - 0.74 * smooth(0.01, 0.34, (pos.y - p.pos.y) / scale);
+      this.contactSize.set(p.riding ? 0.52 : 0.61, 1, p.riding ? 0.93 : 0.8).multiplyScalar(scale * weight * (1 + air));
       pos.y = this.campus.heightAt(pos.x, pos.z, floor) + 0.018;
       mesh.setMatrixAt(i, this.contactMatrix.makeRotationY(p.yaw).scale(this.contactSize).setPosition(pos));
     }

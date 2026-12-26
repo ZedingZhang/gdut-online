@@ -5,6 +5,7 @@ import { Water } from './water';
 import { Sky } from './sky';
 import { buildBuildings, type FacadeUniforms } from './buildings';
 import { buildLibrary } from './library';
+import { FacadeDetails } from './facadeDetails';
 import { buildDecks } from './decks';
 import { Trees, Grass } from './trees';
 import { Props } from './props';
@@ -14,6 +15,7 @@ import { smooth } from '../util/math';
 
 export class World {
   scene = new THREE.Scene(); sky!: Sky; water!: Water; trees!: Trees; grass!: Grass; props!: Props; traffic!: Traffic; courts!: Court[]; private fac!: FacadeUniforms; private lib!: THREE.Group; private decks!: THREE.Group;
+  private details!: FacadeDetails;
   constructor(readonly campus: Campus, private engine: Engine) {}
   /** 分步搭建，便于显示加载进度 */
   async build(step: (label: string, p: number) => Promise<void>) {
@@ -21,7 +23,8 @@ export class World {
     await step('给团结湖放水', 0.2); this.water = new Water(c, this.sky.wet);
     await step('铺草地、修马路', 0.32); const g = buildGround(c, { ...this.sky.wet, ...this.water.puddles }); this.courts = g.courts; s.add(g.group, this.water.group);
     await step('盖教学楼和宿舍', 0.42); const b = buildBuildings(c); this.fac = b.uniforms; s.add(b.group);
-    await step('把图书馆架起来', 0.55); const fm = b.group.children.map((m) => (m as THREE.Mesh).material as THREE.Material).find((m) => m.defines && 'USE_UV' in m.defines)!; this.lib = buildLibrary(c, fm); s.add(this.lib);
+    this.details = new FacadeDetails(c); s.add(this.details.group);
+    await step('把图书馆架起来', 0.55); this.lib = buildLibrary(c, b.facade); s.add(this.lib);
     await step('搭二层连廊', 0.62); this.decks = buildDecks(c); s.add(this.decks);
     await step('种九千多棵树', 0.7); this.trees = new Trees(c); s.add(this.trees.group); this.grass = new Grass(c); s.add(this.grass.mesh);
     await step('装路灯、摆单车', 0.8); this.props = new Props(c, g.courts); s.add(this.props.group); this.traffic = new Traffic(c); s.add(this.traffic.group);
@@ -36,8 +39,9 @@ export class World {
   }
   update(dt: number, time: number, hour: number, player: THREE.Vector3, sheltered: boolean): boolean {
     const cam = this.engine.camera; this.sky.update(hour, dt, time, cam.position, player, sheltered); this.trees.update(cam, time); if (this.grass.mesh.visible) this.grass.update(player, time, cam); this.props.update(player, this.sky.night, time);
+    this.details.update(cam, this.engine.quality);
     // 亮灯比例：傍晚渐亮，深夜渐灭
-    const n = this.sky.night; this.fac.uNightK.value = n * 1.25; this.fac.uDay.value = 1 - n; this.fac.uSunD.value.copy(this.sky.lightDir); this.fac.uLit.value = hour > 12 ? smooth(17.6, 20, hour) * (1 - 0.45 * smooth(22.3, 24, hour)) * 0.72 : 0.4 * (1 - smooth(0, 2, hour)) * 0.9 + 0.05 + 0.3 * smooth(5.6, 6.6, hour); (this.lib.userData.glass as THREE.MeshStandardMaterial).emissiveIntensity = n * (hour > 6 && hour < 23 ? 0.85 : 0.12);
+    const n = this.sky.night; this.fac.uNightK.value = n * 1.25; this.fac.uDay.value = 1 - n; this.fac.uSunD.value.copy(this.sky.lightDir); this.fac.uLit.value = hour > 12 ? smooth(17.6, 20, hour) * (1 - 0.45 * smooth(22.3, 24, hour)) * 0.72 : 0.4 * (1 - smooth(0, 2, hour)) * 0.9 + 0.05 + 0.3 * smooth(5.6, 6.6, hour);
     const w = this.water.mat.uniforms, k = this.sky.mat.uniforms; w.uSun.value.copy(this.sky.lightDir); w.uSunCol.value.copy(this.sky.sun.color).multiplyScalar(this.sky.sun.intensity * 0.5); w.uSky.value.copy(k.uMid.value).lerp(k.uHor.value, 0.4); w.uTop.value.copy(k.uTop.value); w.uRain.value = this.sky.rain;
     return this.traffic.update(dt, player.x, player.y, player.z, n);
   }

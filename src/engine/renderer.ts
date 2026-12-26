@@ -21,7 +21,9 @@ export interface Atmo { sun: THREE.Vector3; sunCol: THREE.Color; scatter: number
   const chunk = THREE.ShaderChunk as Record<string, string>, src = chunk.lights_fragment_begin, head = '#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )', i = src.indexOf(head);
   if (i < 0) throw new Error('three.js 光照着色器结构有变化，两级阴影无法接入');
   const S = (k: number) => `getShadow( directionalShadowMap[ ${k} ], directionalLightShadows[ ${k} ].shadowMapSize, directionalLightShadows[ ${k} ].shadowIntensity, directionalLightShadows[ ${k} ].shadowBias, directionalLightShadows[ ${k} ].shadowRadius, vDirectionalShadowCoord[ ${k} ] )`;
-  chunk.lights_fragment_begin = src.slice(0, i) + `
+  // 关掉的路灯和照射半径之外的片元无需计算 BRDF。保留灯的数量，昼夜切换时复用着色器。
+  const localLights = src.slice(0, i).replace(/(get(?:Point|Spot)LightInfo\([\s\S]*?)(RE_Direct\( directLight,)/g, '$1if ( directLight.visible ) $2');
+  chunk.lights_fragment_begin = localLights + `
 #if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct ) && defined( USE_SHADOWMAP ) && ( NUM_DIR_LIGHT_SHADOWS == 2 )
   getDirectionalLightInfo( directionalLights[ 0 ], directLight );
   if ( receiveShadow ) {

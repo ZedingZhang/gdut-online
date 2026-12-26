@@ -5,7 +5,7 @@ export type V3 = [number, number, number];
 /** 骨骼 a, 骨骼 b, a→b 权重；可选第三根骨骼及其权重 */
 export type W = [number, number, number?, number?, number?];
 /** 材质种类，着色器按它区分质感 */
-export const K = { skin: 0, cloth: 1, hair: 2, hard: 3, camo: 4 } as const;
+export const K = { skin: 0, cloth: 1, hair: 2, hard: 3, camo: 4, glint: 5, metal: 6 } as const;
 export type Lod = 0 | 1 | 2;
 export interface Ring {
   c: V3; rx: number; /** 前半深度 */ rz: number; /** 后半深度，缺省同前 */ rb?: number; w: W; col: number;

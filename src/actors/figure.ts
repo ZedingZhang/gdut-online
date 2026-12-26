@@ -8,14 +8,19 @@ export interface Look {
   top: 'tee' | 'hoodie' | 'shirt' | 'camo'; topCol: number; topCol2: number;
   bottom: 'pants' | 'shorts' | 'skirt' | 'camo'; botCol: number; shoe: number; bag: number | null; glasses: boolean; height: number; slim: number;
 }
-/** 前 17 根参与动作并烘焙给远处人群；其后的眼睛、睫毛、马尾只有近景模型用 */
-export const B = { root: 0, spine: 1, chest: 2, neck: 3, head: 4, armL: 5, foreL: 6, handL: 7, armR: 8, foreR: 9, handR: 10, legL: 11, shinL: 12, footL: 13, legR: 14, shinR: 15, footR: 16, eye: 17, lash: 18, tail: 19 };
+/** 前 17 根参与动作并烘焙给远处人群，其后仅用于近景表情、头发和背包。 */
+export const B = { root: 0, spine: 1, chest: 2, neck: 3, head: 4, armL: 5, foreL: 6, handL: 7, armR: 8, foreR: 9, handR: 10, legL: 11, shinL: 12, footL: 13, legR: 14, shinR: 15, footR: 16, eye: 17, lash: 18, tail: 19, iris: 20, mouth: 21, pack: 22,
+  knuckleL: 23, tipL: 24, knuckleR: 25, tipR: 26,
+};
 const CHIN = 1.545, EYE = 0.114, FACE_BONE_Y = 1.555;
 export const REST: [number, number, number, number][] = [ // 父骨骼, 局部偏移
   [-1, 0, 0.93, 0], [0, 0, 0.11, 0], [1, 0, 0.2, 0], [2, 0, 0.23, -0.005], [3, 0, 0.085, 0.01],
   [2, 0.178, 0.165, -0.005], [5, 0.012, -0.265, 0], [6, 0, -0.245, 0], [2, -0.178, 0.165, -0.005], [8, -0.012, -0.265, 0], [9, 0, -0.245, 0],
   [0, 0.092, -0.03, 0], [11, 0, -0.415, 0.004], [12, 0, -0.415, -0.012], [0, -0.092, -0.03, 0], [14, 0, -0.415, 0.004], [15, 0, -0.415, -0.012],
   [4, 0, CHIN + EYE - 0.0015 - FACE_BONE_Y, 0.08], [4, 0, CHIN + EYE - 0.0015 - FACE_BONE_Y, 0.08], [4, 0, CHIN + 0.185 - FACE_BONE_Y, -0.115],
+  [B.eye, 0, 0, 0], [B.head, 0, CHIN + 0.05 - FACE_BONE_Y, 0.07], [B.chest, 0, 0.16, -0.115],
+  [B.handL, -0.002, -0.081, 0], [B.knuckleL, 0, -0.034, 0],
+  [B.handR, 0.002, -0.081, 0], [B.knuckleR, 0, -0.034, 0],
 ];
 const WORLD: THREE.Vector3[] = []; REST.forEach(([p, x, y, z], i) => { WORLD[i] = new THREE.Vector3(x, y, z); if (p >= 0) WORLD[i].add(WORLD[p]); });
 
@@ -53,13 +58,19 @@ const angleAt = (a: number, y: number) => { let lo = 0, hi = 2.6; for (let i = 0
 const outward = (p: V3): V3 => { const v = new THREE.Vector3(p[0], p[1] - CHIN - HC.y, p[2] - HC.z).normalize(); return [v.x, v.y, v.z]; };
 
 function buildHead(b: Mesher, L: Look, fem: boolean) {
-  const lod = b.lod, H: W = [B.head, B.head], base = new THREE.Color(L.skin), warm = new THREE.Color(L.skin).multiply(new THREE.Color(1, 0.78, 0.72)), c = new THREE.Color(); b.kind = K.skin;
+  const lod = b.lod, H: W = [B.head, B.head], base = new THREE.Color(L.skin), warm = new THREE.Color(L.skin).multiply(new THREE.Color(1.08, 0.64, 0.62)), c = new THREE.Color(); b.kind = K.skin;
   const ys = lod === 0 ? [-0.005, 0, 0.007, 0.015, 0.024, 0.033, 0.04, 0.0445, 0.0482, 0.052, 0.0555, 0.0595, 0.064, 0.0685, 0.0725, 0.077, 0.082, 0.088, 0.095, 0.102, 0.109, 0.116, 0.123, 0.131, 0.14, 0.151, 0.165, 0.182, 0.2, 0.22, 0.24, 0.25] : lod === 1 ? [-0.005, 0.01, 0.045, 0.08, 0.12, 0.17, 0.215, 0.25] : [-0.005, 0.03, 0.1, 0.18, 0.25], nu = lod === 0 ? 40 : lod === 1 ? 12 : 8;
   b.grid(nu, ys.length - 1, (u, v) => { // 正面的经线更密，五官才立得住
     const q = u * 2 - 1, a = Math.PI * (lod ? q : 0.36 * q + 0.64 * q ** 3), y = ys[Math.round(v * (ys.length - 1))], s = skull(y), sa = Math.sin(a), ca = Math.cos(a), x = Math.sign(sa) * Math.abs(sa) ** (2 / N) * s.hw, z = s.zc + Math.sign(ca) * Math.abs(ca) ** (2 / N) * (ca > 0 ? s.f : s.k); return [x, CHIN + y, z + (ca > 0 && !lod ? relief(x, y) * smooth(0, 0.3, ca) : 0)];
-  }, H, (u, v) => { const q = u * 2 - 1, a = Math.PI * (lod ? q : 0.36 * q + 0.64 * q ** 3), y = ys[Math.round(v * (ys.length - 1))], x = Math.sin(a) * 0.085; if (Math.cos(a) < 0) return base; const k = 0.55 * bump(Math.abs(x) - 0.046, 0.017) * bump(y - 0.082, 0.014) + 0.4 * bump(x, 0.012) * bump(y - 0.078, 0.008) + 0.2 * bump(y - 0.015, 0.01); return c.copy(base).lerp(warm, k * (fem ? 1 : 0.75)); });
+  }, H, (u, v) => { const q = u * 2 - 1, a = Math.PI * (lod ? q : 0.36 * q + 0.64 * q ** 3), y = ys[Math.round(v * (ys.length - 1))], x = Math.sin(a) * 0.085; if (Math.cos(a) < 0) return base;
+    const cheek = bump(Math.abs(x) - 0.045, 0.022) * bump(y - 0.087, 0.015);
+    const orbit = bump(Math.abs(x) - 0.032, 0.022) * bump(y - 0.122, 0.014);
+    const ao = 1 - 0.17 * orbit - 0.23 * smooth(0.145, 0.19, y) - 0.17 * smooth(0.025, -0.005, y);
+    const flush = 0.67 * cheek + 0.37 * bump(x, 0.012) * bump(y - 0.078, 0.008) + 0.2 * orbit;
+    return c.copy(base).lerp(warm, flush * (fem ? 1 : 0.79)).multiplyScalar(ao);
+  });
   // 脖子
-  const nk = fem ? 0.9 : 1, dn = shade(L.skin, 0.9); b.loft([{ c: [0, 1.43, -0.012], rx: 0.058 * nk, rz: 0.056, w: [2, 3, 0.4], col: L.skin, lod: 1 }, { c: [0, 1.475, -0.006], rx: 0.051 * nk, rz: 0.052, w: [2, 3, 0.7], col: L.skin }, { c: [0, 1.52, 0], rx: 0.048 * nk, rz: 0.05, w: [3, 3], col: dn, lod: 1 }, { c: [0, 1.555, 0.004], rx: 0.05 * nk, rz: 0.052, w: [3, 4, 0.6], col: dn }, { c: [0, 1.6, 0], rx: 0.056 * nk, rz: 0.055, w: [4, 4], col: dn, lod: 1 }], 14);
+  const nk = fem ? 0.9 : 1, dn = shade(L.skin, 0.76); b.loft([{ c: [0, 1.43, -0.012], rx: 0.058 * nk, rz: 0.056, w: [2, 3, 0.4], col: L.skin, lod: 1 }, { c: [0, 1.475, -0.006], rx: 0.051 * nk, rz: 0.052, w: [2, 3, 0.7], col: L.skin }, { c: [0, 1.52, 0], rx: 0.048 * nk, rz: 0.05, w: [3, 3], col: dn, lod: 1 }, { c: [0, 1.555, 0.004], rx: 0.05 * nk, rz: 0.052, w: [3, 4, 0.6], col: dn }, { c: [0, 1.6, 0], rx: 0.056 * nk, rz: 0.055, w: [4, 4], col: dn, lod: 1 }], 14);
   if (lod === 2) return;
   const on = (off: number) => (x: number, y: number): V3 => [x, CHIN + y, faceZ(x, y) + off + (lod ? 0.005 : 0)], ex = 0.0335, hc = lum(L.hair) > 0.12 ? shade(L.hair, 0.6) : L.hair, brow = mix(hc, L.skin, fem ? 0.22 : 0.08);
   if (lod === 1) { b.kind = K.hard; for (const s of [-1, 1]) { b.patch([[1, 0], [0, 1], [-1, 0], [0, -1]].map(([x, y]) => [s * ex + x * 0.0155, EYE + 0.001 + y * 0.0118]), [s * ex, EYE], on(0.001), H, 0x2a1c16); b.patch([[0.018, 0], [0, 0.004], [-0.018, 0], [0, -0.003]].map(([x, y]) => [s * 0.035 + x, 0.14 + y]), [s * 0.035, 0.14], on(0.001), H, brow); } return; }
@@ -68,8 +79,16 @@ function buildHead(b: Mesher, L: Look, fem: boolean) {
   for (const s of [-1, 1]) {
     const Y = (t: number, y: number) => EYE + y + t * 0.0012, P = (t: number, y: number): [number, number] => [s * (ex + t * ew), Y(t, y)], ccw = <T,>(a: T[]) => (s > 0 ? a : [...a].reverse()); b.kind = K.hard;
     const alm: [number, number][] = []; for (let i = 0; i < 20; i++) { const q = (i / 20) * Math.PI * 2, t = Math.cos(q); alm.push(P(t, Math.sin(q) >= 0 ? up(t) : low(t))); } b.patch(ccw(alm), P(0, 0.001), on(0.0013), E, 0xf1ece6);
-    const disc = (r: number, cx: number, cy: number, off: number, col: number, clip = 0) => { const o: [number, number][] = []; for (let i = 0; i < 16; i++) { const q = (i / 16) * Math.PI * 2, x = cx + Math.cos(q) * r, t = clamp(((x - s * ex) * s) / ew, -1, 1); o.push([x, clamp(EYE + cy + Math.sin(q) * r, Y(t, low(t) + clip), Y(t, up(t) - clip))]); } b.patch(o, [cx, EYE + cy], on(off), E, col); };
-    const ir = fem ? 0.0098 : 0.0086; disc(ir, s * (ex - 0.0004), 0.0022, 0.0017, 0x1b110c); disc(ir * 0.82, s * (ex - 0.0004), 0.0016, 0.002, 0x4a2d1c, 0.0012); disc(ir * 0.48, s * (ex - 0.0004), 0.002, 0.0023, 0x0b0706); disc(0.0021, s * ex + 0.003, 0.0048, 0.0028, 0xffffff); disc(0.0009, s * ex - 0.0026, -0.0018, 0.0028, 0xcfd6dd);
+    const disc = (r: number, cx: number, cy: number, off: number, col: number, clip = 0) => { const o: [number, number][] = []; for (let i = 0; i < 16; i++) { const q = (i / 16) * Math.PI * 2, x = cx + Math.cos(q) * r, t = clamp(((x - s * ex) * s) / ew, -1, 1); o.push([x, clamp(EYE + cy + Math.sin(q) * r, Y(t, low(t) + clip), Y(t, up(t) - clip))]); } b.patch(o, [cx, EYE + cy], on(off + 0.0005), [B.iris, B.iris], col); };
+    const ir = fem ? 0.0098 : 0.0086, cx = s * (ex - 0.0006);
+    disc(ir, cx, 0.0022, 0.0017, 0x271921);
+    disc(ir * 0.83, cx, 0.0016, 0.002, 0x75452b, 0.0012);
+    disc(ir * 0.56, cx, -0.0009, 0.00225, 0xb37744, 0.001);
+    disc(ir * 0.55, cx, 0.0025, 0.0025, 0x150e17);
+    b.kind = K.glint;
+    disc(0.00225, cx + 0.003, 0.0048, 0.003, 0xfffaf3);
+    disc(0.001, cx - 0.0028, -0.0016, 0.003, 0xd8f3ff);
+    b.kind = K.hard;
     // 上睫毛线、双眼皮褶、下眼线、眉毛
     const band = (n: number, f: (t: number) => [number, number, number], off: number, skin: W, col: number, both = false) => b.grid(n, 1, (u, v) => { const t = s > 0 ? u : 1 - u, [x, y, h] = f(t); return on(off)(s * x, y + h * (v - 0.5)); }, skin, col, both);
     band(12, (q) => { const t = q * 2.16 - 1.02, h = lerp(0.0007, fem ? 0.0038 : 0.0029, smooth(0, 0.7, q)) * (q > 0.93 ? 0.55 : 1); return [ex + t * ew, Y(t, up(clamp(t, -1, 1))) + h * 0.32 + Math.max(0, t - 0.95) * 0.012, h]; }, 0.0029, A, 0x17100d, true);
@@ -80,8 +99,13 @@ function buildHead(b: Mesher, L: Look, fem: boolean) {
     b.geo(ear, H, mix(L.skin, 0xd9705c, 0.13), new THREE.Matrix4().compose(new THREE.Vector3(s * 0.0845, CHIN + 0.108, -0.006), new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.18, s * -0.42, s * -0.1)), new THREE.Vector3(0.0095, 0.029, 0.0185)));
   }
   // 嘴唇
-  b.kind = K.skin; const lip = mix(L.skin, 0xb8493f, fem ? 0.52 : 0.34), mw = fem ? 0.0185 : 0.0205, line = (t: number) => 0.0514 + 0.0026 * t * t, lipBand = (f: (t: number) => [number, number], col: number, off: number) => b.grid(14, 2, (u, v) => { const t = u * 2 - 1, [lo, hi] = f(t); return on(off)(t * mw, lerp(lo, hi, v)); }, H, col), edge = (t: number) => Math.max(0, 1 - Math.abs(t) ** 2.4);
-  lipBand((t) => [line(t), line(t) + edge(t) * (0.0052 - 0.0014 * bump(t, 0.16))], lip, 0.0009); lipBand((t) => [line(t) - edge(t) * 0.0064, line(t)], mix(lip, 0xffb0a0, 0.12), 0.0009); lipBand((t) => [line(t) - 0.0006 * edge(t) - 0.0001, line(t) + 0.0006 * edge(t) + 0.0001], mix(lip, 0x3a120e, 0.72), 0.0014);
+  b.kind = K.skin; const lip = mix(L.skin, 0xb8493f, fem ? 0.52 : 0.34), mw = fem ? 0.0185 : 0.0205, line = (t: number) => 0.0514 + 0.0037 * t * t, lipBand = (f: (t: number) => [number, number], col: number, off: number, jaw = false) => b.grid(14, 2, (u, v) => { const t = u * 2 - 1, [lo, hi] = f(t); return on(off)(t * mw, lerp(lo, hi, v)); }, (u) => [B.head, B.mouth, jaw ? edge(u * 2 - 1) : 0], col), edge = (t: number) => Math.max(0, 1 - Math.abs(t) ** 2.4);
+  lipBand((t) => [line(t), line(t) + edge(t) * (0.0052 - 0.0014 * bump(t, 0.16))], lip, 0.001);
+  lipBand((t) => [line(t) - edge(t) * 0.0064, line(t)], mix(lip, 0xffb0a0, 0.19), 0.001, true);
+  b.grid(14, 1, (u, v) => {
+    const t = u * 2 - 1;
+    return on(0.0016)(t * mw, line(t) + (v - 0.5) * (0.0014 * edge(t) + 0.0002));
+  }, (u, v) => [B.head, B.mouth, (1 - v) * edge(u * 2 - 1)], mix(lip, 0x3a120e, 0.79));
   for (const s of [-1, 1]) b.patch([[1, 0], [0.5, 0.8], [-0.5, 0.8], [-1, 0], [-0.5, -0.8], [0.5, -0.8]].map(([x, y]) => [s * 0.0062 + x * 0.0024, 0.0712 + y * 0.0011]), [s * 0.0062, 0.0712], on(0.0011), H, mix(L.skin, 0x5a2018, 0.6));
   if (L.glasses) {
     b.kind = K.hard; const fr = 0x222226, gz = faceZ(ex, EYE) + 0.0125, loop: V3[] = [], n: V3[] = []; for (let i = 0; i < 22; i++) { const q = (i / 22) * Math.PI * 2, e = 0.82; loop.push([Math.sign(Math.cos(q)) * Math.abs(Math.cos(q)) ** e * 0.0235, Math.sign(Math.sin(q)) * Math.abs(Math.sin(q)) ** e * 0.0195, 0]); n.push([0, 0, 1]); }
@@ -96,7 +120,7 @@ const LINE = { // 发际线：方位 → 高度
   long: [[0, 0.204], [0.45, 0.2], [0.8, 0.186], [1.02, 0.155], [1.2, 0.132], [1.42, 0.137], [1.75, 0.137], [1.95, 0.108], [2.3, 0.07], [2.7, 0.048], [3.1416, 0.042]],
 };
 function buildHair(b: Mesher, L: Look) {
-  const lod = b.lod, H: W = [B.head, B.head], hc = L.hair, r = makeRng(L.hairStyle * 7 + 3), st = L.top === 'camo' ? 1 : L.hairStyle, line = st < 2 ? LINE.crop : LINE.long; b.kind = K.hair;
+  const lod = b.lod, H: W = [B.head, B.head], hc = mix(L.hair, 0x453444, 0.14), r = makeRng(L.hairStyle * 7 + 3), st = L.top === 'camo' ? 1 : L.hairStyle, line = st < 2 ? LINE.crop : LINE.long; b.kind = K.hair;
   const vol = st === 1 ? [0.008, 0.0045] : st === 0 ? [0.023, 0.009] : st === 2 ? [0.019, 0.015] : [0.014, 0.0085], thick = (th: number) => lerp(vol[1], vol[0], smooth(1.45, 0.55, th)); // 顶部、两侧的厚度
   const nu = lod === 0 ? 40 : lod === 1 ? 14 : 8, nv = lod === 0 ? 10 : lod === 1 ? 5 : 3, ends: number[] = []; for (let i = 0; i <= nu; i++) ends.push(angleAt(((i / nu) * 2 - 1) * Math.PI, table(line, Math.abs((i / nu) * 2 - 1) * Math.PI, 1) - (lod === 2 && st !== 1 ? 0.018 * smooth(1, 0.5, Math.abs((i / nu) * 2 - 1) * Math.PI) : 0)));
   b.grid(nu, nv, (u, v) => { const a = (u * 2 - 1) * Math.PI, end = ends[Math.round(u * nu)], th = end * (1 - v), e = 1 - v, clump = st === 1 || lod ? 0 : 0.0022 * Math.sin(a * 13 + Math.sin(th * 4) * 1.6) * Math.sin(Math.min(1, e * 1.3) * Math.PI); return scalp(th, a, e > 0.999 ? (lod ? 0.003 : -0.001) : thick(th) * Math.min(1, ((1 - e) / 0.16) ** 0.5) + clump); }, H, (u, v) => (v < 0.01 ? shade(hc, 0.85) : hc));
@@ -107,11 +131,19 @@ function buildHair(b: Mesher, L: Look) {
     const p: V3[] = [], n: V3[] = [], ws: number[] = [], ts: number[] = [], t1 = angleAt(a, 0.125), A = lod ? 2 : 5, D = lod ? 2 : 5, e = scalp(t1, a, off); for (let i = 0; i <= A; i++) { const q = i / A, pt = scalp(lerp(0.32, t1, q), a, lerp(thick(0.3) - 0.003, off, q)); p.push(pt); n.push(outward(pt)); ws.push(w * lerp(0.55, 1, q)); ts.push(t); }
     const l = Math.hypot(e[0], e[2] + 0.01), d: V3 = [e[0] / l, 0, (e[2] + 0.01) / l]; for (let i = 1; i <= D; i++) { const q = i / D, o = Math.sin(q * 2.4) * 0.006 - curl * q * q; p.push([e[0] + d[0] * o, lerp(e[1], CHIN + bottom, q), e[2] + d[2] * o]); n.push(d); const f = (1 - q ** 4) ** 0.6; ws.push(w * f + 0.0008); ts.push(t * f + 0.0006); } b.sweep(p, n, ws, ts, H, shade(hc, k), { seg: 6 }); };
   const fringe = (n: number, half: number, y: number, sweep: number, w: number, lift: number) => { for (let i = 0; i < n; i++) { const q = n > 1 ? (i / (n - 1)) * 2 - 1 : 0, a = q * half, e = clamp(a + sweep * (0.6 + r() * 0.5), -1.2, 1.2), thin = !lod && i % 3 === 1, yy = y + Math.abs(q) * -0.005 + (thin ? 0.012 : 0) + (r() - 0.5) * 0.016; lock(a * 0.62, 0.3 + r() * 0.12, e, angleAt(e, yy), thick(0.4) - 0.004, lift + (thin ? 0.0035 : 0) + r() * 0.0025, w * (thin ? 0.6 : 1 + r() * 0.35), 0.006, 0.88 + r() * 0.3); } };
+  // 在刘海和后发之间插入不同长度的细发束，打破整齐的剪影。
+  if (!lod) {
+    const strand = makeRng(129 + st);
+    for (let i = 0; i < 12; i++) {
+      const a = (i - 5.5) * 0.172 + strand() * 0.06, end = a + (st === 0 ? 0.26 : 0.16);
+      lock(a - 0.17, 0.53, end, angleAt(end, 0.149 + strand() * 0.029), thick(0.53), 0.009, 0.003 + strand() * 0.003, 0.0024, 1.15 + strand() * 0.6);
+    }
+  }
   if (st === 0) {
     fringe(lod === 0 ? 13 : lod === 1 ? 4 : 0, 0.95, 0.16, 0.34, lod ? 0.026 : 0.0165, 0.006); if (lod) return;
     for (let i = 0; i < 20; i++) { const a = i * 2.4 + r() * 0.5, t0 = 0.12 + r() * 0.5; lock(a, t0, a + 0.35, t0 + 0.5 + r() * 0.2, 0.017, 0.026 - t0 * 0.008 + r() * 0.003, 0.013 + r() * 0.005, 0.0065, 0.88 + r() * 0.3); } // 头顶打碎
     for (const s of [-1, 1]) for (let i = 0; i < 4; i++) lock(s * (0.95 + i * 0.13), 0.8, s * (1.12 + i * 0.07), angleAt(s * (1.12 + i * 0.07), 0.112 + i * 0.006), 0.013, 0.003, 0.012, 0.005, 0.86 + r() * 0.2);
-    for (let i = 0; i < 9; i++) { const a = Math.PI + (i / 8 - 0.5) * 2; lock(a, 0.95, a, angleAt(a, 0.056 + Math.abs(i - 4) * 0.006 + r() * 0.006), 0.014, 0.004, 0.015, 0.006, 0.86 + r() * 0.2); }
+    for (let i = 0; i < 9; i++) { const a = Math.PI + (i / 8 - 0.5) * 2; lock(a, 0.84, a + 0.13, angleAt(a, 0.041 + Math.abs(i - 4) * 0.008 + r() * 0.012), 0.014, 0.004, 0.015, 0.006, 0.86 + r() * 0.2); }
   } else if (st === 2) {
     const n = lod === 0 ? 10 : lod === 1 ? 4 : 2; for (const s of [-1, 1]) for (let i = 0; i < n; i++) { const a = lerp(1.0, 3.02, n > 1 ? i / (n - 1) : 0); fall(s * a, -0.048 + 0.03 * smooth(1.5, 0.95, a) + (lod ? 0 : r() * 0.012), lod ? 0.034 : 0.0215, lod ? 0.014 : 0.0095, 0.0155 + (lod ? 0 : (i % 2) * 0.003), 0.88 + r() * 0.24, 0.016); }
     b.grid(lod ? 8 : 18, 2, (u, v) => { const a = lerp(1.15, Math.PI * 2 - 1.15, u), p = scalp(angleAt(a, 0.115), a, 0.009), k = lerp(0.9, 1, v); return [p[0] * k, lerp(CHIN - 0.03, p[1] + 0.02, v), p[2] * k]; }, H, shade(hc, 0.7), true); // 内层，挡住脖子后面的空隙
@@ -137,6 +169,18 @@ function buildCap(b: Mesher) { // 作训帽
   if (!b.lod) { b.kind = K.hard; b.patch([...Array(10)].map((_, i): [number, number] => { const q = Math.PI / 2 + (i / 10) * Math.PI * 2, r = i % 2 ? 0.0046 : 0.011; return [Math.cos(q) * r, 0.222 + Math.sin(q) * r]; }), [0, 0.222], (x, yy) => [x, y + yy, 0.1035 - (x * x) * 6], H, 0xc22a2a); }
 }
 
+// 简化为校门轮廓的刺绣章，贴合衣料或背包的曲面，不用独立贴图或材质。
+function crest(b: Mesher, w: W, surface: (x: number, y: number, depth: number) => V3, color: number) {
+  const border: [number, number][] = [[0, -1.15], [0.72, -0.61], [0.92, -0.19], [1, 0.82], [0, 1.05], [-1, 0.82], [-0.92, -0.19], [-0.72, -0.61]];
+  b.patch(border, [0, 0], (x, y) => surface(x, y, 0), w, 0xead5a3);
+  b.patch(border, [0, 0], (x, y) => surface(x * 0.9, y * 0.9, 0.0007), w, color);
+  const bar = (x: number, y: number, width: number, height: number) => b.grid(2, 1,
+    (u, v) => surface(x + (u - 0.5) * width, y + (v - 0.5) * height, 0.0015), w, 0xfff6df);
+  bar(0, 0.47, 0.78, 0.1); bar(0, 0.25, 1.32, 0.14);
+  for (const x of [-0.49, -0.22, 0.22, 0.49]) bar(x, -0.05, 0.13, 0.54);
+  bar(0, -0.41, 0.94, 0.1);
+}
+
 // ---------------------------------------------------------------- 衣着
 type Body = (y: number) => { x: number; f: number; k: number; c: number };
 const TORSO = [ // y, 半宽, 前, 后
@@ -153,6 +197,9 @@ function buildClothes(b: Mesher, L: Look, fem: boolean) {
   b.kind = cloth; const hem = hood ? 0.872 : shirt ? 0.838 : camo ? 0.85 : 0.852;
   const lower: Ring[] = hood ? [ring(hem + 0.02, trim, 0, 0.88), ring(hem, trim, undefined, 0.93), ring(hem + 0.045, trim, 0, 0.94), ring(hem + 0.045, tc, 0, 0.945), ring(hem + 0.062, tc, 1, 1.03)] : [ring(hem + 0.03, shade(tc, 0.55), 0, 0.95), ring(hem + 0.002, shade(tc, 0.8), 0, 0.98), ring(hem, tc, undefined, 1, 0.002), ring(hem + 0.012, shade(tc, 0.93), 0, 1, 0.002), ring(hem + 0.014, tc, 0, 1, 0.001)];
   const neck: Ring[] = [ring(1.464, tc, 1), ring(1.48, tc)]; const torso = b.loft([...lower, ...[0.96, 1.0, 1.04, 1.08, 1.13, 1.18, 1.23, 1.28, 1.33, 1.37, 1.4, 1.42, 1.442].map((y, i) => ring(y, tc, i === 2 || i === 7 || i === 10 ? undefined : i === 5 || i === 9 || i === 12 ? 1 : 0)), ...neck], 28, { disp: folds, capB: lod > 0 });
+  if (!lod && !camo && !shirt) {
+    crest(b, tw(1.341), (x, y, d) => on((0.055 + x * 0.021) * S, 1.341 + y * 0.021, 0.0055 + d), 0x9e2032);
+  }
   // 领口
   if (!lod && (L.top === 'tee' || hood)) { const nc = L.top === 'tee' ? (ringer ? trim : shade(tc, 0.86)) : shade(tc, 0.88), R = (y: number, r: number, k: number): Ring => ({ c: [0, y, -0.005], rx: r * nk, rz: r * 0.9 * k * nk, rb: r * 0.92 * nk, w: tw(1.47), col: nc, tilt: TILT }); b.loft([R(1.473, 0.079, 1), R(1.483, 0.0755, 1), R(1.489, 0.068, 1), R(1.486, 0.063, 1), R(1.462, 0.06, 1)], 24); }
   if (shirt || camo) { // 翻领、门襟和纽扣
@@ -175,7 +222,7 @@ function buildClothes(b: Mesher, L: Look, fem: boolean) {
     const sh = WORLD[u], el = WORLD[f], wr = WORLD[h], X = (x: number) => s * (Math.abs(x) - inset), at = (a: THREE.Vector3, c: THREE.Vector3, t: number): V3 => [X(lerp(a.x, c.x, t)), lerp(a.y, c.y, t), lerp(a.z, c.z, t)], side: [number, number] = [s, 0], sl = hood ? 1.13 : camo ? 1.08 : 1;
     const cap: Ring[] = ([[0, 0.1, 1.392, 0.05, 0.064, 0.1, 0], [22, 0.138, 1.393, 0.0535, 0.0655, 0.32, 2], [48, 0.163, 1.384, 0.0555, 0.0645, 0.6, 1], [70, 0.177, 1.363, 0.0555, 0.062, 0.82, 0], [88, 0.183, 1.332, 0.0545, 0.06, 0.96, 2]] as const).map(([d, x, y, rx, rz, w, l]) => { const q = (d * Math.PI) / 180; return { c: [X(x), y, -0.004], rx: rx * am * sl, rz: rz * am * sl, w: [2, u, w], col: tc, u: [s * Math.sin(q), Math.cos(q)], lod: l as Lod }; });
     const sf = (a: number, y: number) => 0.0022 * Math.sin(a * 3 + y * 55 + sd) * smooth(1.36, 1.24, y); let sleeve: [number, number]; b.kind = cloth;
-    if (!long) { const e = at(sh, el, 0.62), hc2 = ringer ? trim : shade(tc, 0.92), R = (dy: number, k: number, col: number, l?: Lod): Ring => ({ c: [e[0], e[1] + dy, e[2]], rx: 0.061 * am * k, rz: 0.0665 * am * k, w: [u, u], col, u: side, lod: l }); sleeve = b.loft([...cap, { c: at(sh, el, 0.42), rx: 0.0565 * am, rz: 0.062 * am, w: [u, u], col: tc, u: side, lod: 0 }, R(0.016, 0.995, tc, 1), R(0.016, 1, hc2, 1), R(0, 1.02, lod === 2 ? tc : hc2), R(0.001, 0.96, shade(hc2, 0.8), 0), R(0.03, 0.88, shade(tc, 0.5), 0)], 18, { disp: sf }); }
+    if (!long) { const e = at(sh, el, 0.62), hc2 = ringer ? trim : shade(tc, 0.92), R = (dy: number, k: number, col: number, l?: Lod): Ring => ({ c: [e[0], e[1] + dy, e[2]], rx: 0.061 * am * k, rz: 0.0665 * am * k, w: [u, u], col, u: side, lod: l }); sleeve = b.loft([...cap, { c: at(sh, el, 0.42), rx: 0.0565 * am, rz: 0.062 * am, w: [u, u], col: tc, u: side, lod: 0 }, R(0.027, 0.987, tc, 0), R(0.027, 0.988, hc2, 0), R(0.023, 0.991, hc2, 0), R(0.023, 0.992, tc, 0), R(0.016, 0.995, tc, 1), R(0.016, 1, hc2, 1), R(0, 1.02, lod === 2 ? tc : hc2), R(0.001, 0.96, shade(hc2, 0.8), 0), R(0.03, 0.88, shade(tc, 0.5), 0)], 18, { disp: sf }); }
     else {
       const cf = hood ? trim : shirt ? shade(tc, 1.04) : tc, A = (t: number, r: number, k: number, l?: Lod): Ring => ({ c: at(sh, el, t), rx: r * am * sl, rz: r * 1.08 * am * sl, w: [u, f, k], col: tc, u: side, lod: l }), F = (t: number, r: number, k: number, l?: Lod, col = tc): Ring => ({ c: at(el, wr, t), rx: r * am * sl, rz: r * 1.12 * am * sl, w: k < 1 ? [u, f, k] : [f, f], col, u: side, lod: l }), c0 = hood ? 0.029 : 0.0325;
       sleeve = b.loft([...cap, A(0.42, 0.0515, 0, 0), A(0.6, 0.049, 0, 1), A(0.78, 0.0475, 0.12, 0), A(0.9, 0.0465, 0.3, 0), A(1, 0.046, 0.5), F(0.09, 0.046, 0.7, 0), F(0.2, 0.0455, 0.88, 0), F(0.4, 0.0425, 1, 1), F(0.62, 0.0395, 1, 0), F(0.78, hood ? 0.0395 : 0.036, 1, 0), F(0.83, c0 * 1.08, 1, 0), F(0.83, c0 * 1.09, 1, 0, cf), F(0.985, c0, 1, undefined, cf), F(0.985, c0 * 0.88, 1, 0, shade(cf, 0.75)), F(0.9, c0 * 0.8, 1, 0, shade(cf, 0.5))], 18, { disp: (a, y) => sf(a, y) + 0.0028 * bump(y - el.y, 0.05) * Math.sin(y * 130 + a * 2) });
@@ -184,7 +231,10 @@ function buildClothes(b: Mesher, L: Look, fem: boolean) {
     const hx = X(wr.x), hy = (d: number) => wr.y - d, HW: W = [h, h], arm: Ring[] = long ? [q(at(el, wr, 0.86), 0.022, 0.028, [f, f], 0)] : [q(at(sh, el, 0.45), 0.0425, 0.045, [u, u]), q(at(sh, el, 0.75), 0.0385, 0.041, [u, f, 0.1], 0), q(at(sh, el, 0.92), 0.0365, 0.0385, [u, f, 0.35], 0), q(at(el, wr, 0.04), 0.0365, 0.039, [u, f, 0.62], 1), q(at(el, wr, 0.2), 0.0375, 0.042, [u, f, 0.9], 0), q(at(el, wr, 0.4), 0.0345, 0.0395, [f, f], 1), q(at(el, wr, 0.7), 0.0255, 0.031, [f, f], 0)];
     b.loft([...arm, q(at(el, wr, 0.93), 0.02, 0.0265, [f, h, 0.2]), q([hx, hy(0.008), wr.z + 0.001], 0.0185, 0.0265, [f, h, 0.7], 0), q([hx, hy(0.028), wr.z + 0.003], 0.0175, 0.032, HW, 0), q([hx - s * 0.001, hy(0.055), wr.z + 0.003], 0.0165, 0.0385, HW), q([hx - s * 0.002, hy(0.079), wr.z + 0.002], 0.0135, 0.039, HW, 0), q([hx - s * 0.003, hy(0.09), wr.z + 0.002], 0.009, 0.035, HW, 0), ...(lod ? [q([hx - s * 0.012, hy(0.155), wr.z + 0.002], 0.008, 0.024, HW)] : [])], 14, { capB: true });
     if (!lod) {
-      ([[0.0275, 0.06, 0.0079], [0.0095, 0.068, 0.0082], [-0.0085, 0.063, 0.0078], [-0.0255, 0.049, 0.0069]] as const).forEach(([z, ln, r], i) => { const c = 1 + i * 0.12, pts = [[0, 0.076], [0.001, 0.09], [0.0035 * c, 0.09 + ln * 0.36], [0.0095 * c, 0.09 + ln * 0.7], [0.0165 * c, 0.09 + ln * 0.95], [0.0185 * c, 0.09 + ln]]; b.sweep(pts.map(([x, d]): V3 => [hx - s * (0.002 + x), hy(d), wr.z + 0.002 + z * am * (1 - d * 0.6)]), pts.map((): V3 => [s, 0, 0]), [1.02, 1.05, 1, 0.94, 0.8, 0.32].map((k) => k * r * am), [0.95, 1, 0.96, 0.9, 0.75, 0.3].map((k) => k * r * am), HW, (j) => (j > 3 ? mix(sk, 0xe08a78, 0.16) : sk), { seg: 6 }); });
+      const knuckle = s > 0 ? B.knuckleL : B.knuckleR, tip = s > 0 ? B.tipL : B.tipR;
+      const finger = (j: number): W => j === 0 ? HW : j === 1 ? [h, knuckle, 0.7] :
+        j === 2 ? [knuckle, tip, 0.12] : [knuckle, tip, j === 3 ? 0.87 : 1];
+      ([[0.0275, 0.06, 0.0079], [0.0095, 0.068, 0.0082], [-0.0085, 0.063, 0.0078], [-0.0255, 0.049, 0.0069]] as const).forEach(([z, ln, r], i) => { const c = 1 + i * 0.12, pts = [[0, 0.076], [0.001, 0.09], [0.0035 * c, 0.09 + ln * 0.36], [0.0095 * c, 0.09 + ln * 0.7], [0.0165 * c, 0.09 + ln * 0.95], [0.0185 * c, 0.09 + ln]]; b.sweep(pts.map(([x, d]): V3 => [hx - s * (0.002 + x), hy(d), wr.z + 0.002 + z * am * (1 - d * 0.6)]), pts.map((): V3 => [s, 0, 0]), [1.02, 1.05, 1, 0.94, 0.8, 0.32].map((k) => k * r * am), [0.95, 1, 0.96, 0.9, 0.75, 0.3].map((k) => k * r * am), finger, (j) => (j > 3 ? mix(sk, 0xe08a78, 0.16) : sk), { seg: 6 }); });
       const th = [[0.002, 0.02, 0.018], [0.007, 0.042, 0.036], [0.012, 0.064, 0.0455], [0.016, 0.083, 0.047], [0.017, 0.09, 0.046]]; b.sweep(th.map(([x, d, z]): V3 => [hx - s * x, hy(d), wr.z + z * am]), th.map((): V3 => [s, 0, 0.5]), [0.0125, 0.0115, 0.0098, 0.0085, 0.0035].map((v) => v * am), [0.0125, 0.0112, 0.0092, 0.0075, 0.003].map((v) => v * am), HW, sk, { seg: 6 });
     }
   }
@@ -209,9 +259,10 @@ function buildLegs(b: Mesher, L: Look, fem: boolean) {
     if (leg) b.weld(pelvis, leg, 0.04);
     // 运动鞋：鞋底、鞋面、鞋口、鞋带
     const F: W = [ft, ft], hw = fem ? 0.93 : 1, sole = lum(L.shoe) > 0.6 ? 0xdedbd2 : 0xf2f0ea, warp = (px: number, pz: number): [number, number] => { const q = clamp((pz + 0.12) / 0.24); return [px * lerp(0.8, 1.04, smooth(0.1, 0.65, q)) * hw + s * 0.005 * Math.sin(q * Math.PI), pz]; }, Z = (y: number, zf: number, zb: number, w: number, col: number, l?: Lod, pow = 0.86, sk = F): Ring => ({ c: [x, y, (zf + zb) / 2], rx: w, rz: (zf - zb) / 2, w: sk, col, pow, lod: l });
-    b.kind = K.hard; b.loft([Z(0, 0.168, -0.07, 0.041, sole), Z(0.006, 0.177, -0.076, 0.0455, sole, 0), Z(0.02, 0.179, -0.077, 0.046, sole, 0), Z(0.029, 0.177, -0.076, 0.0455, sole)], 18, { capA: true, warp });
+    b.kind = K.hard; b.loft([Z(0, 0.168, -0.07, 0.041, lod ? sole : 0x42444b), Z(0.006, 0.177, -0.076, 0.0455, 0x42444b, 0), Z(0.007, 0.177, -0.076, 0.0455, sole, 0), Z(0.02, 0.179, -0.077, 0.046, sole, 0), Z(0.029, 0.177, -0.076, 0.0455, sole)], 18, { capA: true, warp });
     b.kind = K.cloth; const up = shade(L.shoe, 0.97), acc = lum(L.shoe) > 0.6 ? 0x8f98a5 : shade(L.shoe, lum(L.shoe) < 0.05 ? 3 : 0.55); b.loft([Z(0.026, 0.173, -0.073, 0.0435, up), Z(0.04, 0.171, -0.0745, 0.0435, up, 0, 0.9), Z(0.053, 0.157, -0.0745, 0.0422, up, 1, 0.95), Z(0.066, 0.13, -0.0745, 0.0402, up, 0, 1), Z(0.079, 0.098, -0.0745, 0.0385, up, 0, 1), Z(0.092, 0.07, -0.07, 0.037, up, 1, 1), Z(0.104, 0.056, -0.0635, 0.0355, acc, 0, 1, [ft, sh, 0.15]), Z(0.108, 0.05, -0.061, 0.032, acc, 0, 1, [ft, sh, 0.15]), Z(0.09, 0.044, -0.055, 0.027, shade(acc, 0.5), undefined, 1, [ft, sh, 0.15])], 18, { warp, capB: true });
     if (!lod) { for (let i = 0; i < 4; i++) { const y = 0.0625 + i * 0.0092, z = 0.134 - i * 0.0195, w = 0.0165 + i * 0.001, cx = x + s * 0.003; b.sweep([[cx - w, y - 0.004, z - 0.006], [cx, y + 0.0045, z + 0.003], [cx + w, y - 0.004, z - 0.006]], [[0, 1, 0.6], [0, 1, 0.6], [0, 1, 0.6]], [0.003, 0.0032, 0.003], [0.0022, 0.0024, 0.0022], F, lum(L.shoe) > 0.6 ? 0xfafaf8 : 0xe8e6e0, { seg: 5 }); }
+      b.grid(2, 4, (u, v) => [x + (0.5 - u) * 0.026, 0.03 + 0.08 * v, -0.077 + 0.014 * v ** 4 + 0.003 * Math.abs(2 * u - 1)], F, (_, v) => v > 0.65 ? 0xe9cd9e : acc);
       for (const o of [-1, 1]) { const p = [[0.034, 0.068, 0.043], [0.047, 0.03, 0.0405], [0.064, 0, 0.0365], [0.079, -0.022, 0.0335]].map(([y, z, w]): V3 => [x + o * w * hw + s * 0.003, y, z]); b.sweep(p, p.map((): V3 => [o, 0.3, 0]), [0.0055, 0.006, 0.005, 0.003], [0.0018, 0.002, 0.002, 0.0015], F, acc, { seg: 5 }); } }
   }
   if (skirt) { // 百褶裙：左右两半分别跟着大腿走
@@ -221,20 +272,69 @@ function buildLegs(b: Mesher, L: Look, fem: boolean) {
 }
 
 function buildBag(b: Mesher, bg: number, on: (x: number, y: number, off: number, back: boolean) => V3, body: Body) {
-  const lod = b.lod, C: W = [2, 2], back = -body(1.25).k - 0.012, dk = shade(bg, 0.68); b.kind = K.cloth;
-  const box = (list: number[][], front: number, x: number, dep: number, col: number) => b.loft(list.map(([y, w, d, l]): Ring => ({ c: [0, y, front - (dep * d) / 2], rx: x * w, rz: (dep * d) / 2, w: C, col, pow: 0.5, lod: l as Lod })), lod ? 12 : 28, { capA: true, capB: true });
+  const lod = b.lod, bone = lod ? B.chest : B.pack, C: W = [bone, bone], back = -body(1.25).k - 0.012;
+  const dk = shade(bg, 0.62), web = 0x2c2d38, steel = 0xc3c8cb;
+  b.kind = K.cloth;
+  const box = (list: number[][], front: number, x: number, dep: number, col: number) => b.loft(list.map(([y, w, d, l]): Ring => ({ c: [0, y, front - (dep * d) / 2], rx: x * w, rz: (dep * d) / 2, w: C, col: !lod && y <= 1.045 ? web : col, pow: 0.5, lod: l as Lod })), lod ? 12 : 28, { capA: true, capB: true });
   box([[1.012, 0.72, 0.6, 1], [1.022, 0.9, 0.86, 0], [1.045, 0.985, 0.98, 2], [1.12, 1, 1.03, 0], [1.24, 0.99, 1, 1], [1.33, 0.95, 0.92, 0], [1.385, 0.87, 0.8, 2], [1.42, 0.72, 0.64, 0], [1.437, 0.5, 0.45, 1]], back, 0.142, 0.135, bg);
   if (lod < 2) box([[1.04, 0.86, 0.7, 1], [1.05, 0.97, 0.95, 0], [1.1, 1, 1, 1], [1.17, 0.98, 0.95, 0], [1.205, 0.9, 0.7, 1], [1.215, 0.8, 0.4, 0]], back - 0.115, 0.108, 0.062, shade(bg, 0.86));
   const strap = (p: V3[], n: V3[], w: number, t: number, col: number) => b.sweep(p, n, p.map(() => w), p.map(() => t), C, col, { seg: 4 });
-  if (!lod) { // 拉链、提手、织带标
-    const arc: V3[] = [], an: V3[] = []; for (let i = 0; i <= 14; i++) { const q = (i / 14) * Math.PI, x = Math.cos(q) * 0.1355, y = 1.2 + Math.sin(q) ** 0.75 * 0.187; arc.push([x * (y > 1.33 ? 0.96 : 1.02), y, back - 0.078]); an.push([Math.cos(q), Math.sin(q), 0]); } strap(arc, an, 0.0035, 0.0035, dk);
-    strap([[-0.078, 1.195, back - 0.162], [0, 1.199, back - 0.17], [0.078, 1.195, back - 0.162]], [[0, 0.5, -1], [0, 0.5, -1], [0, 0.5, -1]], 0.0028, 0.0025, dk); strap([[-0.03, 1.42, back - 0.02], [-0.022, 1.455, back - 0.018], [0.022, 1.455, back - 0.018], [0.03, 1.42, back - 0.02]], [[-1, 0.4, 0], [-0.4, 1, 0], [0.4, 1, 0], [1, 0.4, 0]], 0.008, 0.003, dk); b.patch([[0.02, 0.009], [-0.02, 0.009], [-0.02, -0.009], [0.02, -0.009]].map(([x, y]): [number, number] => [x, y]), [0, 0], (x, y) => [-x, 1.125 + y, back - 0.115 - 0.0645], C, 0xe8e4da);
+  if (!lod) {
+    const curve = (pts: V3[], radius: number, col: number) =>
+      strap(pts, pts.map((): V3 => [0, 0, -1]), radius, radius, col);
+    // 包盖接缝、拉链、提手
+    const seam: V3[] = [[-0.126, 1.128, back - 0.111], [-0.121, 1.251, back - 0.111],
+      [-0.112, 1.329, back - 0.108], [-0.088, 1.373, back - 0.107], [-0.046, 1.389, back - 0.109],
+      [0, 1.393, back - 0.108]];
+    seam.push(...seam.slice(0, -1).reverse().map(([x, y, z]): V3 => [-x, y, z]));
+    curve(seam, 0.004, web);
+    curve(seam.map(([x, y, z]) => [x * 0.977, y - 0.007, z - 0.004]), 0.002, shade(bg, 1.6));
+    strap([[-0.03, 1.42, back - 0.02], [-0.022, 1.46, back - 0.018], [0.022, 1.46, back - 0.018], [0.03, 1.42, back - 0.02]],
+      [[-1, 0.4, 0], [-0.4, 1, 0], [0.4, 1, 0], [1, 0.4, 0]], 0.009, 0.004, web);
+    crest(b, C, (x, y, d) => [-x * 0.035, 1.297 + y * 0.035, back - 0.133 + y * 0.004 - d], 0x343445);
+    const zip: V3[] = [[-0.093, 1.171, back - 0.158], [-0.071, 1.185, back - 0.17], [0, 1.188, back - 0.173],
+      [0.071, 1.185, back - 0.17], [0.093, 1.171, back - 0.158]];
+    curve(zip, 0.004, web);
+    curve(zip.map(([x, y, z]) => [x, y, z - 0.003]), 0.0012, steel);
+    b.grid(6, 1, (u, v) => [(0.5 - u) * 0.193, 1.069 + 0.012 * v, back - 0.179 + 0.012 * (2 * u - 1) ** 4], C, 0xb7b6ad);
+    // 网兜、收口和随行杯
+    for (const s of [-1, 1]) {
+      const side = (y: number, r: number, col: number): Ring =>
+        ({ c: [s * 0.141, y, back - 0.073], rx: r, rz: r * 1.4, pow: 0.65, w: C, col });
+      b.loft([side(1.04, 0.015, web), side(1.065, 0.03, dk), side(1.18, 0.035, dk),
+        side(1.181, 0.036, web), side(1.196, 0.036, web)], 10, { capA: true, capB: true });
+    }
+    b.kind = K.metal;
+    const cup = (y: number, r: number, col: number): Ring => ({ c: [0.145, y, back - 0.073], rx: r, rz: r, w: C, col });
+    b.loft([cup(1.19, 0.029, 0x62788a), cup(1.25, 0.029, 0x7395aa), cup(1.266, 0.021, steel),
+      cup(1.273, 0.023, web), cup(1.294, 0.023, web), cup(1.297, 0.02, steel)], 12, { capB: true });
+    for (const [x, y, z] of [zip[1], seam[7]]) {
+      b.geo(new THREE.BoxGeometry(0.015, 0.011, 0.009), C, steel, new THREE.Matrix4().setPosition(x, y, z - 0.006));
+      curve([[x, y, z - 0.008], [x + 0.005, y - 0.014, z - 0.016], [x + 0.01, y - 0.035, z - 0.023]], 0.0035, steel);
+      b.geo(new THREE.BoxGeometry(0.011, 0.022, 0.005), C, 0xcc8844,
+        new THREE.Matrix4().makeRotationZ(0.22).setPosition(x + 0.01, y - 0.036, z - 0.024));
+    }
+    b.kind = K.cloth;
   }
+  // 包身跟随步子轻微晃动，肩带固定在胸骨。
+  const anchor: W = [B.chest, B.chest];
   if (lod < 2) for (const s of [-1, 1]) { // 肩带：扁带贴着后背、肩头和前胸
     const f = (x: number, y: number, o = 0.0055) => on(s * x, y, o, false), k = (x: number, y: number, o = 0.0055) => on(s * x, y, o, true), top = (x: number, z: number): V3 => { let lo = 1.4, hi = 1.49; for (let i = 0; i < 10; i++) { const m = (lo + hi) / 2, q = body(m), zz = z / (z > 0 ? q.f : q.k); if ((x / q.x) ** 2 + zz * zz < 1) lo = m; else hi = m; } return [s * x, lo + 0.0085 - 0.32 * z * 0.8, z]; };
     const p: V3[] = [k(0.062, 1.36, 0.012), k(0.068, 1.41, 0.008), top(0.076, -0.045), top(0.083, -0.012), top(0.088, 0.022), f(0.094, 1.415, 0.008), f(0.099, 1.375), f(0.104, 1.32), f(0.11, 1.26), f(0.117, 1.2), f(0.126, 1.14), f(0.138, 1.09, 0.004)], sx = p[p.length - 1][0]; p.push([sx * 1.09, 1.062, 0.005], [sx * 0.98, 1.05, -0.07], [sx * 0.9, 1.045, back - 0.02]);
     const n: V3[] = p.map(([x, y, z], i) => (i < 2 ? [0, 0.2, -1] : i < 5 ? [s * 0.25, 1, i === 2 ? -0.45 : i === 4 ? 0.45 : 0] : i < 12 ? [x * 4, 0.05, 0.8] : [s, 0, z * 3 + y * 0])); const keep = p.map((_, i) => i).filter((i) => !lod || i % 3 === 0 || i === p.length - 1);
-    b.sweep(keep.map((i) => p[i]), keep.map((i) => n[i]), keep.map((i) => (i < 9 ? 0.0225 : i < 11 ? 0.017 : 0.0095)), keep.map((i) => (i < 10 ? 0.0055 : 0.0025)), C, (i) => (keep[i] > 10 ? dk : shade(bg, 0.8)), { seg: 6 });
+    b.sweep(keep.map((i) => p[i]), keep.map((i) => n[i]), keep.map((i) => (i < 9 ? 0.0225 : i < 11 ? 0.017 : 0.0095)), keep.map((i) => (i < 10 ? 0.0055 : 0.0025)), anchor, (i) => (keep[i] > 10 ? dk : shade(bg, 0.94)), { seg: 6 });
+    if (!lod) {
+      const [x, y, z] = p[7], yaw = s * 0.48;
+      b.kind = K.hard;
+      const buckle = (dy: number, width: number, height: number, depth: number, col: number) =>
+        b.geo(new THREE.BoxGeometry(width, height, 0.009), anchor, col,
+          new THREE.Matrix4().makeRotationY(yaw).setPosition(x + s * (depth * 0.5 - dy * 0.1), y + dy, z + depth));
+      buckle(0, 0.044, 0.032, 0.006, web);
+      buckle(0, 0.032, 0.019, 0.011, dk);
+      buckle(0.001, 0.044, 0.005, 0.014, 0x646269);
+      buckle(-0.059, 0.021, 0.008, 0.006, 0xc9c5b7);
+      b.kind = K.cloth;
+    }
   }
 }
 

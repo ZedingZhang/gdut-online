@@ -1,6 +1,6 @@
 // 玩家控制与跟随镜头。
 import * as THREE from 'three';
-import { Human, buildHumanGeometry, strideOf, type Look } from './humanoid';
+import { Human, buildHumanGeometry, type Look } from './humanoid';
 import { AXLES, FENDER_RADIUS, RideBike, WHEELBASE } from './bike';
 import { Surf, type Space } from '../world/campus';
 import type { Input } from '../engine/input';
@@ -9,7 +9,7 @@ import { clamp, damp, dampAngle, wrapPi } from '../util/math';
 const GRAVITY = 13.5, JUMP_SPEED = 4.7, DROP = 0.7;
 
 export class Player {
-  pos = new THREE.Vector3(); yaw = 0; vy = 0; grounded = true; speed = 0; human: Human; bike = new RideBike(); riding = false; frozen = false; stamina = 1; exhausted = false; energyFactor = 1; walked = 0; stepAcc = 0; pedal = 0;
+  pos = new THREE.Vector3(); yaw = 0; vy = 0; grounded = true; speed = 0; human: Human; bike = new RideBike(); riding = false; frozen = false; stamina = 1; exhausted = false; energyFactor = 1; walked = 0; pedal = 0;
   private airT = 0;
   private jumpBuffer = 0;
   private lean = 0;
@@ -27,8 +27,9 @@ export class Player {
 
   place(x: number, y: number, z: number, yaw = this.yaw) {
     this.pos.set(x, y, z); this.yaw = yaw;
-    this.vy = this.speed = this.airT = this.jumpBuffer = this.stepAcc = 0;
-    this.human.air = this.lean = this.pitch = this.steer = this.human.steer = 0;
+    this.vy = this.speed = this.airT = this.jumpBuffer = 0;
+    this.human.resetMotion();
+    this.lean = this.pitch = this.steer = this.human.steer = 0;
     this.grounded = true;
     this.sync();
   }
@@ -37,14 +38,16 @@ export class Player {
     this.human.group.rotation.set(this.pitch, this.yaw, this.lean, 'YXZ');
   }
   setRiding(on: boolean) {
+    this.human.resetMotion();
     this.riding = this.bike.group.visible = on;
     this.human.action = on ? 'ride' : 'move';
     this.speed = on ? clamp(this.speed, 0, 4) : 0;
-    this.lean = this.pitch = this.steer = this.human.steer = this.jumpBuffer = this.stepAcc = 0;
+    this.lean = this.pitch = this.steer = this.human.steer = this.jumpBuffer = 0;
     this.bike.spin(0, this.pedal);
   }
 
   update(dt: number, input: Input, camYaw: number, wet = 0) {
+    const initialYaw = this.yaw;
     const active = !this.frozen && input.enabled;
     const [ax, ay] = active ? input.axis() : [0, 0], moving = ax !== 0 || ay !== 0;
     const dir = moving ? camYaw + Math.atan2(-ax, ay) : this.yaw;
@@ -93,12 +96,15 @@ export class Player {
       if (moving && !brake && rolling > 0) this.pedal += local * 1.35;
       this.human.pedal = this.pedal; this.human.steer = this.steer;
       this.bike.spin(local, this.pedal, this.steer);
-    } else if (this.grounded && pace > 0.5) {
-      this.stepAcc += distance * 2 / strideOf(pace);
-      if (this.stepAcc >= 1) { this.stepAcc -= 1; this.onStep(pace > 4.4); }
     }
+    const phase = this.human.phase;
     this.human.air = this.airT;
+    this.human.verticalSpeed = this.vy;
+    this.human.yawRate = dt > 0 && !this.riding ? wrapPi(this.yaw - initialYaw) / dt : 0;
     this.human.update(dt, pace); this.sync();
+    // 两脚分别在相位 0 和 π 着地，音效直接跟随动画，跳跃和停步不会积攒错拍。
+    if (this.grounded && !this.riding && pace > 0.5 && Math.floor(phase / Math.PI) !== Math.floor(this.human.phase / Math.PI))
+      this.onStep(pace > 4.4);
   }
 
   private followSlope(dt: number) {
@@ -176,8 +182,10 @@ export class Player {
         if (this.pos.y > limit) { this.pos.y = Math.max(ground, limit); this.vy = 0; }
       }
       if (this.pos.y <= ground && this.vy <= 0) {
-        this.pos.y = ground; this.grounded = true; this.vy = 0;
-        if (this.airT > 0.25) this.onLand();
+        this.pos.y = ground; this.grounded = true;
+        const impact = -this.vy;
+        this.vy = 0;
+        if (this.airT > 0.25) { this.human.land(impact); this.onLand(); }
         this.airT = 0;
       }
     }

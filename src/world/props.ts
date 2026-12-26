@@ -16,6 +16,7 @@ export class Props {
   group = new THREE.Group(); benches: Bench[] = []; racks: Rack[] = []; hoops: Hoop[] = [];
   lamps: [number, number][] = []; private lampMat: THREE.MeshStandardMaterial; private pool: THREE.InstancedMesh; private lights: THREE.PointLight[] = []; private flags: THREE.Mesh[] = []; private doorGlass: THREE.MeshStandardMaterial; private signMat!: THREE.MeshStandardMaterial; private gate!: THREE.MeshStandardMaterial; private upMat!: THREE.MeshStandardMaterial; private gateLights: THREE.SpotLight[] = []; private tiles: THREE.InstancedMesh[] = [];
 
+  private doorLights: [number, number, number][] = [];
   private flowerBed!: THREE.BufferGeometry;
   private rackDetail = bikeGeometry();
   private rackSimple = bikeLodGeometry();
@@ -51,21 +52,45 @@ export class Props {
     const bw = new Mesher(), bf = new Mesher(); for (let i = 0; i < 4; i++) bw.box(0, -0.17 + i * 0.12, 0.42, 0.46, 1.7, 0.1, 0, 1, true); for (let i = 0; i < 3; i++) bw.box(0, -0.27, 0.56 + i * 0.13, 0.66 + i * 0.13, 1.7, 0.035); for (const s of [-0.7, 0.7]) { bf.box(s, 0, 0, 0.42, 0.07, 0.44); bf.box(s, -0.27, 0.4, 0.95, 0.06, 0.05); }
     this.tile(bw.build(), new THREE.MeshStandardMaterial({ color: 0x9a6a42, roughness: 0.75 }), bm); this.tile(bf.build(), metal, bm); for (const b of this.benches) col.addCircle(b.x, b.z, 0.42, 0.9);
 
-    this.doorGlass = new THREE.MeshStandardMaterial({ color: 0x223038, roughness: 0.08, metalness: 0.4, emissive: 0xffd8a0, emissiveIntensity: 0 });
+    this.doorGlass = new THREE.MeshStandardMaterial({ color: 0x476170, roughness: 0.08, metalness: 0.24, emissive: 0xffd8a0, emissiveIntensity: 0 });
     this.buildDoors(add, white, metal); this.buildGate(add, white, metal); this.buildCourts(courts, inst, add, metal, white, RY); this.buildCanopies(add, metal, white);
   }
 
   private buildDoors(add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, white: THREE.Material, metal: THREE.Material) {
-    const c = this.c, frame = new Mesher(), glass = new Mesher(), slab = new Mesher(), sign = new Mesher(), bs = c.buildings.filter((b) => b.campus && b.doors.length);
+    const c = this.c, frame = new Mesher(), glass = new Mesher(), slab = new Mesher(), sign = new Mesher(), luminaires = new Mesher(), bs = c.buildings.filter((b) => b.campus && b.doors.length);
     const items = bs.map((b) => ({ text: b.name, bg: b.kind === 'dorm' ? '#f4efe4' : '#8f1220', fg: b.kind === 'dorm' ? '#8f1220' : '#fff4dc' })), at = T.signAtlas(items);
     bs.forEach((b, i) => b.doors.forEach((d) => {
       const rot = Math.atan2(d.nx, d.nz), tx = d.nz, tz = -d.nx, P = (a: number, o: number): [number, number] => [d.x + tx * a + d.nx * o, d.z + tz * a + d.nz * o], y = d.y;
       const [gx, gz] = P(0, 0.08); glass.box(gx, gz, y, y + 2.55, 2.5, 0.1, rot); for (const a of [-1.3, 0, 1.3]) { const [x, z] = P(a, 0.12); frame.box(x, z, y, y + 2.65, a ? 0.12 : 0.07, 0.16, rot); } { const [x, z] = P(0, 0.12); frame.box(x, z, y + 2.55, y + 2.72, 2.72, 0.18, rot); }
       if (!y) { const [x, z] = P(0, 0.8); slab.box(x, z, 0, 0.07, 3.4, 1.7, rot, 2); }
+      const part = (m: Mesher, a: number, offset: number, dy: number, w: number, h: number, depth: number) => {
+        const [x, z] = P(a, offset);
+        m.box(x, z, y + dy, y + dy + h, w, depth, rot, 1, true);
+      };
+      // 门底护板、玻璃防撞带、两侧长把手及横向气窗。
+      part(frame, 0, 0.14, 0.06, 2.54, 0.21, 0.07);
+      part(frame, 0, 0.14, 2.15, 2.54, 0.07, 0.07);
+      part(slab, 0, 0.14, 1.26, 2.54, 0.055, 0.025);
+      for (const s of [-1, 1]) {
+        for (const h of [0.82, 1.56]) part(frame, s * 0.18, 0.195, h, 0.06, 0.055, 0.16);
+        part(slab, s * 0.18, 0.28, 0.71, 0.042, 1.04, 0.05);
+      }
+      // 雨棚悬挑在通行高度以上。灯条使用路灯的发光材质和最近六盏灯的预算。
+      part(frame, 0, 0.86, 2.78, 4.32, 0.16, 1.78);
+      part(slab, 0, 0.88, 2.94, 4.44, 0.065, 1.88);
+      for (const s of [-1, 1]) {
+        part(frame, s * 1.29, 0.74, 2.65, 0.13, 0.13, 1.42);
+        part(luminaires, s * 0.7, 1.58, 2.748, 1.28, 0.04, 0.108);
+      }
+      const [lx, lz] = P(0, 1.38);
+      this.doorLights.push([lx, lz, y + 2.61]);
       const off = b.kind === 'eng' || b.kind === 'teach' ? 1.02 : b.kind === 'dorm' ? 1.24 : 0.22, sy = y + (b.kind === 'dorm' ? 3.1 : b.kind === 'eng' || b.kind === 'teach' ? 4.0 : b.kind === 'library' ? 2.95 : 3.1), h = b.kind === 'dorm' ? 0.85 : 1.05, u = at.uv[i], w = Math.min(h * u.ar, 9);
+      if (sy > y + 3.02) for (const s of [-1, 1])
+        part(frame, s * Math.min(w * 0.32, 1.2), off - 0.08, 3, 0.082, sy - y - 3, 0.08);
       const [sx, sz] = P(0, off), hx = (tx * w) / 2, hz = (tz * w) / 2; sign.quad([sx - hx, sy, sz - hz], [sx + hx, sy, sz + hz], [sx + hx, sy + h, sz + hz], [sx - hx, sy + h, sz - hz], [d.nx, 0, d.nz], [u.u0, u.v0, u.u1, u.v1]); const [ox, oz] = P(0, off - 0.07); frame.box(ox, oz, sy - 0.05, sy + h + 0.05, w + 0.12, 0.1, rot, 1, true);
       if (!y && ['dorm', 'canteen', 'library', 'teach', 'eng', 'gym'].includes(b.kind)) this.rack(d, b.kind === 'dorm' ? 5.5 : 6.5);
     }));
+    add(luminaires, this.lampMat, false);
     add(frame, metal); add(glass, this.doorGlass); add(slab, white); this.signMat = new THREE.MeshStandardMaterial({ map: at.tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: at.tex, emissiveIntensity: 0 }); add(sign, this.signMat, false);
   }
   private rack(d: Door, along: number) { for (const s of [1, -1]) { const x = d.x + d.nz * along * s + d.nx * 3, z = d.z - d.nx * along * s + d.nz * 3; const sf = this.c.groundSurface(x, z); if (sf === Surf.Building || sf === Surf.Water || sf === Surf.Road || this.racks.some((r) => Math.hypot(r.x - x, r.z - z) < 25)) continue; const p = { x, z }; if (this.c.collider.resolve(p, 0, 1.6)) continue; this.racks.push({ x, z, rot: Math.atan2(d.nx, d.nz) }); return; } }
@@ -171,16 +196,21 @@ export class Props {
     }
     const on = night > 0.35 ? (night - 0.35) / 0.65 : 0; this.lampMat.emissiveIntensity = on * 5; this.gate.emissiveIntensity = on * 0.35; this.upMat.emissiveIntensity = on * 4; for (const l of this.gateLights) l.intensity = on * 22; (this.pool.material as THREE.MeshBasicMaterial).opacity = on * 0.34; this.pool.visible = on > 0.01; this.doorGlass.emissiveIntensity = on * 0.55; this.signMat.emissiveIntensity = 0.05 + on * 0.5;
     if (on > 0) {
-      const near: [number, number, number][] = [];
+      const near: [number, number, number, number?][] = [];
       for (const [x, z] of this.lamps) {
         const d2 = (x - p.x) ** 2 + (z - p.z) ** 2;
         if (d2 < 2600) near.push([x, z, d2]);
       }
+      for (const [x, z, y] of this.doorLights) {
+        const d2 = (x - p.x) ** 2 + (z - p.z) ** 2 + (y - p.y) ** 2;
+        if (d2 < 400) near.push([x, z, d2, y]);
+      }
       near.sort((a, b) => a[2] - b[2]);
       this.lights.forEach((l, i) => {
         const n = near[i];
-        if (n) l.position.set(n[0], 4.1, n[1]);
-        l.intensity = n ? on * 42 * (1 - n[2] / 2600) : 0;
+        if (n) l.position.set(n[0], n[3] ?? 4.1, n[1]);
+        l.distance = n?.[3] ? 7 : 22;
+        l.intensity = !n ? 0 : n[3] ? on * 10 * (1 - n[2] / 400) : on * 42 * (1 - n[2] / 2600);
       });
     } else for (const l of this.lights) l.intensity = 0;
     for (const f of this.flags) { if ((f.position.x - p.x) ** 2 + (f.position.z - p.z) ** 2 > 260 ** 2) continue; const a = f.geometry.attributes.position as THREE.BufferAttribute, b = f.userData.base as Float32Array; for (let i = 0; i < a.count; i++) { const x = b[i * 3]; a.setZ(i, Math.sin(x * 2.4 - time * 5) * 0.13 * x); a.setY(i, b[i * 3 + 1] - x * x * 0.03); } a.needsUpdate = true; f.geometry.computeVertexNormals(); }
