@@ -10,7 +10,7 @@ const { module: { speechAt } } = await runnerImport('./src/actors/humanoid.ts');
 const { module: { Campus, Collider, Surf, stairCount } } = await runnerImport('./src/world/campus.ts');
 const { module: { DEFAULT_LOOK } } = await runnerImport('./src/game/start.ts');
 const { module: { B, buildHumanGeometry, REST } } = await runnerImport('./src/actors/figure.ts');
-const { module: { HANDLE, CRANK } } = await runnerImport('./src/actors/bike.ts');
+const { module: { HANDLE, CRANK, AXLES, FENDER_RADIUS } } = await runnerImport('./src/actors/bike.ts');
 const { module: { Mesher } } = await runnerImport('./src/world/geo.ts');
 const { module: { spatialMesh } } = await runnerImport('./src/world/visibility.ts');
 const { module: { Entrances } } = await runnerImport('./src/world/entrances.ts');
@@ -241,11 +241,16 @@ test('立交处长三角形在坡折线上分割，路面和标线贴合碰撞�
   }
 });
 
-test('步行和骑行穿过中环西路，镜头留在桥下，出桥能向左右爬坡', () => {
+function outdoorCampus() {
   const campus = new Campus();
   campus.rasterSurfaces = () => {};
   campus.decode(JSON.parse(readFileSync(new URL('../public/campus.json', import.meta.url), 'utf8')));
   campus.groundSurface = () => Surf.Road;
+  return campus;
+}
+
+test('步行和骑行穿过中环西路，镜头留在桥下，出桥能向左右爬坡', () => {
+  const campus = outdoorCampus();
   const { p, input } = setup(), camera = new PerspectiveCamera(60, 1.8, .1, 1500);
   const follow = new FollowCam(camera);
   p.space = campus;
@@ -658,6 +663,107 @@ test('骑行碰墙时前轮不穿墙，脚踏、车轮和体力消耗都停止',
   assert.equal(p.stamina, 1);
   input.keys.delete('KeyW'); input.keys.add('KeyS'); run(30);
   assert.ok(p.pos.z < z - 0.1);
+});
+
+test('全校入口雨天高速冲门，前轮停在台阶外，下车后可步行刷卡', async () => {
+  const campus = outdoorCampus(), { p, input } = setup();
+  p.space = campus;
+  input.keys.add('KeyW'); input.keys.add('ShiftLeft');
+  const front = (AXLES[1] + FENDER_RADIUS) * p.human.group.scale.y;
+  for (const b of campus.buildings) for (const d of b.doors) {
+    const yaw = Math.atan2(-d.nx, -d.nz);
+    p.place(d.x + d.nx * 5, d.y, d.z + d.nz * 5, yaw);
+    p.setRiding(true); p.speed = 11.5;
+    for (let frame = 0; frame < 40; frame++) {
+      p.update(.05, input, yaw, 1);
+      const distance = (p.pos.x - d.x) * d.nx + (p.pos.z - d.z) * d.nz;
+      assert.ok(distance - front >= 1.659, b.name);
+    }
+    assert.ok(Math.abs(p.speed) < .01, b.name);
+  }
+
+  const { module: { Game } } = await runnerImport('./src/game/game.ts');
+  const { module: { Places } } = await runnerImport('./src/game/places.ts');
+  const game = Object.assign(Object.create(Game.prototype), {
+    campus, player: p, ui: { toast() {} }, s: { d: { dorm: '东区九栋', enrolled: true, quests: {} } },
+    people: [], cats: [], card: { visible: false }, world: { props: { hoops: [], racks: [], benches: [] } },
+    crowd: { nearest: () => null },
+  });
+  game.places = new Places(game);
+  const d = campus.building('东区九栋').doors[0], yaw = -Math.PI / 2;
+  p.place(d.x + 5, 0, d.z, yaw); p.speed = 10.5;
+  for (let i = 0; i < 60; i++) p.update(1/60, input, yaw);
+  assert.ok(Math.abs(p.pos.x - d.x - front - 1.66) < .001);
+  const actions = game.outdoorActs();
+  assert.deepEqual(actions.map(a => a.label), ['下车还车']);
+  actions[0].run();
+  for (let i = 0; i < 60; i++) p.update(1/60, input, yaw);
+  assert.ok(!p.riding && p.pos.x - d.x > .5 && p.pos.x - d.x < 1);
+  assert.equal(game.outdoorActs()[0].label, '刷卡进东区九栋');
+});
+
+test('倒车和横向骑入也被台阶挡住，路过门前或其他楼层不受阻', () => {
+  const { p, space, input } = setup();
+  space.doorsNear = () => [{ x: 0, y: 0, z: 0, nx: 0, nz: 1 }];
+  p.setRiding(true); input.keys.add('KeyW');
+  for (const [x, y, z, yaw, dir, reverse] of [
+    [0, 0, 3.5, 0, Math.PI, true], [-5, 0, 1, Math.PI / 2, Math.PI / 2, false],
+    [-5, 0, 3, Math.PI / 2, Math.PI / 2, false], [-5, 4.2, 1, Math.PI / 2, Math.PI / 2, false],
+  ]) {
+    space.heightAt = () => y;
+    p.place(x, y, z, yaw); p.speed = reverse ? -1.4 : 7;
+    for (let i = 0; i < 120; i++) p.update(1/60, input, dir);
+    if (reverse) assert.ok(Math.abs(p.pos.z - (1.66 - AXLES[0] + FENDER_RADIUS)) < .001);
+    else if (!y && z === 1) assert.ok(Math.abs(p.pos.x + 1.91 + AXLES[1] + FENDER_RADIUS) < .001);
+    else assert.ok(p.pos.x > 5);
+  }
+});
+
+test('东区九栋骑车路人减速下车再进楼，出楼先步行，近景与远景同步收车', async () => {
+  const { module: { Crowd } } = await runnerImport('./src/actors/crowd.ts');
+  const c = outdoorCampus(), d = c.building('东区九栋').doors[0];
+  const end = c.nearestNode(d.x + d.nx * 1.5, d.z + d.nz * 1.5), road = c.adj[end][0];
+  const crowd = new Crowd(c, {}, 1, 1), w = crowd.list[0];
+  const camera = new PerspectiveCamera(65, 1.8, .1, 200), sun = new Vector3(0, 1, 0);
+  // 斜着出门时，不能把路上的靠右偏移量直接用在门槛上。
+  for (const [n, door] of crowd.doorNodes) for (const lat of [0, 1]) {
+    crowd.start(w, [n, c.adj[n][0]], 0, 0, 'ride', 5, lat);
+    w.act = 'ride'; crowd.side(w);
+    assert.equal(w.mode, 'walk');
+    assert.ok((w.x - door.x) * door.nx + (w.z - door.z) * door.nz > .6);
+  }
+  crowd.clear();
+  for (const rigs of [0, 1]) for (const inbound of [true, false]) {
+    crowd.setMax(1, rigs);
+    const parked = rigs && inbound;
+    const px = d.x + (parked ? 2.61 : rigs ? 7 : 80), pz = d.z - (parked ? 0 : 4);
+    crowd.setPlayer(-Math.PI / 2, 0, !!parked);
+    camera.position.set(d.x + 20, 3, d.z); camera.lookAt(d.x, 1, d.z); camera.updateMatrixWorld();
+    crowd.start(w, inbound ? [road, end] : [end, road], 0, 0, 'ride', 5, .5);
+    w.act = 'ride'; crowd.side(w);
+    const states = [];
+    let walking = 0, slowed = false, sawBike = false;
+    for (let i = 0; i < 240; i++) {
+      if (inbound && w.x < d.x + 6) w.jam = 3;
+      crowd.update(.05, px, 0, pz, camera, 8, 1, true, sun);
+      if (w.mode !== states.at(-1)) states.push(w.mode);
+      if (w.mode === 'off') break;
+      const riding = w.mode === 'ride';
+      if (riding) {
+        assert.ok(Math.hypot(w.x - d.x, w.z - d.z) > 3.8);
+        if (w.v < 3) slowed = true;
+        if ((rigs ? crowd.mesh.rider : crowd.mesh.bikes).some(m => m.count)) sawBike = true;
+      } else {
+        walking++;
+        assert.ok(w.v < 2);
+        assert.ok([...crowd.mesh.bikes, ...crowd.mesh.rider].every(m => !m.count));
+      }
+      if (w.rig) assert.equal(w.rig.h.action, riding ? 'ride' : 'move');
+    }
+    assert.deepEqual(states, inbound ? ['ride', 'walk', 'off'] : ['walk', 'ride', 'off']);
+    assert.ok(walking > 15 && sawBike);
+    if (inbound) assert.ok(slowed && Math.hypot(w.x - d.x, w.z - d.z) < 2);
+  }
 });
 
 test('坡度和草地影响滑行，暂停后不再移动', () => {

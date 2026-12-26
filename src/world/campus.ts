@@ -7,6 +7,8 @@ import { libraryColumns } from './libraryPlan';
 export type Ring = Float32Array; // x0,z0,x1,z1,...
 export type Poly = Ring[]; // [外环, 内环...]
 export interface Door { x: number; z: number; nx: number; nz: number; y: number }
+// 以门中心为原点，沿门外法线量距。台阶网格和单车碰撞共用尺寸。
+export const DOOR_STEP = { halfWidth: 1.91, front: 1.66, back: -0.06 };
 export interface Slab { y0: number; y1: number; polys: Poly[] }
 export interface Building {
   name: string; short: string; kind: string; h: number; fh: number; levels: number; campus: boolean;
@@ -151,6 +153,7 @@ export class Collider {
 /** 角色所处环境的统一接口：校园和室内房间都实现它 */
 export interface Space {
   collider: Collider;
+  doorsNear?(x: number, z: number): readonly Door[] | undefined;
   heightAt(x: number, z: number, yRef: number, treads?: boolean): number;
   flightAt?(x: number, z: number, y: number): Flight | undefined;
   ceilingAt(x: number, z: number, y: number): number;
@@ -174,6 +177,7 @@ export class Campus implements Space {
   private bridgeRoads: Road[] = [];
   private byName = new Map<string, Building>();
   private nodeGrid = new Map<number, number[]>();
+  private doorGrid = new Map<number, Door[]>();
   private stairGrid = new Map<number, Flight[]>();
 
   static async load(url: string): Promise<Campus> {
@@ -226,6 +230,9 @@ export class Campus implements Space {
   building(name: string): Building { const b = this.byName.get(name); if (!b) throw new Error('地图里没有建筑：' + name); return b; }
   hasBuilding(name: string) { return this.byName.has(name); }
 
+  /** 候选入口覆盖周围 9 米，骑手只需查所在格。 */
+  doorsNear(x: number, z: number) { return this.doorGrid.get(this.nkey(x, z)); }
+
   private buildColliders() {
     const c = this.collider;
     addBridgeColliders(c);
@@ -235,7 +242,17 @@ export class Campus implements Space {
       for (const p of cube.polys) for (const [x,z] of libraryColumns(p[0])) c.addCircle(x,z,.7,cube.y0);
     }
     for (const b of this.buildings) for (const s of b.slabs) for (const p of s.polys) for (const r of p) c.addRing(r, s.y0, s.y1);
-    for (const b of this.buildings) for (const d of b.doors) c.addSeg(d.x + d.nz * 1.4 + d.nx * 0.25, d.z - d.nx * 1.4 + d.nz * 0.25, d.x - d.nz * 1.4 + d.nx * 0.25, d.z + d.nx * 1.4 + d.nz * 0.25, d.y - 0.1, d.y + 2.8); // 门扇突出墙面，别让镜头钻进去
+    for (const b of this.buildings) for (const d of b.doors) {
+      const x = d.x + d.nx * .25, z = d.z + d.nz * .25;
+      c.addSeg(x + d.nz * 1.4, z - d.nx * 1.4, x - d.nz * 1.4, z + d.nx * 1.4, d.y - .1, d.y + 2.8);
+      const x0 = Math.floor((d.x - 9) / gridSize), x1 = Math.floor((d.x + 9) / gridSize);
+      const z0 = Math.floor((d.z - 9) / gridSize), z1 = Math.floor((d.z + 9) / gridSize);
+      for (let i = x0; i <= x1; i++) for (let j = z0; j <= z1; j++) {
+        const key = this.nkey(i * gridSize, j * gridSize), doors = this.doorGrid.get(key);
+        if (doors) doors.push(d);
+        else this.doorGrid.set(key, [d]);
+      }
+    }
     for (const b of this.banks) c.addLine(b.p, -3, 1.25, true); // 跳跃最高点也不能越过湖岸
     for (const d of this.decks) for (const r of d.rails) c.addLine(r, d.y - 0.3, d.y + 1.25, true);
     for (const [x, z, y] of this.columns) c.addCircle(x, z, 0.26, y - 0.6);

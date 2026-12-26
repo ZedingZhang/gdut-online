@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Mesher } from './geo';
-import type { Door } from './campus';
+import { DOOR_STEP, type Door } from './campus';
 
 // 入口只有一套模型。沿本地 +z 看向门外，玻璃后方是带透视的门厅。
 const paint = 0x46535b, steel = 0xb3b7b7, sill = 0xd0ccc3, edge = 0x202b34, trim = 0xbd945e;
@@ -24,7 +24,8 @@ export function entranceGeometry() {
     fill(m.quad([a, y, z], [b, y, z], [b, y + h, z], [a, y + h, z], [0, 0, 1]), col, finish);
   };
   // 门槛压条和防滑嵌条均在通行高度以下。
-  box(0, 0, 0.8, 3.82, 0.062, 1.72, sill, 0);
+  const { halfWidth, front, back } = DOOR_STEP;
+  box(0, 0, (front + back) / 2, 2 * halfWidth, 0.062, front - back, sill, 0);
   for (const z of [1.42, 1.51, 1.6]) box(0, 0.061, z, 3.71, 0.005, 0.034, 0x77736b, 0);
   box(0, 0.06, 0.22, 2.75, 0.016, 0.12, steel);
   panel(0, 0.11, 0.131, 2.57, 2.48, 0x466277, GLASS);

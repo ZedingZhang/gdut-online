@@ -5,7 +5,7 @@ import { Human, buildHumanGeometry, randomLook, strideOf, type Action } from './
 import { Footing } from './footing';
 import { CLIP, CrowdMesh, shadowGeometry } from './crowdmesh';
 import { Avoid, pushRider, type Body } from './avoid';
-import { Surf, type Campus } from '../world/campus';
+import { DOOR_STEP, Surf, type Campus, type Door } from '../world/campus';
 import type { Props } from '../world/props';
 import { SLOTS } from '../game/data';
 import { clamp, damp, dampAngle, hash2, makeRng, wrapPi } from '../util/math';
@@ -20,7 +20,7 @@ export function umbrella(i: number) { umbGeo ??= new THREE.ConeGeometry(0.58, 0.
 const UMB = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a], BIKES = [0xffc725, 0xf2b632, 0x46b06a, 0xe8e8e8, 0x2f7fd6, 0xffce23, 0x23262a];
 
 type Mode = 'off' | 'walk' | 'ride' | 'bench' | 'court';
-interface Walker extends Body { k: number; s: number; rig: Rig | null; phase: number; act: Action; mode: Mode; path: number[]; i: number; lat: number; wide: number; camo: boolean; t: number; spot: number; d: number }
+interface Walker extends Body { k: number; s: number; rig: Rig | null; phase: number; act: Action; mode: Mode; bikeSpeed: number; path: number[]; i: number; lat: number; wide: number; camo: boolean; t: number; spot: number; d: number }
 interface Rig { h: Human; shadow: THREE.SkinnedMesh; travel: number; w: Walker | null }
 type Kind = 'dorm' | 'teach' | 'canteen' | 'library';
 type Flow = [Kind, Kind, number];
@@ -49,17 +49,26 @@ function flows(hour: number, day: number): Flow[] {
 
 export class Crowd {
   private footing = new Footing();
+  private doorNodes = new Map<number, Door>();
   private rigShadows: THREE.BufferGeometry[];
   private distantShadows: THREE.BufferGeometry[];
   group = new THREE.Group(); list: Walker[] = []; private hot: Record<Kind, { n: number; b: number }[]> = { dorm: [], teach: [], canteen: [], library: [] }; private rigs: Rig[] = []; private mesh: CrowdMesh; private cool = 0; private bindT = 0; private frustum = new THREE.Frustum(); private m4 = new THREE.Matrix4(); private n = 0; private rigN = 0; enabled = true; private frame = 0; private avoid: Avoid; private me: Body = { x: 0, y: 0, z: 0, yaw: 0, v: 0, speed: 0, mode: 'me', seed: -1, hello: 0, cap: 0, shift: 0, jam: 0, fixed: true };
   private bounds = new THREE.Sphere();
   constructor(private c: Campus, private props: Props, max: number, rigMax: number) {
     const L = crowdLooks(), kind = (k: string): Kind | null => (k === 'eng' || k === 'teach' ? 'teach' : k === 'dorm' || k === 'canteen' || k === 'library' ? k : null);
-    for (const b of c.buildings) { const k = kind(b.kind); if (!k || !b.campus) continue; for (const d of b.doors) { const x = d.x + d.nx * 1.5, z = d.z + d.nz * 1.5, n = c.nearestNode(x, z, d.y, 30), g = c.nearestNode(x, z, 0, 40); if (n >= 0) for (let i = b.kind === 'teach' ? 2 : 1; i > 0; i--) this.hot[k].push({ n, b: g >= 0 && c.gn[g * 3 + 1] < 0.8 ? g : -1 }); } }
+    for (const b of c.buildings) {
+      const k = kind(b.kind); if (!k || !b.campus) continue;
+      for (const d of b.doors) {
+        const x = d.x + d.nx * 1.5, z = d.z + d.nz * 1.5, n = c.nearestNode(x, z, d.y, 30), g = c.nearestNode(x, z, 0, 40);
+        if (n < 0) continue;
+        this.doorNodes.set(n, d);
+        for (let i = b.kind === 'teach' ? 2 : 1; i > 0; i--) this.hot[k].push({ n, b: g >= 0 && c.gn[g * 3 + 1] < 0.8 ? g : -1 });
+      }
+    }
     this.rigShadows = lods.map(shadowGeometry);
     this.distantShadows = fars.map(shadowGeometry);
     const caps = L.map(() => 0); this.avoid = new Avoid(max + 1);
-    for (let i = 0; i < max; i++) { const camo = i % 7 === 3, k = camo ? GEO + (Math.floor(i / 7) % CAMO) : (i * 7) % GEO; caps[k]++; this.list.push({ k, s: L[k].h * (0.97 + hash2(i, 5) * 0.06), rig: null, phase: hash2(i, 8) * 6.28, act: 'move', mode: 'off', path: [], i: 0, x: 0, y: 0, z: 0, yaw: 0, speed: 1.4, v: 0, lat: 0.5, wide: 1, camo, seed: i, t: 0, hello: 0, spot: -1, d: 0, cap: 9, shift: 0, jam: 0 }); }
+    for (let i = 0; i < max; i++) { const camo = i % 7 === 3, k = camo ? GEO + (Math.floor(i / 7) % CAMO) : (i * 7) % GEO; caps[k]++; this.list.push({ k, s: L[k].h * (0.97 + hash2(i, 5) * 0.06), rig: null, phase: hash2(i, 8) * 6.28, act: 'move', mode: 'off', bikeSpeed: 0, path: [], i: 0, x: 0, y: 0, z: 0, yaw: 0, speed: 1.4, v: 0, lat: 0.5, wide: 1, camo, seed: i, t: 0, hello: 0, spot: -1, d: 0, cap: 9, shift: 0, jam: 0 }); }
     for (let i = 0; i < rigMax; i++) {
       const h = new Human(L[i % GEO].g, 1);
       const shadow = h.attachShadow(this.rigShadows[i % GEO]);
@@ -144,18 +153,52 @@ export class Crowd {
     return true;
   }
   private start(w: Walker, path: number[], at: number, t: number, mode: Mode, speed: number, lat: number) {
+    w.bikeSpeed = mode === 'ride' ? speed : 0;
     const g = this.c.gn, a = path[at], b = path[Math.min(at + 1, path.length - 1)]; w.mode = mode; w.path = path; w.i = at + 1; w.x = g[a * 3] + (g[b * 3] - g[a * 3]) * t; w.y = g[a * 3 + 1] + (g[b * 3 + 1] - g[a * 3 + 1]) * t; w.z = g[a * 3 + 2] + (g[b * 3 + 2] - g[a * 3 + 2]) * t; w.yaw = Math.atan2(g[b * 3] - g[a * 3], g[b * 3 + 2] - g[a * 3 + 2]); w.speed = w.v = speed; w.lat = lat; w.hello = w.shift = w.jam = 0; w.d = 99; this.measure(w);
   }
   /** 走在车行道上可以散开，人行道和楼梯上靠拢 */
   private measure(w: Walker) { const g = this.c.gn, a = w.path[w.i - 1], b = w.path[Math.min(w.i, w.path.length - 1)], y = Math.max(g[a * 3 + 1], g[b * 3 + 1]); w.wide = y < 0.8 && this.c.groundSurface((g[a * 3] + g[b * 3]) / 2, (g[a * 3 + 2] + g[b * 3 + 2]) / 2) === Surf.Road ? 2.3 : Math.abs(g[a * 3 + 1] - g[b * 3 + 1]) > 0.3 ? 1 : 1.9; }
   /** 离路中线多远（靠右为正）：单车走内侧，行人走外侧 */
-  private offset(w: Walker) { const road = w.wide > 2, tight = w.wide < 1.2, o = w.mode === 'ride' ? (road ? 0.45 + w.lat * 1.35 : 0.4 + w.lat * 0.7) : tight ? w.lat : road ? 1.7 + w.lat : 1.05 + w.lat * 1.15; return clamp(o + w.shift, 0.1, tight ? 1.1 : w.wide + 0.7); }
-  private side(w: Walker) { const o = this.offset(w); w.x -= Math.cos(w.yaw) * o; w.z += Math.sin(w.yaw) * o; }
+  private offset(w: Walker) {
+    const road = w.wide > 2, tight = w.wide < 1.2, o = w.mode === 'ride' ? (road ? 0.45 + w.lat * 1.35 : 0.4 + w.lat * 0.7) : tight ? w.lat : road ? 1.7 + w.lat : 1.05 + w.lat * 1.15;
+    const lane = clamp(o + w.shift, 0.1, tight ? 1.1 : w.wide + 0.7);
+    // 出门的第一段可能几乎平行于外墙，直接套用道路偏移会把人生成在玻璃门内。
+    const door = w.i === 1 && this.doorNodes.get(w.path[0]);
+    if (!door) return lane;
+    const out = (w.x - door.x) * door.nx + (w.z - door.z) * door.nz;
+    const start = (w.lat - .5) * 1.2;
+    return start + (lane - start) * clamp((out - DOOR_STEP.front) / 3);
+  }
+  private side(w: Walker) {
+    const o = this.offset(w); w.x -= Math.cos(w.yaw) * o; w.z += Math.sin(w.yaw) * o;
+    if (w.bikeSpeed) this.approachDoor(w);
+  }
   private taken(w: Walker) { const o = this.offset(w), x = w.x - Math.cos(w.yaw) * o, z = w.z + Math.sin(w.yaw) * o; return this.list.some((q) => q !== w && (q.mode === 'walk' || q.mode === 'ride') && Math.abs(q.y - w.y) < 1 && Math.hypot(q.x - x, q.z - z) < (w.mode === 'ride' ? 1 : 0.55) + (q.mode === 'ride' ? 0.8 : 0)); }
+  /** 门前减速还车，离开门厅再骑。两个距离之间留出余量，避免被人群挤得反复上下车。 */
+  private approachDoor(w: Walker) {
+    let distance = Infinity;
+    const doors = this.c.doorsNear(w.x, w.z);
+    if (doors) for (const d of doors) {
+      if (Math.abs(w.y - d.y) > 1.5) continue;
+      distance = Math.min(distance, Math.hypot(w.x - d.x, w.z - d.z));
+    }
+    const ride = distance > (w.mode === 'ride' ? 4.25 : 5.5);
+    const walkSpeed = 1.25 + w.lat * .35;
+    w.speed = ride ? Math.min(w.bikeSpeed, walkSpeed + (distance - 4.25) * 1.25) : walkSpeed;
+    if (ride === (w.mode === 'ride')) return;
+    w.mode = ride ? 'ride' : 'walk';
+    w.act = ride ? 'ride' : 'move';
+    w.v = Math.min(w.v, w.speed);
+    if (w.rig) w.rig.h.action = w.act;
+  }
+
   private moving: Body[] = [];
   private bodies(px: number, py: number, pz: number): Body[] {
     this.moving.length = 0;
-    for (const w of this.list) if (w.mode === 'walk' || w.mode === 'ride') this.moving.push(w);
+    for (const w of this.list) if (w.mode === 'walk' || w.mode === 'ride') {
+      if (w.bikeSpeed && !w.hello) this.approachDoor(w);
+      this.moving.push(w);
+    }
     this.me.x = px; this.me.y = py; this.me.z = pz;
     this.moving.push(this.me);
     return this.moving;
@@ -195,11 +238,32 @@ export class Crowd {
       const um = visible && rain && w.mode === 'walk' && w.seed % 5 !== 0 && this.c.ceilingAt(w.x, w.z, w.y) === Infinity; if (um) this.mesh.addUmbrella(w.x, w.y, w.z, w.yaw, w.s, UMB[w.seed % UMB.length]); if (rig) rig.h.hold = um ? 1 : 0;
       if (w.hello > 0 && rig) { w.v = damp(w.v, 0, 10, dt); w.yaw = dampAngle(w.yaw, Math.atan2(-dx, -dz), 7, dt); rig.h.action = 'wave'; rig.h.update(dt, 0); rig.h.group.position.set(w.x, w.y, w.z); rig.h.group.rotation.y = w.yaw; if (w.hello - dt <= 0) rig.h.action = w.act; continue; }
       // 沿路线走，靠右；避开玩家
-      const a = w.path[w.i - 1] * 3, b = w.path[w.i] * 3, sx = g[b] - g[a], sz = g[b + 2] - g[a + 2], L = Math.hypot(sx, sz) || 1, o = this.offset(w), steep = Math.abs(g[b + 1] - g[a + 1]) > 0.3; let tx = g[b] - (sz / L) * o - w.x, tz = g[b + 2] + (sx / L) * o - w.z; const tl = Math.hypot(tx, tz);
-      const near = steep || g[b + 1] > 0.8 ? 0.5 : w.jam > 1.5 ? 5 : w.cap < w.speed * 0.8 ? 2.6 : 0.9; // 挤的时候提前拐弯，不必都去踩同一个路口点
-      if (tl < Math.max(near, w.v * 0.2) || (w.x - g[a]) * sx + (w.z - g[a + 2]) * sz > L * L) { if (++w.i >= w.path.length) { this.off(w); on--; continue; } this.measure(w); }
+      const door = w.i === w.path.length - 1 ? this.doorNodes.get(w.path[w.i]) : undefined;
+      const a = w.path[w.i - 1] * 3, b = w.path[w.i] * 3, sx = g[b] - g[a], sz = g[b + 2] - g[a + 2];
+      const L = Math.hypot(sx, sz) || 1, steep = Math.abs(g[b + 1] - g[a + 1]) > 0.3;
+      let tx: number, tz: number;
+      if (door) {
+        // 进楼必须步行到门前。两扇门均可通行，玩家站在门中间时从旁边进。
+        const x = w.x - door.x, z = w.z - door.z, out = x * door.nx + z * door.nz;
+        const side = x * door.nz - z * door.nx;
+        if (w.mode === 'walk' && Math.abs(w.y - door.y) < 1.5 && Math.abs(side) < 1.25 && out >= 0 && out <= DOOR_STEP.front) {
+          this.off(w); on--; continue;
+        }
+        const lane = (w.lat - .5) * 1.2;
+        tx = door.nx * .7 + door.nz * lane - x;
+        tz = door.nz * .7 - door.nx * lane - z;
+      } else {
+        const o = this.offset(w);
+        tx = g[b] - (sz / L) * o - w.x; tz = g[b + 2] + (sx / L) * o - w.z;
+      }
+      const tl = Math.hypot(tx, tz);
+      const near = steep || g[b + 1] > 0.8 ? 0.5 : w.jam > 1.5 ? 5 : w.cap < w.speed * 0.8 ? 2.6 : 0.9;
+      if (!door && (tl < Math.max(near, w.v * 0.2) || (w.x - g[a]) * sx + (w.z - g[a + 2]) * sz > L * L)) {
+        if (++w.i >= w.path.length) { this.off(w); on--; continue; }
+        this.measure(w);
+      }
       const q = m.mode === 'ride' ? clamp(dx * ms + dz * mc, -0.65, 0.65) : 0, ex = dx - ms * q, ez = dz - mc * q, e = Math.hypot(ex, ez); // 玩家骑车时，按离车身最近的地方算
-      if (e < 2.4 && Math.abs(w.y - py) < 1.5) { const f = (2.4 - e) * 0.9; tx += (ex / (e || 1)) * f + (-tz / (tl || 1)) * f * 0.6; tz += (ez / (e || 1)) * f + (tx / (tl || 1)) * f * 0.6; }
+      if (e < 2.4 && Math.abs(w.y - py) < 1.5) { const f = (2.4 - e) * (door && w.mode === 'walk' ? .4 : .9); tx += (ex / (e || 1)) * f + (-tz / (tl || 1)) * f * 0.6; tz += (ez / (e || 1)) * f + (tx / (tl || 1)) * f * 0.6; }
       const lastHeading = w.yaw;
       const block = e < (w.mode === 'ride' ? 1.2 : 0.75) && -ex * Math.sin(w.yaw) - ez * Math.cos(w.yaw) > e * 0.7 && Math.abs(w.y - py) < 1.5 && w.jam < 2, /* 玩家挡在正前方才停；挡久了就绕 */ dir = Math.atan2(tx, tz); w.yaw = dampAngle(w.yaw, dir, w.mode === 'ride' ? 3.5 : 6, dt); { const to = block ? 0 : Math.min(w.cap, w.speed * (steep ? 0.75 : 1)); w.v = damp(w.v, to, to < w.v ? 9 : 2.5, dt); } w.x += Math.sin(w.yaw) * w.v * dt; w.z += Math.cos(w.yaw) * w.v * dt;
       if (steep || g[b + 1] > 0.8) { const l = ((w.x - g[a]) * -sz + (w.z - g[a + 2]) * sx) / L, over = l - clamp(l, -1.5, 1.5); w.x += (sz / L) * over; w.z -= (sx / L) * over; } // 楼梯和连廊上不会被挤出栏杆
