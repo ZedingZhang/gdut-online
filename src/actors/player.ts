@@ -3,8 +3,8 @@ import * as THREE from 'three';
 import { Human, buildHumanGeometry, type Look } from './humanoid';
 import { Footing } from './footing';
 import { buildHumanShadow } from './figure';
-import { AXLES, FENDER_RADIUS, RideBike, WHEELBASE } from './bike';
-import { DOOR_STEP, Surf, type Space } from '../world/campus';
+import { AXLES, FENDER_RADIUS, keepBikeOffSteps, RideBike, WHEELBASE } from './bike';
+import { Surf, type Space } from '../world/campus';
 import type { Input } from '../engine/input';
 import { clamp, damp, dampAngle, lerp, smooth, wrapPi } from '../util/math';
 
@@ -160,36 +160,13 @@ export class Player {
     this.lean = damp(this.lean, clamp(-Math.atan(turn * this.speed / 9.81) * 0.6, -0.36, 0.36), 8, dt);
   }
 
-  /** 把两轮投影到门的法线和切线上，沿台阶前沿或侧边滑动。步行、镜头不受影响。 */
-  private keepBikeOffSteps(p: { x: number; z: number }, y: number, scale: number) {
-    const doors = this.space.doorsNear?.(p.x, p.z);
-    if (!doors) return;
-    const sx = Math.sin(this.yaw), sz = Math.cos(this.yaw);
-    const mid = (AXLES[0] + AXLES[1]) * .5 * scale, half = WHEELBASE * .5 * scale, r = FENDER_RADIUS * scale;
-    for (const d of doors) {
-      if (Math.abs(d.y - y) > 1.5) continue;
-      const x = p.x + sx * mid - d.x, z = p.z + sz * mid - d.z;
-      const out = x * d.nx + z * d.nz, side = x * d.nz - z * d.nx;
-      if (out < -.5) continue;
-      const forward = DOOR_STEP.front + r + half * Math.abs(sx * d.nx + sz * d.nz) - out;
-      const across = DOOR_STEP.halfWidth + r + half * Math.abs(sx * d.nz - sz * d.nx) - Math.abs(side);
-      if (forward <= 0 || across <= 0) continue;
-      if (forward <= across) {
-        p.x += d.nx * forward; p.z += d.nz * forward;
-      } else {
-        const shift = side < 0 ? -across : across;
-        p.x += d.nz * shift; p.z -= d.nx * shift;
-      }
-    }
-  }
-
   private move(travel: number, heading: number, dt: number) {
     const { x, y, z } = this.pos, p = this.candidate, space = this.space;
     const sx = Math.sin(heading), sz = Math.cos(heading);
     p.x = x + sx * travel; p.z = z + sz * travel;
     // 先让开动态物体，再约束到可走区域，防止被车或人群推过墙。
     this.extraCollide?.(p, y, this.riding ? 0.42 : 0.3);
-    if (this.riding) this.keepBikeOffSteps(p, y, this.human.group.scale.y);
+    if (this.riding) keepBikeOffSteps(space, p, y, this.yaw, this.human.group.scale.y);
     space.collider.resolve(p, y, 0.3);
     if (this.riding) {
       const scale = this.human.group.scale.y, w = this.wheel;

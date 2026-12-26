@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import { Gate } from './gate';
 import { avenueSeats } from './landmarks';
-import { Surf, type Campus, type Door } from './campus';
+import { Surf, type Campus } from './campus';
+import { buildRacks, PARK_HEIGHT, SLOT_WIDTH, type Rack } from './parking';
 import { approachLamps, grade, LIGHT_ROWS, LIGHT_Z, lower, onBridge, SOFFIT, streetLights, underBridge } from './crossing';
 import { ColoredMesher, Mesher } from './geo';
 import { Entrances } from './entrances';
@@ -14,7 +15,6 @@ import { bikeGeometry, bikeLodGeometry, bikeMaterial } from '../actors/bike';
 import * as T from '../engine/textures';
 
 export interface Bench { x: number; z: number; y: number; rot: number }
-export interface Rack { x: number; z: number; rot: number }
 export type { Hoop };
 
 export class Props {
@@ -92,6 +92,7 @@ export class Props {
     this.gate = new Gate(c);
     this.group.add(this.gate);
     this.buildDoors(add, metal); this.buildCourts(courts, add, white, RY); this.buildCanopies(add, metal, white);
+    this.buildParking();
   }
 
   private buildDoors(add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, metal: THREE.Material) {
@@ -129,7 +130,6 @@ export class Props {
       label(notice, 0.262, 1.951, d.y + 1.875, 0.814, 0.235);
       const [lx, lz] = P(0, 1.45);
       this.doorLights.push([lx, lz, d.y + 2.48]);
-      if (!d.y && ['dorm', 'canteen', 'library', 'teach', 'eng', 'gym'].includes(b.kind)) this.rack(d, dorm ? 5.5 : 6.5);
     }));
     add(frame, metal);
     this.signMat = new THREE.MeshStandardMaterial({ map: at.tex, roughness: 0.68,
@@ -137,10 +137,52 @@ export class Props {
     add(sign, this.signMat, false);
   }
 
-  private rack(d: Door, along: number) { for (const s of [1, -1]) { const x = d.x + d.nz * along * s + d.nx * 3, z = d.z - d.nx * along * s + d.nz * 3; const sf = this.c.groundSurface(x, z); if (sf === Surf.Building || sf === Surf.Water || sf === Surf.Road || this.racks.some((r) => Math.hypot(r.x - x, r.z - z) < 25)) continue; const p = { x, z }; if (this.c.collider.resolve(p, 0, 1.6)) continue; this.racks.push({ x, z, rot: Math.atan2(d.nx, d.nz) }); return; } }
+  private buildParking() {
+    this.racks = buildRacks(this.c);
+    const pads = new ColoredMesher(), tiles = new Map<string, Rack[]>();
+    for (const rack of this.racks) {
+      const { x, z, rot, door: { nx, nz }, slots } = rack;
+      const width = SLOT_WIDTH * slots.length;
+      pads.color(0x737e80).box(x, z, 0, PARK_HEIGHT, width + .18, 2.42, rot);
+      const stripe = (a: number, b: number, w: number, h: number, color = 0xf4eed6) =>
+        pads.color(color).box(x + nz*a + nx*b, z - nx*a + nz*b, PARK_HEIGHT, PARK_HEIGHT + .005, w, h, rot);
+      stripe(0, -1.09, width, .06);
+      stripe(0, 1.09, width, .085, 0xf6be4d);
+      for (let i = 0; i <= slots.length; i++) stripe(i * SLOT_WIDTH - width / 2, 0, .045, 2.15);
+      for (let a = -width / 2; a <= width / 2; a += .4) for (let b = -1.2; b <= 1.2; b += .4)
+        this.c.pave(x + nz*a + nx*b, z - nx*a + nz*b);
+      const key = Math.floor(x/90) + ',' + Math.floor(z/90);
+      const tile = tiles.get(key);
+      if (tile) tile.push(rack); else tiles.set(key, [rack]);
+    }
+    const ground = new THREE.Mesh(pads.build(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .88 }));
+    ground.receiveShadow = true;
+    this.group.add(ground);
+    const mat = bikeMaterial(), matrix = new THREE.Matrix4(), scale = new THREE.Vector3(), color = new THREE.Color();
+    for (const racks of tiles.values()) {
+      const slots = racks.flatMap(r => r.slots);
+      const mesh = new THREE.InstancedMesh(this.rackDetail, mat, slots.length);
+      mesh.castShadow = mesh.receiveShadow = true;
+      // 剔除范围包含所有空位。取还车时只重写所在分块，不新建模型，也不等下一帧。
+      slots.forEach((s, i) => mesh.setMatrixAt(i, matrix.makeRotationY(s.rack.rot).scale(scale.setScalar(1.15)).setPosition(s.x, PARK_HEIGHT, s.z)));
+      mesh.computeBoundingSphere();
+      const redraw = () => {
+        mesh.count = 0;
+        for (const s of slots) if (s.bike) {
+          mesh.setMatrixAt(mesh.count, matrix.makeRotationY(s.rack.rot).scale(scale.setScalar(s.bike.scale)).setPosition(s.x, PARK_HEIGHT, s.z));
+          mesh.setColorAt(mesh.count++, color.setHex(s.bike.color));
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      };
+      for (const s of slots) s.redraw = redraw;
+      redraw();
+      this.group.add(mesh); this.tiles.push(mesh);
+    }
+  }
 
   /** 实例化小物件，按 90 米分块，镜头和阴影都能单独剔除 */
-  private tile(g: THREE.BufferGeometry, mat: THREE.Material, ms: THREE.Matrix4[], sh = true, cols?: number[]) { const map = new Map<string, number[]>(); ms.forEach((m, i) => { const k = `${Math.floor(m.elements[12] / 90)},${Math.floor(m.elements[14] / 90)}`, a = map.get(k); if (a) a.push(i); else map.set(k, [i]); }); for (const ids of map.values()) { const im = new THREE.InstancedMesh(g, mat, ids.length); ids.forEach((id, i) => { im.setMatrixAt(i, ms[id]); if (cols) im.setColorAt(i, new THREE.Color(cols[id])); }); im.computeBoundingSphere(); im.castShadow = sh; im.receiveShadow = true; this.group.add(im); this.tiles.push(im); } }
+  private tile(g: THREE.BufferGeometry, mat: THREE.Material, ms: THREE.Matrix4[], sh = true) { const map = new Map<string, number[]>(); ms.forEach((m, i) => { const k = `${Math.floor(m.elements[12] / 90)},${Math.floor(m.elements[14] / 90)}`, a = map.get(k); if (a) a.push(i); else map.set(k, [i]); }); for (const ids of map.values()) { const im = new THREE.InstancedMesh(g, mat, ids.length); ids.forEach((id, i) => im.setMatrixAt(i, ms[id])); im.computeBoundingSphere(); im.castShadow = sh; im.receiveShadow = true; this.group.add(im); this.tiles.push(im); } }
 
   private buildCourts(courts: Court[], add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, white: THREE.Material, RY: (x: number, y: number, z: number, r: number, s?: number) => THREE.Matrix4) {
     const hm: THREE.Matrix4[] = [], nets = new Mesher(), posts = new Mesher();
@@ -183,9 +225,6 @@ export class Props {
       if (k.n) { const u = at.uv[si++]; let bi = 0, bl = 0; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) { const L = Math.hypot(r[i] - r[j], r[i + 1] - r[j + 1]); if (L > bl) { bl = L; bi = i; } } void bi; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) { const L = Math.hypot(r[i] - r[j], r[i + 1] - r[j + 1]); if (L < 5) continue; let nx = -(r[i + 1] - r[j + 1]) / L, nz = (r[i] - r[j]) / L; const mx = (r[i] + r[j]) / 2, mz = (r[i + 1] + r[j + 1]) / 2; if ((mx - cx) * nx + (mz - cz) * nz < 0) { nx = -nx; nz = -nz; } const h = 0.9, w = Math.min(h * u.ar, L), tx = nz, tz = -nx, ox = mx + nx * 0.08, oz = mz + nz * 0.08; sg.quad([ox - (tx * w) / 2, y - 0.6, oz - (tz * w) / 2], [ox + (tx * w) / 2, y - 0.6, oz + (tz * w) / 2], [ox + (tx * w) / 2, y + 0.3, oz + (tz * w) / 2], [ox - (tx * w) / 2, y + 0.3, oz - (tz * w) / 2], [nx, 0, nz], [u.u0, u.v0, u.u1, u.v1]); } }
     }
     add(fr, metal); add(rf, white); add(sg, new THREE.MeshStandardMaterial({ map: at.tex, emissive: 0xffffff, emissiveMap: at.tex, emissiveIntensity: 0.12, roughness: 0.5 }), false);
-    // 单车
-    const ms: THREE.Matrix4[] = [], cs: number[] = [], pal = [0x2f7fd6, 0xf2b632, 0x46b06a, 0xeeeeee, 0x2f7fd6, 0xf2b632]; for (const r of this.racks) for (let i = 0; i < 6; i++) { if (hash2(r.x + i, r.z) < 0.2) continue; const a = (i - 2.5) * 0.62; ms.push(new THREE.Matrix4().makeRotationY(r.rot + 0.12).setPosition(r.x + Math.cos(r.rot) * a, 0, r.z - Math.sin(r.rot) * a)); cs.push(pal[(hash2(r.z, i) * pal.length) | 0]); }
-    this.tile(this.rackDetail, bikeMaterial(), ms, true, cs);
   }
 
   update(p: THREE.Vector3, night: number, time: number, cam: THREE.Camera) {

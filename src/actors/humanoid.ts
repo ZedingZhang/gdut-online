@@ -330,10 +330,10 @@ export class Human {
       Math.atan2(-sr * sa, sk * cr * sa + ck * ca), Math.atan2(-ck * sr, ck * cr * ca + sk * sa));
   }
   /** speed：实际水平速度（米/秒），决定走/跑混合与步频 */
-  update(dt: number, speed: number, probe?: Footing) {
+  update(dt: number, speed: number, probe?: Footing, bikeStep?: number) {
     this.tgt.fill(0); // 清掉上一动作独有的手腕、颈部和脚踝偏转
     this.t += dt; const t = this.t, S = (b: number, x: number, y = 0, z = 0) => this.set(b, x, y, z), breathe = Math.sin(t * 1.7) * 0.018; let k = 16, baseY = -1, pz = 0, px = 0;
-    const walking = this.action === 'move' || this.action === 'phone';
+    const walking = bikeStep === undefined && (this.action === 'move' || this.action === 'phone');
     if (!walking) {
       this.gaitSpeed = this.momentum = 0;
       this.moving = damp(this.moving, 0, 14, dt);
@@ -348,7 +348,19 @@ export class Human {
     if (this.phone) this.phone.visible = readingPhone;
     this.impactTime += dt;
     this.groundedBlend = walking && this.air === 0 ? clamp(this.groundedBlend + dt * 6) : 0;
-    if (walking) {
+    if (bikeStep !== undefined) {
+      // 向车身右侧下车，右脚先支撑，左膝抬高跨过车架，最后松开车把。
+      const lift = 1 - smooth(.28, .88, bikeStep), lean = 1 - smooth(.38, 1, bikeStep);
+      baseY = .912 + .05 * (1 - smooth(0, .24, bikeStep));
+      pz = .045 * lean;
+      S(B.spine, .17 * lean, 0, -.065 * lean); S(B.head, .2 * lean, -.18 * lift);
+      S(B.legL, -.16 - lift * 2.04, -.13 * lift, .045 + lift * .16);
+      S(B.shinL, .31 + lift * 2.18); S(B.footL, -.15 - lift * .22);
+      S(B.legR, -.16, 0, -.04 - lean * .19); S(B.shinR, .3); S(B.footR, -.14, 0, .18 * lean);
+      S(B.armL, -.08 - .84 * lean, 0, .08 + .26 * lean); S(B.foreL, -.12 - .73 * lean);
+      S(B.armR, -.08 - .58 * lift, 0, -.12 - .21 * lift); S(B.foreR, -.12 - .84 * lift);
+      k = 21;
+    } else if (walking) {
       // 以真实位移推进步相，步幅和身体惯性则滞后一点，急停不会瞬间切回站姿。
       const lastSpeed = this.gaitSpeed;
       this.gaitSpeed = damp(this.gaitSpeed, speed, 9, dt);

@@ -418,6 +418,12 @@ export class Campus implements Space {
     const i = Math.floor(x - this.bounds[0]), j = Math.floor(z - this.bounds[1]);
     return i < 0 || j < 0 || i >= this.sw || j >= this.sh ? Surf.Building : this.surf[j * this.sw + i];
   }
+  /** 新铺的停车位不再长草，也不会对车轮施加草地阻力。 */
+  pave(x: number, z: number) {
+    const i = Math.floor(x - this.bounds[0]), j = Math.floor(z - this.bounds[1]);
+    const s = this.groundSurface(x, z);
+    if (s === Surf.Grass || s === Surf.Forest) this.surf[j * this.sw + i] = Surf.Pave;
+  }
   surfaceAt(x: number, z: number, y: number): Surf {
     if (onBridge(x, z) && (!underBridge(x, z) || y >= SOFFIT)) {
       // 桥面用原道路的中心线和宽度单独判定，避免覆盖桥下的地表栅格。

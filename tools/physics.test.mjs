@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { Box3, Frustum, Matrix4, MeshStandardMaterial, OrthographicCamera, PerspectiveCamera, Vector3 } from 'three';
+import { Box3, Color, Frustum, Group, Matrix4, MeshStandardMaterial, OrthographicCamera, PerspectiveCamera, Vector3 } from 'three';
 import { runnerImport } from 'vite';
 
 const { module: { Player, FollowCam } } = await runnerImport('./src/actors/player.ts');
@@ -10,7 +10,9 @@ const { module: { speechAt } } = await runnerImport('./src/actors/humanoid.ts');
 const { module: { Campus, Collider, Surf, stairCount } } = await runnerImport('./src/world/campus.ts');
 const { module: { DEFAULT_LOOK } } = await runnerImport('./src/game/start.ts');
 const { module: { B, buildHumanGeometry, REST } } = await runnerImport('./src/actors/figure.ts');
-const { module: { HANDLE, CRANK, AXLES, FENDER_RADIUS } } = await runnerImport('./src/actors/bike.ts');
+const { module: { Crowd } } = await runnerImport('./src/actors/crowd.ts');
+const { module: { Props } } = await runnerImport('./src/world/props.ts');
+const { module: { HANDLE, CRANK, AXLES, FENDER_RADIUS, bikeGeometry } } = await runnerImport('./src/actors/bike.ts');
 const { module: { Mesher } } = await runnerImport('./src/world/geo.ts');
 const { module: { spatialMesh } } = await runnerImport('./src/world/visibility.ts');
 const { module: { Entrances } } = await runnerImport('./src/world/entrances.ts');
@@ -719,51 +721,152 @@ test('倒车和横向骑入也被台阶挡住，路过门前或其他楼层不�
   }
 });
 
-test('东区九栋骑车路人减速下车再进楼，出楼先步行，近景与远景同步收车', async () => {
-  const { module: { Crowd } } = await runnerImport('./src/actors/crowd.ts');
-  const c = outdoorCampus(), d = c.building('东区九栋').doors[0];
-  const end = c.nearestNode(d.x + d.nx * 1.5, d.z + d.nz * 1.5), road = c.adj[end][0];
-  const crowd = new Crowd(c, {}, 1, 1), w = crowd.list[0];
+function parkingScene(name = '东区九栋') {
+  const c = outdoorCampus(), d = c.building(name).doors[0];
+  c.groundSurface = () => Surf.Grass; c.pave = () => {};
+  const props = Object.assign(Object.create(Props.prototype), { c, group: new Group(), tiles: [], rackDetail: bikeGeometry() });
+  props.buildParking();
+  const end = c.nearestNode(d.x + d.nx * 1.5, d.z + d.nz * 1.5);
+  const crowd = new Crowd(c, props, 12, 1), w = crowd.list[0];
   const camera = new PerspectiveCamera(65, 1.8, .1, 200), sun = new Vector3(0, 1, 0);
-  // 斜着出门时，不能把路上的靠右偏移量直接用在门槛上。
+  const parked = () => props.tiles.reduce((n, mesh) => n + mesh.count, 0);
+  const slots = props.racks.flatMap(r => r.slots);
+  const draw = (px, pz, dt = .05) => crowd.update(dt, px, 0, pz, camera, 8, 1, true, sun);
+  crowd.cool = 10000;
+  camera.position.set(d.x + 20, 3, d.z); camera.lookAt(d.x, 1, d.z); camera.updateMatrixWorld();
+  const rows = crowd.parking.get(end);
+  return { c, d, end, crowd, w, parked, slots, draw, props, rows };
+}
+
+test('有停车区的楼门也能正常步行，出门时不会被车道偏移推到门内', () => {
+  const { c, crowd, w } = parkingScene();
   for (const [n, door] of crowd.doorNodes) for (const lat of [0, 1]) {
-    crowd.start(w, [n, c.adj[n][0]], 0, 0, 'ride', 5, lat);
-    w.act = 'ride'; crowd.side(w);
-    assert.equal(w.mode, 'walk');
+    crowd.start(w, [n, c.adj[n][0]], 0, 0, 'walk', 1.5, lat);
+    crowd.side(w);
     assert.ok((w.x - door.x) * door.nx + (w.z - door.z) * door.nz > .6);
+    crowd.clear();
   }
-  crowd.clear();
-  for (const rigs of [0, 1]) for (const inbound of [true, false]) {
+});
+
+test('东区九栋骑车路人停进车位再进楼，近景和远景都保留原车', () => {
+  const { d, end, crowd, w, draw, parked, props } = parkingScene();
+  for (const rigs of [0, 1]) {
     crowd.setMax(1, rigs);
-    const parked = rigs && inbound;
-    const px = d.x + (parked ? 2.61 : rigs ? 7 : 80), pz = d.z - (parked ? 0 : 4);
-    crowd.setPlayer(-Math.PI / 2, 0, !!parked);
-    camera.position.set(d.x + 20, 3, d.z); camera.lookAt(d.x, 1, d.z); camera.updateMatrixWorld();
-    crowd.start(w, inbound ? [road, end] : [end, road], 0, 0, 'ride', 5, .5);
-    w.act = 'ride'; crowd.side(w);
-    const states = [];
-    let walking = 0, slowed = false, sawBike = false;
-    for (let i = 0; i < 240; i++) {
-      if (inbound && w.x < d.x + 6) w.jam = 3;
-      crowd.update(.05, px, 0, pz, camera, 8, 1, true, sun);
+    const px = d.x + (rigs ? 2.61 : 80), pz = d.z;
+    crowd.setPlayer(-Math.PI / 2, 0, !!rigs);
+    const before = parked();
+    assert.ok(crowd.start(w, [crowd.access(end, false), end], 0, 0, 'ride', 5, .5));
+    crowd.side(w);
+    const { drop, bike } = w.trip, states = [], phases = [];
+    let walking = 0, sawBike = false;
+    for (let i = 0; i < 1000; i++) {
+      if (w.x < d.x + 6) w.jam = 3;
+      draw(px, pz, rigs ? 1/60 : .05);
       if (w.mode !== states.at(-1)) states.push(w.mode);
+      if (w.trip && w.trip.phase !== phases.at(-1)) phases.push(w.trip.phase);
       if (w.mode === 'off') break;
-      const riding = w.mode === 'ride';
-      if (riding) {
+      if (w.mode === 'ride') {
         assert.ok(Math.hypot(w.x - d.x, w.z - d.z) > 3.8);
-        if (w.v < 3) slowed = true;
+        assert.equal(parked(), before);
+        assert.equal(drop.bike, null);
         if ((rigs ? crowd.mesh.rider : crowd.mesh.bikes).some(m => m.count)) sawBike = true;
+        if (w.trip.phase === 'lock') {
+          assert.ok(Math.hypot(w.x - drop.x, w.z - drop.z) < .001);
+          assert.equal(w.v, 0);
+        }
       } else {
         walking++;
         assert.ok(w.v < 2);
         assert.ok([...crowd.mesh.bikes, ...crowd.mesh.rider].every(m => !m.count));
+        assert.equal(drop.bike, bike);
+        assert.equal(parked(), before + 1);
       }
-      if (w.rig) assert.equal(w.rig.h.action, riding ? 'ride' : 'move');
+      if (w.rig) assert.equal(w.rig.h.action, w.mode === 'ride' ? 'ride' : 'move');
     }
-    assert.deepEqual(states, inbound ? ['ride', 'walk', 'off'] : ['walk', 'ride', 'off']);
-    assert.ok(walking > 15 && sawBike);
-    if (inbound) assert.ok(slowed && Math.hypot(w.x - d.x, w.z - d.z) < 2);
+    assert.deepEqual(states, ['ride', 'walk', 'off']);
+    assert.deepEqual(phases, ['approach', 'align', 'dock', 'lock', 'stepOff', 'leave']);
+    assert.ok(walking > 15 && sawBike && Math.hypot(w.x - d.x, w.z - d.z) < 2.1);
+    crowd.clear();
+    assert.equal(drop.bike, bike);
+    assert.ok(!drop.reserved);
+    const matrix = new Matrix4(), color = new Color();
+    assert.ok(props.tiles.some(mesh => {
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, matrix);
+        if (Math.hypot(matrix.elements[12] - drop.x, matrix.elements[14] - drop.z) > .001) continue;
+        mesh.getColorAt(i, color);
+        assert.equal(color.getHex(), bike.color);
+        assert.ok(Math.abs(new Vector3().setFromMatrixScale(matrix).x - bike.scale) < .0001);
+        return true;
+      }
+    }));
   }
+});
+
+test('从东区九栋步行取车，倒车出位后沿路骑行，在东区十栋停回同一辆车', () => {
+  const { c, d, end, crowd, w, draw, parked, slots } = parkingScene();
+  crowd.setMax(1, 1);
+  const door10 = c.building('东区十栋').doors[0];
+  const dest = c.nearestNode(door10.x, door10.z), next = crowd.access(dest, false);
+  const path = [end, crowd.access(end, true)], tree = c.flowTo(next, true);
+  while (tree.next[path.at(-1)] >= 0) path.push(tree.next[path.at(-1)]);
+  assert.equal(path.at(-1), next);
+  path.push(dest);
+  crowd.setPlayer(0, 0, false);
+  assert.ok(crowd.start(w, path, 0, 0, 'ride', 5, .5));
+  crowd.side(w);
+  const { pickup, bike, drop } = w.trip, before = parked();
+  assert.equal(bike, pickup.bike);
+  for (let i = 0; i < 300 && w.mode === 'walk'; i++) {
+    assert.equal(pickup.bike, bike);
+    assert.equal(parked(), before);
+    draw(d.x+9, d.z-5);
+  }
+  assert.equal(w.mode, 'ride');
+  assert.equal(pickup.bike, null);
+  assert.equal(parked(), before - 1);
+  assert.ok(Math.hypot(w.x - pickup.x, w.z - pickup.z) < .001);
+  const phases = new Set();
+  for (let i = 0; i < 1800 && w.mode !== 'off'; i++) {
+    if (w.trip) phases.add(w.trip.phase);
+    draw((d.x + door10.x) / 2, (d.z + door10.z) / 2);
+    assert.equal(parked() + Number(w.mode === 'ride'), before);
+  }
+  assert.deepEqual([...phases], ['reverse', 'turnOut', 'road', 'approach', 'align', 'dock', 'lock', 'stepOff', 'leave']);
+  assert.equal(w.mode, 'off');
+  assert.ok(Math.hypot(w.x - door10.x, w.z - door10.z) < 2.1);
+  assert.equal(drop.bike, bike);
+  assert.equal(pickup.bike, null);
+  assert.ok(slots.every(s => !s.reserved));
+});
+
+test('东区五栋多名骑手同时到达，车位独占，满位改选另一排，回收后释放预约', () => {
+  const { d, end, crowd, draw, parked, slots, rows } = parkingScene('东区五栋');
+  const [row, other] = rows;
+  const booked = new Set(), before = parked();
+  crowd.setMax(12, 1);
+  for (const rider of crowd.list) {
+    const road = crowd.access(end, false);
+    if (road < 0) break;
+    assert.ok(crowd.start(rider, [road, end], 0, 0, 'ride', 5, .5));
+    crowd.side(rider);
+    assert.ok(!booked.has(rider.trip.drop));
+    booked.add(rider.trip.drop);
+  }
+  assert.ok(booked.size > 1 && [...booked].some(s => s.rack === other));
+  assert.equal(crowd.access(end, false), -1);
+  assert.equal(crowd.start(crowd.list.at(-1), [row.access, end], 0, 0, 'ride', 5, .5), false);
+  const cancelled = crowd.list[0].trip.drop;
+  crowd.off(crowd.list[0]);
+  assert.equal(cancelled.reserved, false);
+  assert.equal(cancelled.bike, null);
+  assert.equal(crowd.access(end, false), cancelled.rack.access);
+  assert.equal(parked(), before);
+  for (let i = 0; i < 1100 && crowd.count(); i++) draw(d.x, d.z - 8);
+  assert.equal(crowd.count(), 0);
+  assert.equal(parked(), before + booked.size - 1);
+  assert.equal(cancelled.bike, null);
+  assert.ok(slots.every(s => !s.reserved));
 });
 
 test('坡度和草地影响滑行，暂停后不再移动', () => {

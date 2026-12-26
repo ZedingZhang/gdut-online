@@ -1,6 +1,7 @@
 // 单车模型朝 +z。停放点合并为一张网格，骑行者共用几何体，单独控制前叉、车轮和脚踏。
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { DOOR_STEP, type Space } from '../world/campus';
 
 const R = 0.33, REAR = -0.52, FRONT = 0.55, DARK = 0x202329, SIL = 0xbec6cd, W = 0xffffff;
 export const HANDLE = { pivot: 0.4, x: 0.235, y: 1.1, z: 0.32 };
@@ -8,6 +9,30 @@ export const CRANK = { x: 0.14, y: 0.34, z: -0.05, radius: 0.17 };
 export const WHEELBASE = FRONT - REAR;
 export const AXLES = [REAR, FRONT] as const;
 export const FENDER_RADIUS = R + 0.037 + 0.027;
+
+/** 把两轮投影到门的法线和切线上，沿台阶前沿或侧边滑动。玩家和路人共用。 */
+export function keepBikeOffSteps(space: Space, p: { x: number; z: number }, y: number, yaw: number, scale: number) {
+  const doors = space.doorsNear?.(p.x, p.z);
+  if (!doors) return;
+  const sx = Math.sin(yaw), sz = Math.cos(yaw);
+  const mid = (AXLES[0] + AXLES[1]) * .5 * scale, half = WHEELBASE * .5 * scale, r = FENDER_RADIUS * scale;
+  for (const d of doors) {
+    if (Math.abs(d.y - y) > 1.5) continue;
+    const x = p.x + sx * mid - d.x, z = p.z + sz * mid - d.z;
+    const out = x * d.nx + z * d.nz, side = x * d.nz - z * d.nx;
+    if (out < -.5) continue;
+    const forward = DOOR_STEP.front + r + half * Math.abs(sx * d.nx + sz * d.nz) - out;
+    const across = DOOR_STEP.halfWidth + r + half * Math.abs(sx * d.nz - sz * d.nx) - Math.abs(side);
+    if (forward <= 0 || across <= 0) continue;
+    if (forward <= across) {
+      p.x += d.nx * forward; p.z += d.nz * forward;
+    } else {
+      const shift = side < 0 ? -across : across;
+      p.x += d.nz * shift; p.z -= d.nx * shift;
+    }
+  }
+}
+
 type Point = [number, number, number];
 
 function paint(g: THREE.BufferGeometry, col: number) {
