@@ -1,18 +1,11 @@
 import * as THREE from 'three';
 import { concreteTex } from '../engine/textures';
 import { DECK, EAST, edgeZ, forkSign, grade, LIGHT_ROWS, LIGHT_Z, lower, PIER_RADIUS, PIER_X, PIER_Z, sections, SOFFIT, streetLights, upper, WEST } from './crossing';
-import { Mesher } from './geo';
+import { ColoredMesher, Mesher } from './geo';
 import { spatialMesh } from './visibility';
 
 // 同一批次里用顶点色区分混凝土、金属、反光条，远景共用分区剔除。
-class Parts extends Mesher {
-  private tint = new THREE.Color();
-  constructor() { super(); this.attr('color', 3); }
-  color(hex: number) { this.tint.setHex(hex); return this; }
-  override v(...p: Parameters<Mesher['v']>) {
-    this.ex('color', this.tint.r, this.tint.g, this.tint.b);
-    return super.v(...p);
-  }
+class Parts extends ColoredMesher {
   // 沿桥边线放样，接缝保持同一截面。
   beam(a: number, b: number, side: 1 | 2, offset: number, width: number, bottom: number, top: number) {
     const start = this.pos.length;

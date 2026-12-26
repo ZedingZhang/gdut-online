@@ -95,16 +95,45 @@ export const tileTex = () => memo('tile', () => {
   return { map: tex(c), normalMap: normalFrom(h, S, 0.7) };
 });
 export const stoneTex = () => pavers('stone', 5, 6, [hex('#8f8a80'), hex('#9c968a'), hex('#837d72')], hex('#4f4b44'), 91, 5);
-/** 整块暖灰色花岗岩，云纹和矿物颗粒使用不同尺度。 */
+// 绿篱小叶采用可平铺的灰度高度场，三种色带共用一套漫反射与法线。
+export const hedgeTex = () => memo('hedge', () => {
+  const S = 256, h = fractal(S, 8, 5, 452, .68), r = makeRng(462);
+  for (let j=0;j<2300;j++) {
+    const a = r()*Math.PI, c = Math.cos(a), s = Math.sin(a), x = Math.floor(r()*S), y = Math.floor(r()*S);
+    const k = 3+r()*3, light = .26+r()*.6;
+    for (let i=-6;i<=6;i++) for (let t=-6;t<=6;t++) {
+      const u = (i*c+t*s)/k, v = (t*c-i*s)*2.1/k, d = u*u+v*v;
+      if (d>1) continue;
+      const p = ((y+i+S)%S)*S+(x+t+S)%S;
+      h[p] = light + .16*(1-d) + .09*v;
+    }
+  }
+  return { map: tex(paint(S, i => {
+    const v = 93 + 169*h[i];
+    return [v,v,v];
+  })), normalMap: normalFrom(h,S,1.85) };
+});
+
+/** 工大广场原石。红字直接刻进石面的颜色和法线贴图，斜看不会离开石面。 */
 export const graniteTex = () => memo('granite', () => {
-  const S = 512, cloud = fractal(S, 3, 6, 87), grain = fractal(S, 128, 3, 89, 0.8);
-  const c = paint(S, (i) => {
-    const fleck = grain[i] - 0.5, k = 176 + (cloud[i] - 0.5) * 66 + fleck * 110 + (fleck < -0.25 ? -53 : 0);
-    return [k + 5, k * 0.98, k * 0.91];
+  const S = 1024, cloud = fractal(S, 4, 7, 87, .61), grain = fractal(S, 192, 3, 89, .86);
+  const mask = canvas(S), g = mask.getContext('2d')!;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = `bold 98px ${BRUSH}`;
+  const name = '广东工业大学';
+  for (let i = 0; i < name.length; i++) {
+    g.fillText(name[i], S / 2, 205 + 112 * i, 96);
+  }
+  const cut = g.getImageData(0, 0, S, S).data;
+  const c = paint(S, (i, x, y) => {
+    const fleck = grain[i] - .5, n = cloud[i] - .5, red = cut[i*4+3] / 255;
+    const vein = Math.max(0, 1 - Math.abs(n + .085 * Math.sin(x*.009 + y*.013)) * 53);
+    const weather = Math.max(0, (y/S - .81 - n) * 4);
+    const k = 183 + n * 188 + fleck * 165 - vein * 20 - weather * 50 - (fleck < -.24 ? 51 : 0);
+    grain[i] = fleck * (.79 - red*.58) + n * 1.9 - vein * .08 - red * 1.45;
+    return mix([k+20, k*.95, k*.79], [163+fleck*53, 13, 23], red);
   });
-  const map = tex(c), normalMap = normalFrom(grain, S, 0.42);
-  map.repeat.set(5, 0.76); normalMap.repeat.copy(map.repeat);
-  return { map, normalMap };
+  return { map: tex(c), normalMap: normalFrom(grain, S, .95) };
 });
 export const waterNormals = () => memo('water', () => { const S = 512, a = fractal(S, 8, 4, 95, 0.55); return { map: normalFrom(a, S, 5) }; }).map;
 
@@ -135,8 +164,21 @@ export function foliageAtlas(): THREE.Texture {
   cluster(H, H, 24, 66, 21, ['#5f8a42', '#74994b', '#4d7636'], ['#dc86b6', '#eba9cc', '#cb669f', '#f3cde0']);
   // 棕榈叶：一条羽状复叶横贯格子，小叶带明暗两面
   g.save(); g.translate(0, H); g.lineCap = 'round';
-  for (let i = 0; i < 210; i++) { const t = i / 209, x = 32 + t * (H - 72), y = H / 2 + Math.sin(t * 2.2) * 16, L = (Math.sin(Math.min(1, t * 1.25 + 0.12) * Math.PI) * 0.36 + 0.05) * H * (0.9 + r() * 0.14); for (const s of [-1, 1]) { const v = 52 + r() * 48; for (const [o, k, w] of [[0, 1, 7], [1.6, 1.32, 2.4]] as const) { g.strokeStyle = `rgb(${v * 0.74 * k},${v * 1.18 * k},${v * 0.44 * k})`; g.lineWidth = w; g.beginPath(); g.moveTo(x + o, y); g.quadraticCurveTo(x + 40 + o, y + s * L * 0.5, x + 92 + o, y + s * L); g.stroke(); } } }
-  g.strokeStyle = '#7d8c48'; g.lineWidth = 12; g.beginPath(); g.moveTo(8, H / 2); g.lineTo(H - 40, H / 2 + 12); g.stroke(); g.restore();
+  const palm = makeRng(876);
+  for (const s of [-1,1]) for (let i=0;i<105;i++) {
+    const t = (i+palm()*.55)/105, x = 73+t*(H-205), y = H/2 + 13*t;
+    const L = (.07+Math.pow(Math.sin(t*Math.PI),.75)*.352)*H*(.70+palm()*.32);
+    const bend = Math.min(H-14-x,52+110*t+palm()*42);
+    const v = 52+palm()*43, width = 4.6+palm()*2;
+    for (const [offset,tone,w] of [[0,1,width],[1.3,1.32,1.8]]) {
+      g.strokeStyle = `rgb(${v*.78*tone},${v*1.2*tone},${v*.49*tone})`;
+      g.lineWidth = w;
+      g.beginPath(); g.moveTo(x+offset,y);
+      g.quadraticCurveTo(x+bend*.21+offset,y+s*L*.46,x+bend+offset,y+s*L);
+      g.stroke();
+    }
+  }
+  g.strokeStyle = '#929658'; g.lineWidth = 9; g.beginPath(); g.moveTo(9,H/2); g.lineTo(H-68,H/2+13); g.stroke(); g.restore();
   // 树皮：四种各占 512px 高，纵向裂纹加斑块
   ['#6b5c4c', '#776d61', '#968e7e', '#695d50'].forEach((col, k) => { g.fillStyle = col; g.fillRect(1920, k * 512, 128, 512); g.save(); g.beginPath(); g.rect(1920, k * 512, 128, 512); g.clip(); for (let i = 0; i < 40; i++) { g.fillStyle = `rgba(${r() < 0.5 ? '40,34,24' : '190,186,168'},.13)`; g.beginPath(); g.ellipse(1920 + r() * 128, k * 512 + r() * 512, 6 + r() * 16, 10 + r() * 34, 0, 0, 7); g.fill(); } for (let i = 0; i < 130; i++) { const x = 1920 + r() * 128, y = k * 512 + r() * 512, l = 24 + r() * 90; g.strokeStyle = `rgba(${r() < 0.62 ? '24,18,12' : '222,208,186'},${0.16 + r() * 0.26})`; g.lineWidth = 1 + r() * 2.4; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + (r() - 0.5) * 12, y + l / 2, x + (r() - 0.5) * 9, y + l); g.stroke(); } g.restore(); });
   // 细碎的明暗边缘压住大块树皮的拉伸；棕榈的叶柄脱落后留下环形叶痕。
@@ -172,23 +214,8 @@ export const railTex = () => memo('rail', () => {
 export const glowTex = () => memo('glow', () => { const c = canvas(128), g = c.getContext('2d')!, k = g.createRadialGradient(64, 64, 0, 64, 64, 64); k.addColorStop(0, 'rgba(255,255,255,1)'); k.addColorStop(0.25, 'rgba(255,255,255,.45)'); k.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = k; g.fillRect(0, 0, 128, 128); return { map: tex(c, false, false) }; }).map;
 
 export const FONT = '"Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif';
-/** 正反两行各占半张图，逐字排版，字体回退时字距也保持一致。 */
-export function gateLetters() {
-  const c = canvas(2048, 512), g = c.getContext('2d')!;
-  g.textAlign = 'center'; g.textBaseline = 'middle';
-  for (const [row, text] of ['广东工业大学', '团结勤奋求是创新'].entries()) {
-    const size = row ? 159 : 198, spacing = row ? 224 : 292;
-    g.font = `bold ${size}px "STXingkai", "Xingkai SC", "KaiTi", "STKaiti", ${FONT}`;
-    for (let i = 0; i < text.length; i++) {
-      const x = 1024 + (i - (text.length - 1) * 0.5) * spacing + (row ? (i % 2 ? -16 : 16) : 0);
-      const y = 128 + 256 * row;
-      g.fillStyle = '#5a1917'; g.fillText(text[i], x + 3, y + 5);
-      g.fillStyle = '#ed5b41'; g.fillText(text[i], x, y - 2);
-      g.fillStyle = '#b51520'; g.fillText(text[i], x, y);
-    }
-  }
-  return tex(c, true, false);
-}
+export const BRUSH = `"STXingkai","Xingkai SC","KaiTi","STKaiti",${FONT}`;
+
 /** 招牌图集：把一批文字排进一张大贴图，返回每条的 uv 矩形和宽高比 */
 export function signAtlas(items: { text: string; bg: string; fg: string; sub?: string }[]): { tex: THREE.Texture; uv: { u0: number; v0: number; u1: number; v1: number; ar: number }[] } {
   const W = 2048, RH = 96, c = canvas(W, 1), g = c.getContext('2d')!; let x = 0, y = 0;

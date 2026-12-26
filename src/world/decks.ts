@@ -1,6 +1,6 @@
 // 二、三层连廊平台、立柱、栏杆和台阶。
 import * as THREE from 'three';
-import { stairCount, type Campus } from './campus';
+import { solidStair, stairCount, type Campus } from './campus';
 import { Mesher } from './geo';
 import { spatialMesh } from './visibility';
 import * as T from '../engine/textures';
@@ -74,10 +74,23 @@ export function buildDecks(c: Campus, night: { value: number }): THREE.Group {
           step.ex('aStep', lo - y, -d, lamp, lo - y, d, lamp, -.0001, d, lamp, -.0001, -d, lamp);
         }
       }
-      const thick = s.lib ? 99 : 0.5, lo = (y: number) => Math.max(base, y - thick);
-      for (const e of [-1, 1]) { // 侧墙（图书馆是实心台阶）
+      const solid = solidStair(s), thick = solid ? 99 : 0.5, lo = (y: number) => Math.max(base, y - thick);
+      for (const e of [-1, 1]) { // 梯段侧墙
         const q = e > 0 ? [[0, ya], [L, yb]] : [[L, yb], [0, ya]];
         side.quad(P(q[0][0], e * h, lo(q[0][1])), P(q[1][0], e * h, lo(q[1][1])), P(q[1][0], e * h, q[1][1] + 0.16), P(q[0][0], e * h, q[0][1] + 0.16), [nx * e, 0, nz * e], [0, 0, L / 3, 0.3]);
+        if (solid && s.w>10) {
+          // 宽台阶的银白色横杆。分道扶手在上下端各退一个立柱间距的一半。
+          for (const [w,margin] of [[e*(h-.06),0],[e*h*.5,L/Math.round(L)]]) {
+            const beam = (t: number,r: number) => P(t,w,ya+(yb-ya)*t/L+r);
+            const posts = Math.ceil((L-margin*2)/2.2);
+            for (let j=0;j<=posts;j++) {
+              const t = margin+j*(L-margin*2)/posts;
+              side.rod(beam(t,0),beam(t,1.14),.047,6);
+            }
+            for (const r of [.43,.75,1.12]) side.rod(beam(margin,r),beam(L-margin,r),r>1?.055:.032,6);
+          }
+          continue;
+        }
         bars.quad(P(0, e * (h - 0.05), ya + 0.1), P(L, e * (h - 0.05), yb + 0.1), P(L, e * (h - 0.05), yb + 1.1), P(0, e * (h - 0.05), ya + 1.1), [nx, 0, nz], [0, 0, L, 1]);
         // 与平台共用拉丝金属扶手，沿梯段倾斜，端面仍然竖直。
         const start = hand.count, [x, , z] = P(L / 2, e * (h - .05), 0);
@@ -89,7 +102,7 @@ export function buildDecks(c: Campus, night: { value: number }): THREE.Group {
           if (y) { hand.nor[j] = -ux * slope * y; hand.nor[j + 1] = y; hand.nor[j + 2] = -uz * slope * y; }
         }
       }
-      if (s.lib) {
+      if (solid) {
         const t = up > 0 ? L : 0, y = Math.max(ya, yb), d = h * up;
         side.quad(P(t, d, base), P(t, -d, base), P(t, -d, y), P(t, d, y), [ux * up, 0, uz * up], [0, 0, s.w / 3, (y - base) / 3]);
       } else {

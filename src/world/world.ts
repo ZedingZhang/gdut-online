@@ -22,8 +22,9 @@ export class World {
   async build(step: (label: string, p: number) => Promise<void>) {
     const s = this.scene, c = this.campus; this.sky = new Sky(s, this.engine.renderer);
     await step('给团结湖放水', 0.2); this.water = new Water(c, this.sky.wet);
-    await step('铺草地、修马路', 0.32); const g = buildGround(c, { ...this.sky.wet, ...this.water.puddles }); this.courts = g.courts; s.add(g.group, this.water.group);
-    await step('盖教学楼和宿舍', 0.42); const b = buildBuildings(c); this.fac = b.uniforms; s.add(b.group);
+    const uNightK = { value:0 };
+    await step('铺草地、修马路', 0.32); const g = buildGround(c, { ...this.sky.wet, ...this.water.puddles, uNightK }); this.courts = g.courts; s.add(g.group, this.water.group);
+    await step('盖教学楼和宿舍', 0.42); const b = buildBuildings(c,uNightK); this.fac = b.uniforms; s.add(b.group);
     this.details = new FacadeDetails(c); s.add(this.details.group);
     await step('把图书馆架起来', 0.55); this.lib = buildLibrary(c, b.facade, this.fac.uNightK); s.add(this.lib);
     await step('搭二层连廊', 0.62); this.decks = buildDecks(c, this.fac.uNightK); this.decks.add(buildOverpass()); s.add(this.decks);

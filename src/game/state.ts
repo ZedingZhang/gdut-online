@@ -20,7 +20,7 @@ export interface SaveData {
 }
 export const newSave = (name: string, look: Look, major: MajorId, dorm: string): SaveData => ({
   v: 1, name, look, major, dorm, day: 0, hour: 9.2, weather: 'sunny', money: 600, sat: 72, energy: 88, mood: 78, know: 0, fit: 0, social: 0,
-  bag: {}, marks: [], quests: {}, tracked: '', spots: [], cats: [], ach: [], canteens: [], photos: [], walked: 0, ridden: 0, bestRun: 0, bestHoop: 0, enrolled: false, pos: [357, 0, 470, Math.PI], flags: {},
+  bag: {}, marks: [], quests: {}, tracked: '', spots: [], cats: [], ach: [], canteens: [], photos: [], walked: 0, ridden: 0, bestRun: 0, bestHoop: 0, enrolled: false, pos: [357, 0, 470, -2.91], flags: {},
 });
 
 export const hhmm = (h: number) => { const m = Math.floor(((h % 24) + 24) % 24 * 60 + 1e-4); return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };

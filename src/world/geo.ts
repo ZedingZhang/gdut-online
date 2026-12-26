@@ -80,6 +80,23 @@ export class Mesher {
     const k = this.count; this.v(x, y, z, 0, 1, 0, x / s, z / s);
     for (let i = 0; i <= seg; i++) { const a = (i / seg) * Math.PI * 2, px = x + Math.cos(a) * rad, pz = z + Math.sin(a) * rad; this.v(px, y, pz, 0, 1, 0, px / s, pz / s); if (i) this.idx.push(k, k + i + 1, k + i); }
   }
+  /** 两端接入其他构件的圆杆；相邻侧面共用顶点，纹理沿杆的长度展开。 */
+  rod(a: number[], b: number[], radius: number, sides = 8, endRadius = radius) {
+    const axis = new THREE.Vector3(b[0]-a[0], b[1]-a[1], b[2]-a[2]), len = axis.length();
+    if (len < .001) return;
+    axis.divideScalar(len);
+    const u = new THREE.Vector3(0, 0, 1);
+    if (Math.abs(axis.z) > .95) u.set(1, 0, 0);
+    u.crossVectors(axis, u).normalize();
+    const v = new THREE.Vector3().crossVectors(u, axis), n = new THREE.Vector3();
+    for (let k = 0; k <= sides; k++) {
+      const t = k / sides, phi = t * Math.PI * 2, i = this.count;
+      n.copy(u).multiplyScalar(Math.cos(phi)).addScaledVector(v, Math.sin(phi));
+      this.v(a[0]+n.x*radius, a[1]+n.y*radius, a[2]+n.z*radius, n.x,n.y,n.z, t,0);
+      this.v(b[0]+n.x*endRadius, b[1]+n.y*endRadius, b[2]+n.z*endRadius, n.x,n.y,n.z, t,len/3);
+      if (k) this.idx.push(i-2, i-1, i, i, i-1, i+1);
+    }
+  }
   /** 轴对齐或绕 y 旋转的长方体（中心 x,z，底 y0，顶 y1） */
   box(x: number, z: number, y0: number, y1: number, sx: number, sz: number, rot = 0, s = 1, bottom = false,
       hidden?: { back?: boolean; ends?: boolean }) {
@@ -105,5 +122,16 @@ export class Mesher {
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     for (const k in this.extra) g.setAttribute(k, new THREE.Float32BufferAttribute(this.extra[k].data, this.extra[k].size));
     g.setIndex(this.count > 65535 ? new THREE.Uint32BufferAttribute(this.idx, 1) : new THREE.Uint16BufferAttribute(this.idx, 1)); return g;
+  }
+}
+
+/** 同一种表面上不同颜色的构件共用材质与绘制调用。 */
+export class ColoredMesher extends Mesher {
+  private currentColor = new THREE.Color();
+  constructor() { super(); this.attr('color', 3); }
+  color(hex: number) { this.currentColor.setHex(hex); return this; }
+  override v(x: number, y: number, z: number, nx: number, ny: number, nz: number, u: number, w: number) {
+    this.ex('color', this.currentColor.r, this.currentColor.g, this.currentColor.b);
+    return super.v(x, y, z, nx, ny, nz, u, w);
   }
 }

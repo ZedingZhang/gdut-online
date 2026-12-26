@@ -1,6 +1,8 @@
 // 玩法数据：专业与课表、随堂题库、食堂菜单、商店、打卡点、闲聊。
 // 建筑、道路、湖泊的名字来自 OpenStreetMap；课表、菜价和人物是为游戏虚构的。
 
+import { nameStone } from '../world/landmarks';
+
 export type CourseId = 'math' | 'linear' | 'english' | 'physics' | 'ethics' | 'pe' | 'c' | 'ds' | 'draw' | 'material' | 'circuit' | 'digital';
 export type MajorId = 'cs' | 'me' | 'ee';
 export interface Course { name: string; teacher: string; line: string }
@@ -117,7 +119,7 @@ export const GOODS: Good[] = [
 export interface Spot { id: string; name: string; x: number; z: number; ty: number; r: number; far: number; tip: string }
 /** 校园打卡点：x/z/ty 是取景目标，r 是目标附近的有效半径，far 是最远拍摄距离 */
 export const SPOTS: Spot[] = [
-  { id: 'gate', name: '工大广场校名石', x: 330, z: 452, ty: 2, r: 9, far: 45, tip: '正门，南面看得到红字' },
+  { id: 'gate', name: '工大广场校名石', x: nameStone.x, z: nameStone.z, ty: nameStone.height / 2, r: 3, far: 45, tip: '面向正门台阶，找竖排红字的校名石' },
   { id: 'library', name: '图书馆', x: 128, z: -17, ty: 14, r: 40, far: 170, tip: '架在白色立柱上的深色方盒子' },
   { id: 'lake', name: '团结湖', x: 215, z: 184, ty: 0, r: 70, far: 170, tip: '图书馆东南，适合拍倒影' },
   { id: 'deck', name: '二层连廊', x: 320, z: 320, ty: 5, r: 45, far: 90, tip: '工大广场后面，走楼梯上去' },

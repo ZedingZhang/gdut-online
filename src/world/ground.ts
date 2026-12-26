@@ -3,12 +3,15 @@ import * as THREE from 'three';
 import type { Campus, Poly, Ring } from './campus';
 import { EAST, edgeZ, lower, upper, WEST } from './crossing';
 import { fitRoad } from './grading';
+import { campusPaving } from './paving';
+import { sprintLines } from './track';
+import { teachingLane } from './landmarks';
 import { Mesher } from './geo';
 import { spatialMesh } from './visibility';
 import * as T from '../engine/textures';
 import type { Water } from './water';
 
-type GroundUniforms = Water['puddles'] & { uWet: { value: number } };
+type GroundUniforms = Water['puddles'] & { uWet: { value: number }; uNightK: { value:number } };
 
 export const groundNoiseGLSL = /* glsl */ `
 float gh(vec2 p){ p = mod(p, 1024.); vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -53,7 +56,15 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
       .replace('#include <common>', `#include <common>
         uniform sampler2D tMirror;
         uniform mat4 uMirrorVP;
-        uniform float uMirrorY, uMirror, uTime, uRain;`)
+        uniform float uMirrorY, uMirror, uTime, uRain, uNightK;`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        // 场灯投在跑道和草坪上的漫射光，用场地坐标衰减，避免给全校增加四盏实时灯。
+        vec2 field = abs(vWP.xz - vec2(-269.5,-254.));
+        if (uNightK>.001 && field.x<54. && field.y<95.) {
+          float fade = (1.-smoothstep(47.,54.,field.x)) * (1.-smoothstep(83.,95.,field.y));
+          vec2 beam = (field - vec2(28.,47.))/vec2(34.,41.);
+          totalEmissiveRadiance += uNightK*fade*diffuseColor.rgb*(${soft ? '.58+.77' : '.14+.26'}*exp(-dot(beam,beam)));
+        }`)
       .replace('#include <opaque_fragment>', `// 雨点的圆波固定在世界坐标，每格一圈，远处淡出以免闪烁。
         if (uWet > .01 && pud > .01) {
           vec3 eye = cameraPosition - vWP;
@@ -147,6 +158,7 @@ export function buildGround(c: Campus, uniforms: GroundUniforms): { group: THREE
   const curb = S(T.concreteTex(), { color: 0xc9c5bb, macro: 0.1 });
   const asphalt = S(T.asphaltTex(), { macro: 0.16, rough: 0.92 });
 
+  add(areaMesh('apron', 4), S(T.courtTex(), { color: 0x277f70, macro: .15 }));
   add(areaMesh('parking', 4), S(T.asphaltTex(), { color: 0xd5d8da, macro: 0.12 }));
   const cars = kinds(['primary', 'secondary', 'secondary_link', 'tertiary', 'tertiary_link', 'residential', 'unclassified', 'service']);
   add(rib(cars, 0.5, 3), curb);
@@ -154,11 +166,18 @@ export function buildGround(c: Campus, uniforms: GroundUniforms): { group: THREE
   add(rib(walks, 0.3, 3), curb);
   add(areaMesh('plaza', 4), S(T.plazaTex(), { macro: 0.14 }));
   add(rib(walks, 0, 2.2), S(T.pavingTex(), { macro: 0.16 }));
-  add(rib(kinds(['cycleway']), 0, 4), S(T.asphaltTex(), { color: 0xf0a894, macro: 0.12 }));
-  add(rib(cars, 0, 4), asphalt);
+  const white = new Mesher(), yellow = new Mesher();
+  const road = rib(cars, 0, 4);
+  const paving = campusPaving(c, road, white, yellow);
+  const paint = (col: number) => S(T.courtTex(), { color: col, macro: 0.1, rough: 0.7 });
+  add(paving.bands, S(T.plazaTex(), { color: 0xb7bbc2, macro: .14 }));
+  add(rib(kinds(['cycleway']).filter(r => !teachingLane(r)), 0, 4), S(T.asphaltTex(), { color: 0xf0a894, macro: 0.12 }));
+  add(paving.blue, paint(0x109cd4));
+  add(paving.red, paint(0xc56653));
+  add(road, asphalt);
+  add(paving.squares, S(T.grassTex(), { color: 0xb5be92, macro: .19 }));
 
   // 标线
-  const white = new Mesher(), yellow = new Mesher();
   for (const r of cars) {
     const wi = white.idx.length, yi = yellow.idx.length;
     if (r.kind === 'primary') { dashes(white, r.pts, 0.15, 4, 6); white.ribbon(lineOff(r.pts, r.w / 2 - 0.35), 0.14, 0, 1, false); yellow.ribbon(lineOff(r.pts, -(r.w / 2 - 0.35)), 0.14, 0, 1, false); }
@@ -176,14 +195,17 @@ export function buildGround(c: Campus, uniforms: GroundUniforms): { group: THREE
     }
   }
   fitRoad(white, lower, crossings);
-  const paint = (col: number) => S(T.courtTex(), { color: col, macro: 0.1, rough: 0.7 });
   add(white, paint(0xe8e8e4)); add(yellow, paint(0xd9a92e));
 
   // 运动场
   const courts: Court[] = [];
   add(areaMesh('track', 3), S(T.rubberTex(), { macro: 0.1 }));
   const turf = new Mesher(), blue = new Mesher(), green = new Mesher(), clay = new Mesher(), lines = new Mesher(), inner = new Mesher();
-  for (const t of c.tracks) for (const r of t.lanes) lines.ribbon(Float32Array.of(...r, r[0], r[1]), 0.06, 0, 1, false);
+  for (const t of c.tracks) {
+    const main = t.name.includes('中心体育场');
+    for (const r of t.lanes) lines.ribbon(Float32Array.of(...r, r[0], r[1]), main ? .094 : .06, 0, 1, false);
+    if (main) sprintLines(lines);
+  }
   for (const a of c.areas) {
     if (a.kind !== 'pitch') continue;
     const target = /soccer|cricket/.test(a.sport) ? turf : a.sport.includes('basketball') ? green : a.sport.includes('tennis') && !a.sport.includes('table') ? blue : a.sport === 'fitness' ? clay : green;

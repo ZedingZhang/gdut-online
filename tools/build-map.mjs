@@ -10,6 +10,8 @@ import { runnerImport } from 'vite';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { module: { lower, upper, grade, value, onBridge } } = await runnerImport(path.join(ROOT, 'src/world/crossing.ts'));
+const { module: { track } } = await runnerImport(path.join(ROOT, 'src/world/track.ts'));
+const { module: { gateStair, librarySquare, avenueX, palmStops, palmOffset } } = await runnerImport(path.join(ROOT, 'src/world/landmarks.ts'));
 const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/osm-raw.json'), 'utf8'));
 
 const LON0 = 113.3885, LAT0 = 23.04;
@@ -165,7 +167,7 @@ const WIDTH = { secondary: 9, secondary_link: 6, tertiary: 8, tertiary_link: 6, 
 const libCenter = [128, -17], apron = 4.5;
 const relocatedFeet = new Map();
 const libraryDeck = offset(exToPaths(union(buildings.find(b => b.t.name?.includes('图书馆')).paths)), apron);
-// 地图给的是楼梯中心线，若直接沿斜线外移，七米宽的梯口会一边悬空一边嵌进平台。
+// 地图给的是楼梯中心线，若直接沿斜线外移，宽梯口会一边悬空一边嵌进平台。
 // 找到平台最近的边，按边的法线接入，栏杆开口、碰撞和行人图都复用修整后的中心线。
 function libraryStair(top, foot) {
   const length = dist(top, foot), dx = (foot[0] - top[0]) / length, dz = (foot[1] - top[1]) / length;
@@ -193,11 +195,23 @@ for (const l of lines) {
   const { t, pts } = l, hw = t.highway;
   const lv = LEVELS(t), layer = Number(t.layer ?? 0);
   if (t.tunnel || lv.some((n) => n < 1) || t.indoor === 'yes') continue;
-  if (hw === 'steps') { pendingSteps.push({ l, lv, layer }); continue; }
+  // 中心田径场的两座对向外梯只上到看台前廊。OSM 的层号把夹层也算了一层。
+  if (hw === 'steps') {
+    const stand = l.id === 1364221045 || l.id === 1364221047;
+    pendingSteps.push({ l,lv:stand ? [1,2] : lv,layer });
+    continue;
+  }
   let level = lv.length ? Math.max(...lv) : layer >= 3 ? 3 : layer >= 2 ? 2 : 1;
   if (lv.length > 1 && layer < 2) level = Math.max(...lv);
   if (level >= 2) {
     if (level > 3) continue;
+    // 穿看台到场边的通道不能整段架到跑道上方。二层只保留看台内段，外廊单独拼接。
+    if (l.id>=1364497660 && l.id<=1364497664) pts.splice(2);
+    if (l.id===1364221044 || l.id===1364221046) level = 2;
+    if ([1364497680,1364497681,1364504545,1364504546,1364504547,1364504548].includes(l.id)) {
+      // 高层走廊止于看台背面，穿出后会盖住座席。
+      for (const p of pts) if (p[0]>-334) p[0] = -334;
+    }
     decks.push({ id: l.id, y: (level - 1) * FLOOR, w: hw === 'pedestrian' || hw === 'service' ? 5 : 3.4, pts });
     continue;
   }
@@ -251,7 +265,13 @@ for (const { l, lv, layer } of pendingSteps) {
     relocatedFeet.set(nk(foot), flight[1]);
     pts.splice(0, pts.length, ...(up ? flight.reverse() : flight));
   }
-  stairs.push({ id: l.id, w: nearLib && !lv.length ? 7 : 3, y0: up ? yLo : yHi, y1: up ? yHi : yLo, pts, lib: nearLib && !lv.length });
+  // 工大广场的三组台阶和图书馆东侧的三组入口在实景中都是宽梯，中间一组更宽。
+  const lib = nearLib && !lv.length, [x,z] = pts[0];
+  let w = lib ? 7 : 3;
+  if (lib && x > 170) w = Math.abs(z + 20) < 5 ? 14.4 : 11.2;
+  if (gateStair(x,z)) w = Math.abs(x - 324) < 5 ? 15.2 : 13.8;
+  if (l.id===1364221045 || l.id===1364221047) w = 2.2;
+  stairs.push({ id: l.id, w, y0: up ? yLo : yHi, y1: up ? yHi : yLo, pts, lib });
 }
 // 人行道也接到新梯脚。保留旧端点再补短连线会把行人引进实心楼梯内部。
 for (const r of roads) r.pts = r.pts.map(p => relocatedFeet.get(nk(p)) ?? p);
@@ -320,6 +340,16 @@ for (const b of buildings) {
     // 相邻且完全相同的楼层合并
     for (let i = slabs.length - 1; i > 0; i--) if (slabs[i].ex === slabs[i - 1].ex) { slabs[i - 1].y1 = slabs[i].y1; slabs.splice(i, 1); }
   } else slabs.push({ y0: 0, y1: h, ex: full });
+  if (campus && (n==='行政楼' || n==='教学六号楼')) {
+    // 临湖两面与教六路口的窗墙退进，楼板留在原外沿。首层通廊可穿行，保留原出入口所在墙段。
+    const admin = n==='行政楼';
+    for (const slab of slabs) {
+      const gap = slab.y0 < 8.4 ? admin ? 6.2 : 4.9 : 2.55;
+      const [x,z,end,edge] = admin ? [188.5,328.3,254,381] : [43.2,-290.9,98,-227];
+      const cut = [[x-1,z-1],[end,z-1],[end,z+gap],[x+gap,z+gap],[x+gap,edge],[x-1,edge]];
+      slab.ex = difference(exToPaths(slab.ex),[orient(toC(cut),true)]);
+    }
+  }
   const fpAll = exToPaths(full);
   const roof = campus && (kind === 'eng' || kind === 'teach') && h > 8 ? union(offset(fpAll, 2.6)) : null;
   const ledge = campus && (kind === 'eng' || kind === 'teach' || kind === 'dorm') ? union(offset(fpAll, kind === 'dorm' ? 1.1 : 0.9)) : null;
@@ -338,6 +368,8 @@ for (const y of [FLOOR, FLOOR * 2]) {
     q[q.length - 1] = [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
     return buffer(q, s.w);
   });
+  // 广场前沿为实体花坡，平台只延伸到台阶上口。同步截短柱网、栏杆和可走面。
+  if (y === FLOOR) well.push(orient(toC([[282.3,405],[381.15,405],[381.4,435],[282.3,435]]), true));
   const terr = canopies.filter((c) => isTerrace(c, y)).flatMap((c) => c.paths);
   if (terr.length) {
     const te = difference(exToPaths(union(terr)), well);
@@ -347,7 +379,10 @@ for (const y of [FLOOR, FLOOR * 2]) {
       for (let x = Math.ceil(bb[0] / 8.4) * 8.4; x < bb[2]; x += 8.4) for (let z = Math.ceil(bb[1] / 8.4) * 8.4; z < bb[3]; z += 8.4) if (inPoly(x, z, rings)) columns.push([x, z, y]);
     }
   }
-  if (y === FLOOR) paths.push(...libraryDeck);
+  if (y === FLOOR) {
+    paths.push(...libraryDeck);
+    paths.push(orient(toC([[-323,-326.94],[-320.98,-326.94],[-321.74,-174.7],[-323.8,-174.7]]),true));
+  }
   for (const d of decks.filter((q) => q.y === y)) {
     let acc = 2;
     for (let i = 1; i < d.pts.length; i++) {
@@ -357,7 +392,13 @@ for (const y of [FLOOR, FLOOR * 2]) {
       acc -= L;
     }
   }
-  const ex = union(paths).filter((e) => exArea(e) > 6);
+  // 梯顶圆头平台不能盖在最后几级踏步上，留十厘米搭接即可。
+  const openings = y===FLOOR ? stairs.filter(s => gateStair(...s.pts[0]) ||
+    s.id===1364221045 || s.id===1364221047).flatMap(s => {
+    const [top,foot] = s.y0>s.y1 ? s.pts : [...s.pts].reverse(), t = .1/dist(top,foot);
+    return buffer([[top[0]+t*(foot[0]-top[0]),top[1]+t*(foot[1]-top[1])],foot],s.w+.04);
+  }) : [];
+  const ex = (openings.length ? difference(exToPaths(union(paths)),openings) : union(paths)).filter(e => exArea(e)>6);
   const block = [
     ...stairs.flatMap((s) => {
       const hit = Math.abs(s.y0 - y) < 0.1 ? s.pts[0] : Math.abs(s.y1 - y) < 0.1 ? s.pts[s.pts.length - 1] : null;
@@ -656,6 +697,30 @@ for (const r of prim) {
 const tracks = areas.filter((a) => a.k === 'track').map((a) => {
   const rings = exToRings(a.ex).sort((p, q) => Math.abs(area(q[0])) - Math.abs(area(p[0])))[0];
   if (!rings || rings.length < 2) return null;
+  if (a.n?.includes('中心体育场')) {
+    // 航拍中两端为圆弧。OSM 用足球场角点折出内环，直接偏移会切角，且首尾之间漏算十余米。
+    // 保持原中轴和方位。游戏计距按两圈 800 m 配平弦长，不把推算尺寸当成实测值。
+    const { cx,cz,radius,stride,steps,runR,half,lanes } = track;
+    const loop = r => {
+      const points = [];
+      for (const side of [-1,1]) for (let i=0;i<=steps/2;i++) {
+        const t = Math.PI*2*i/steps;
+        points.push([cx+side*r*Math.cos(t),cz+side*(half+r*Math.sin(t))]);
+      }
+      const start = steps/4;
+      return [...points.slice(start),...points.slice(0,start)];
+    };
+    const mid = loop(runR);
+    mid.push(mid[0]);
+    const out = orient(toC(loop(radius+lanes*stride+.4)),true);
+    const runway = orient(toC([[cx-45,cz-67],[cx-35,cz-67],[cx-35,cz+67],[cx-45,cz+67]]),true);
+    a.ex = union([out,runway]);
+    // 草皮限在内道内缘，弯道与球门之间保留红色铺装。
+    const turf = areas.find(q => q.sport==='soccer' && exToRings(q.ex).some(p=>inPoly(cx,cz,p)));
+    if (turf) turf.ex = intersection(exToPaths(turf.ex),[orient(toC(loop(radius-.09)),true)]);
+    const asCM = pts => pts.flatMap(([x,z])=>[R(x),R(z)]);
+    return { n:a.n,mid:asCM(mid),ln:Array.from({length:lanes+1},(_,i)=>asCM(loop(radius+i*stride))) };
+  }
   const inner = [orient(toC(rings[1]), true)];
   const outer = [orient(toC(rings[0]), true)];
   const ln = [];
@@ -670,6 +735,36 @@ const campusRings = assemble(campusRel.members).filter((r) => Math.abs(area(r)) 
 const bankSteps = roads.filter(r => r.k === 'steps')
   .map(r => ({ ...r, y0: grade(lower, ...r.pts[0]), y1: grade(lower, ...r.pts.at(-1)) }))
   .filter(s => Math.abs(s.y1 - s.y0) > .9 * Math.abs(lower.rise));
+// 影协 2026 年图集可见的硬质铺地与成列树池。最后调整，保持其余片区散植的随机序列。
+const { west, east, north, south } = librarySquare;
+const forecourts = [
+  [[west,north],[east,north],[east,south],[west,south]],
+  [[283,431],[365,422],[381,418],[381,468],[354,479],[318,481],[283,481]],
+  [[-2,-334],[34,-334],[34,-307],[35,-295],[48,-295],[48,-225],[35,-225],[36,-115],[-2,-115]],
+  [[186,326],[256,326],[256,334],[196,334],[196,381],[186,381]],
+];
+for (const ring of forecourts) areas.push({ k: 'plaza', ex: union([orient(toC(ring), true)]) });
+// 中心场看台前一直到跑道外缘的绿色缓冲带。保留跑道、内场和校道自己的铺装。
+const apronRing = [[-323,-344],[-217,-344],[-216,-164],[-323,-164]];
+areas.push({ k: 'apron', ex: union([orient(toC(apronRing),true)]) });
+const clearPlazas = trees.filter(([u,v]) => {
+  const x = u / 100, z = v / 100;
+  return !(x > 282 && x < 378 && z > 401 && z < 471 ||
+    x > west - 1 && x < east && z > north && z < south ||
+    x > -2 && x < 36 && z > -337 && z < -114 ||
+    x > -323 && x < -216 && z > -344 && z < -164);
+});
+for (const side of [-1,1]) for (const [i,z] of palmStops.entries()) {
+  clearPlazas.push([R(avenueX(z) + side * palmOffset), R(z), 2, 89 + (i*13 + side*7 + 17) % 19]);
+  if (i % 2 === 0) clearPlazas.push([R(avenueX(z) + side * 14.9), R(z), 0, 85 + (i*7 % 17)]);
+}
+for (const z of [-51,-44,-35,-27,-13,-5,4,12]) clearPlazas.push([R(268.9),R(z),0,78]);
+// 图书馆前广场两边是连续的林缘，避开地图中的校道、水岸、外梯及已有树干。
+for (const side of [-1,1]) for (let row=0;row<2;row++) for (let i=0;i<13;i++) {
+  const x = 179+i*6.78+row*3.5, z = (side<0 ? north : south)+side*(1.84+row*5.8+Math.cos(i*2.12)*.85);
+  if (!clear(x,z,1.3,1|2|4|16) || clearPlazas.some(([u,v]) => (u/100-x)**2+(v/100-z)**2 < 14)) continue;
+  clearPlazas.push([R(x),R(z),i%3===2 ? 0 : 1,94+(i*73+row*7)%27]);
+}
 const out = {
   attribution: '© OpenStreetMap contributors, ODbL 1.0',
   bounds: [B.x0, B.z0, B.x1, B.z1], floor: FLOOR,
@@ -681,10 +776,10 @@ const out = {
   decks: deckPolys.map((d) => ({ y: R(d.y), p: ringsOut(d.ex), rails: d.rails.map((r) => r.flatMap((p) => [R(p[0]), R(p[1])])) })),
   stairs: [...stairs, ...bankSteps].map((s) => ({ w: R(s.w), p: s.pts.flatMap((p) => [R(p[0]), R(p[1])]), y: stairYs(s).map(R), ...(s.lib && { lib: 1 }) })),
   canopies: canopies.filter((c) => !isTerrace(c, FLOOR) && !isTerrace(c, FLOOR * 2)).filter((c) => inBounds(bbox(c.paths.flatMap(fromC)))).filter((c) => c.t.layer !== undefined || c.t.name || c.t['building:levels']).map((c) => ({ p: ringsOut(union(c.paths)), lv: Number(c.t['building:levels']) || 1, ly: Number(c.t.layer) || 0, ...(c.t.name && { n: c.t.name }) })),
-  buildings: bOut, trees, hill, lanes, tracks, graph: { n: gn, e: ge },
+  buildings: bOut, trees: clearPlazas, hill, lanes, tracks, graph: { n: gn, e: ge },
   points: points.filter((p) => p.k !== 'tree').map((p) => ({ k: p.k, x: R(p.x), z: R(p.z), n: p.n })),
 };
 fs.writeFileSync(path.join(ROOT, 'public/campus.json'), JSON.stringify(out));
 const kb = (fs.statSync(path.join(ROOT, 'public/campus.json')).size / 1024).toFixed(0);
 console.log(`campus.json ${kb} KB`);
-console.log({ areas: out.areas.length, roads: out.roads.length, buildings: bOut.length, campusBuildings: bOut.filter((b) => b.c).length, doors: bOut.filter((b) => b.d).length, decks: out.decks.map((d) => [d.p.length, d.rails.length]), stairs: out.stairs.length, guessed, canopies: out.canopies.length, columns: colOut.length, holes: holes.length, banks: banks.length, bankRails: banks.filter((b) => b.rail).length, trees: trees.length, treeKinds: [0, 1, 2, 3].map((k) => trees.filter((t) => t[2] === k).length), graph: [gn.length, ge.length], comps: [...cnt.values()].sort((a, b) => b - a).slice(0, 5), lanes: lanes.map((l) => l.length / 2), hillMax: Math.max(...hill.h) / 100, slabs: bOut.filter((b) => b.sl.length > 1).length });
+console.log({ areas: out.areas.length, roads: out.roads.length, buildings: bOut.length, campusBuildings: bOut.filter((b) => b.c).length, doors: bOut.filter((b) => b.d).length, decks: out.decks.map((d) => [d.p.length, d.rails.length]), stairs: out.stairs.length, guessed, canopies: out.canopies.length, columns: colOut.length, holes: holes.length, banks: banks.length, bankRails: banks.filter((b) => b.rail).length, trees: clearPlazas.length, treeKinds: [0, 1, 2, 3].map((k) => clearPlazas.filter((t) => t[2] === k).length), graph: [gn.length, ge.length], comps: [...cnt.values()].sort((a, b) => b - a).slice(0, 5), lanes: lanes.map((l) => l.length / 2), hillMax: Math.max(...hill.h) / 100, slabs: bOut.filter((b) => b.sl.length > 1).length });

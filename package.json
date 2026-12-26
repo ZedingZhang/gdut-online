@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tools/physics.test.mjs tools/map.test.mjs",
+    "test": "node --test tools/physics.test.mjs tools/map.test.mjs tools/landmarks.test.mjs",
     "map": "node tools/build-map.mjs && node tools/check-graph.mjs --write",
     "check-map": "node tools/check-graph.mjs"
   },

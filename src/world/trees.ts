@@ -68,16 +68,29 @@ class TreeGeo {
   build() { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2)); g.setAttribute('sway', new THREE.Float32BufferAttribute(this.sway, 1)); g.setAttribute('ao', new THREE.Float32BufferAttribute(this.ao, 1)); g.setIndex(this.idx); return g; }
 }
 /** kind: 0 阔叶 1 榕树 2 棕榈 3 紫荆 */
-function treeGeo(kind: number, lod: number): THREE.BufferGeometry {
+export function treeGeo(kind: number, lod: number): THREE.BufferGeometry {
   const g = new TreeGeo(), r = makeRng(100 + kind);
   if (kind === 2) {
     const n = [8, 4, 1, 1][lod]; let p: V3 = [0, -0.12, 0];
     for (let i = 1; i <= n; i++) { const t = i / n, q: V3 = [Math.sin(t * 1.4) * 0.25, t * 8.2, 0]; g.limb(p, q, 0.24 - 0.05 * (i - 1) / n + (i === 1 ? 0.05 : 0), 0.24 - (0.05 * i) / n, 2, [12, 6, 4, 3][lod]); p = q; }
     const N = [18, 13, 7, 6][lod];
     for (let i = 0; i < N; i++) {
-      const a = (i / N) * Math.PI * 2 + r() * 0.3, el = 0.5 - (i % 3) * 0.42, L = 3.7, k = g.pos.length / 3, S = [6, 3, 2, 1][lod];
-      for (let s = 0; s <= S; s++) { const t = s / S, d = t * L, y = 8.2 + Math.sin(el) * d - t * t * 1.9, h = Math.cos(el * 0.7) * d; for (const w of [-1, 1]) { const W = (lod >= 2 ? 1.16 : 0.85) * w; g.pos.push(p[0] + Math.cos(a) * h - Math.sin(a) * W, y - t * 0.18, Math.sin(a) * h + Math.cos(a) * W); g.nor.push(Math.cos(a) * 0.3, 0.95, Math.sin(a) * 0.3); g.uv.push(0.006 + t * 0.455, 1 - T.ATLAS_CELL * 1.5 + w * 0.225); g.sway.push(t * 1.6); g.ao.push(0.55 + 0.45 * t); } }
-      for (let s = 0; s < S; s++) { const q = k + s * 2; g.idx.push(q, q + 2, q + 1, q + 1, q + 2, q + 3); }
+      const a = (i/N)*Math.PI*2 + r()*.31, el = .85 - (i%3)*.57 + r()*.12;
+      const L = 3.6 + r()*.61, k = g.pos.length/3, S = [6,4,2,1][lod];
+      const cuts = lod < 2 ? [-1,0,1] : [-1,1], cos = Math.cos(a), sin = Math.sin(a);
+      for (let s=0;s<=S;s++) {
+        const t = s/S, d = t*L, y = 8.2+Math.sin(el)*d-t*t*2.05, h = Math.cos(el*.75)*d;
+        const slope = Math.sin(el)-t*4.1/L;
+        for (const w of cuts) {
+          const W = (lod>=2 ? 1.14 : .88)*w;
+          g.pos.push(p[0]+cos*h-sin*W, y-Math.abs(w)*(.12+.31*t), sin*h+cos*W);
+          g.nor.push(-cos*slope-sin*w*.38,1,-sin*slope+cos*w*.38);
+          g.uv.push(.006+t*.455,1-T.ATLAS_CELL*1.5+w*.225);
+          g.sway.push(t*1.6); g.ao.push(.55+.45*t);
+          const v = g.pos.length/3 - 1, n = cuts.length;
+          if (v>=k+n && w!==-1) g.idx.push(v-n-1,v-n,v-1,v-1,v-n,v);
+        }
+      }
     }
     return g.build();
   }

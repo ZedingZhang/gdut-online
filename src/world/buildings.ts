@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import type { Building, Campus, Poly } from './campus';
 import { Mesher, outward } from './geo';
+import { buildStadium, centralStand } from './stadium';
+import { galleries } from './galleries';
 import { spatialMesh } from './visibility';
 import { hash2, makeRng } from '../util/math';
 import * as T from '../engine/textures';
@@ -28,10 +30,11 @@ float recess(vec2 q, vec4 r, float dep, out vec2 h, out float lit){
 /** 玻璃：m 遮罩，q 玻璃面坐标，room 房间开间与层高。近处按视线与房间盒子求交，画出墙、天花、灯和桌柜 */
 void glass(float m, vec2 id, vec3 tint, vec2 q, vec2 room, float lit){
   if (m < .001) return;
-  float reading = step(9.5, vB.x);
+  float foyer = step(12.5,vB.x);
+  float reading = max(step(9.5, vB.x)-foyer, 1. - step(.25,abs(vB.x-2.)));
   float r = fh(id + vB.w);
   float on = step(fh(id * 1.7 + vB.w + 9.), uLit * mix(.43 + .57 * fh(vec2(vB.w, id.y)), 1.12, reading)) * uNightK;
-  float cur = (1. - reading) * max(step(.89, r), step(.59, r) * step(q.x, room.x * (.14 + .27 * fh(id + 41.))));
+  float cur = (1. - reading - foyer) * max(step(.89, r), step(.59, r) * step(q.x, room.x * (.14 + .27 * fh(id + 41.))));
   float school = 1. - step(1.5, vB.x);
   float blinds = (1. - cur) * school * step(.69, fh(id + 24.)) * bandY(room.y * (.38 + .39 * r), room.y, q.y);
   float covered = max(cur, blinds);
@@ -153,31 +156,43 @@ void facade(){
     fCol *= 1. - .19 * smoothstep(.58,.96,y) * par * fK;
     float rnd = fh(id + vB.w * 3.1);
     vec3 acc = rnd < .10 ? vec3(.80,.42,.16) : rnd < .17 ? vec3(.86,.66,.24) : rnd < .30 ? vec3(.52,.36,.22) : vec3(0.);
-    vec4 r = vec4(.18, 1.02, bay - .18, H - .75); g = recess(vec2(x, y), r, .153, h, lit);
-    float isAcc = step(.01, acc.r) * step(h.x, bay * .5);
+    bool lake = st < -.5;
+    vec4 r = lake ? vec4(.043,.43,bay-.043,H-.29) : vec4(.18, 1.02, bay - .18, H - .75);
+    g = recess(vec2(x, y), r, .153, h, lit);
+    float isAcc = st<0. ? 0. : step(.01, acc.r) * step(h.x, bay * .5);
     float slats = fract(h.x / .205);
     float groove = (1. - smoothstep(.01, .045, gW.x)) * (1. - smoothstep(.01,.105,slats));
     fCol = mix(fCol, acc * lit * (.93 + .07 * fh(vec2(floor(h.x / .205), fl)) - .32 * groove), g * isAcc);
     fTilt.x += g * isAcc * groove * .41;
     float mul = 1. - max(bandX(bay*.5-.035, bay*.5+.035, h.x), max(bandX(bay*.25-.025,bay*.25+.025,h.x), max(bandX(bay*.75-.025,bay*.75+.025,h.x), max(bandY(H-1.55,H-1.49,h.y), max(1. - bandX(r.x+.05, r.z-.05, h.x), 1. - bandY(r.y+.05, r.w-.05, h.y))))));
-    fCol = mix(fCol, vec3(.36,.36,.35) * lit, g * (1.-isAcc) * (1. - mul));
-    glass(g * (1. - isAcc) * mul, id, vec3(.064,.097,.131), h, vec2(bay, H - .35), lit);
+    fCol = mix(fCol, (st<0. ? vec3(.045,.061,.063) : vec3(.36,.36,.35)) * lit, g * (1.-isAcc) * (1. - mul));
+    glass(g * (1. - isAcc) * mul, id, st<0. ? vec3(.035,.065,.074) : vec3(.064,.097,.131), h, vec2(bay, H - .35), lit);
+    if (st<0.) fEmi *= .73;
     float spill = exp(-3.2 * min(y, H - y)) * (.74 + .26 * cos(6.283 * (x / bay - .5)));
     fEmi += vec3(.059,.043,.023) * spill * uNightK * (1. - g);
-  } else if (st < 2.5) { // 图书馆：深蓝黑色金属百叶
-    float s = fract(p.y / .3), sk = 1. - smoothstep(.06, .2, gW.y); fCol = mix(vec3(.045,.056,.082), mix(vec3(.028,.036,.056), vec3(.066,.08,.112), smoothstep(.1,.9,s)) * mix(.45, 1., smoothstep(0., .12, s)), sk);
-    float v = bandX(.0,.06,fract(p.x/1.2)*1.2); fCol = mix(fCol, vec3(.10,.12,.16), v*.6); fRough = .53; fMetal = .34;
-    fTilt.y = (s - .5) * .26 * sk;
-    fCol *= .87 + .13 * smoothstep(8.4, 9.26, p.y);
-    float bay = 3.; vec2 id = floor(vec2(p.x / bay, p.y / 4.2)); float w = step(.82, fh(id + vB.w)); vec2 q = vec2(mod(p.x, bay), mod(p.y, 4.2));
-    if (w > .5) {
-      g = recess(q, vec4(.12, 1.4, bay-.12, 3.1), .21, h, lit);
-      fTilt *= 1. - g;
-      float pane = bandX(.22,bay-.22,h.x) * bandY(1.51,3.01,h.y);
-      pane *= (1. - bandX(bay * .5 - .035, bay * .5 + .035, h.x)) * (1. - bandY(2.58,2.642,h.y));
-      fCol = mix(fCol, vec3(.18,.21,.235) * lit, g);
-      glass(g * pane, id, vec3(.05,.07,.09), h, vec2(bay, 3.6), lit);
-    }
+  } else if (st < 2.5) { // 图书馆：深色金属网外屏后透出成排的阅览窗
+    float bay = L / max(1.,floor(L/4.2+.5)), x = mod(p.x,bay);
+    vec2 id = vec2(floor(p.x/bay),fl);
+    float slat = mod(p.y,.156);
+    float detail = 1. - smoothstep(.015,.112,gW.y);
+    float face = mix(.51, smoothstep(.018,.15,slat),detail);
+    float frame = max(bandX(0.,.08,mod(x,bay*.5)),bandY(0.,.085,mod(y,H*.5)));
+    float pane = bandX(.068,bay-.065,x) * bandY(1.15,H-.97,y);
+    pane *= (1. - bandX(0.,.066,mod(x,bay/3.))) * (1. - bandY(H-1.91,H-1.82,y));
+    float openness = pane*(.38+.31*face);
+    vec3 metal = mix(vec3(.021,.029,.033),vec3(.065,.082,.092),face);
+    fCol = metal*(.91+.12*fh(id)) * (.71+.29*smoothstep(0.,.52,y));
+    fRough = .47; fMetal = .42;
+    glass(openness,id,vec3(.038,.079,.088),vec2(x,y),vec2(bay,H),.72);
+    float reading = step(fh(vec2(floor(id.x*.5),id.y)+vB.w),.16+.88*uLit);
+    float louvers = .71+.29*face;
+    float shelves = .41+.37*bandY(.22,1.08,mod(y,1.13))+.19*smoothstep(1.1,3.7,y);
+    fEmi *= mix(.73,.28,uNightK*.8);
+    fEmi += uNightK*openness*reading*vec3(.38,.33,.205)*(.35+.61*fh(id+21.));
+    fEmi *= louvers*shelves*(.54+.46*reading);
+    fCol = mix(fCol,vec3(.064,.082,.089),frame*.91);
+    fEmi *= 1.-.85*frame;
+    fTilt.y = (face-.5)*.37*detail;
     ao = 1.;
   } else if (st < 3.5) { // 宿舍：白灰墙 + 赭橙色外廊栏板
     float bay = L / max(1., floor(L / 3.6 + .5)), bx = floor(p.x / bay), x = p.x - bx * bay; vec2 id = vec2(bx, fl), q = vec2(x, y);
@@ -224,7 +239,7 @@ void facade(){
     g = recess(vec2(x, y), vec4(.8, 1., bay - .8, 2.35), .16, h, lit); float mu = 1. - bandX(bay*.5-.03, bay*.5+.03, h.x); fCol = mix(fCol, vec3(.62) * lit, g * (1. - mu)); glass(g * mu, vec2(bx, fl), vec3(.11,.13,.14), h, vec2(bay, H - .2), lit);
   } else if (st < 8.5) { fCol = vec3(.74,.725,.69) * (.96 + .04 * step(.03, fract(p.x / 2.4))); }
   else if (st < 9.5) { fCol = vec3(.76,.79,.81); fRough = .4; float x = mod(p.x, 2.4); g = recess(vec2(x, y), vec4(.05, .4, 2.35, 4.2), .1, h, lit); glass(g, vec2(floor(p.x/2.4), fl), vec3(.12,.18,.22), h, vec2(2.4, 4.6), lit); }
-  else if (st > 11.5) { // 图书馆基座的石材嵌板与通风百叶
+  else if (st > 11.5 && st < 12.5) { // 图书馆基座的石材嵌板与通风百叶
     float bay = L / max(1., floor(L / 3.3 + .5)), x = mod(p.x, bay);
     float gap = bandX(.013,bay - .013,x) * bandY(.008,.596,mod(y,.605));
     fCol = mix(vec3(.348,.336,.309), vec3(.52,.491,.433), .73 * gap + .24 * fh(floor(p / vec2(bay,.605))));
@@ -239,8 +254,8 @@ void facade(){
     fEmi += vec3(.327,.214,.105) * uNightK * pool * (1. - mod(floor(p.x / bay),2.));
     ao = .57 + .25 * (1. - smoothstep(2.45,3.04,y));
   }
-  else if (st > 10.5) { // 二层阅览廊整面玻璃，百叶、磨砂带和局部暖光
-    float bay = L / max(1., floor(L / 2.34 + .5)), bx = floor(p.x / bay);
+  else if (st > 10.5) { // 二层阅览廊和看台玻璃门厅，磨砂带和局部暖光
+    float bay = L / max(1., floor(L / (st>12.5 ? 2.53 : 2.34) + .5)), bx = floor(p.x / bay);
     float x = p.x - bx * bay;
     vec2 q = vec2(x,y);
     fCol = vec3(.247,.256,.251);
@@ -248,14 +263,20 @@ void facade(){
     float pane = (1. - bandY(3.,3.07,h.y)) * (1. - bandX(bay*.5-.018,bay*.5+.018,h.x));
     glass(g * pane, vec2(bx,1.), vec3(.072,.106,.124), h, vec2(bay,3.95), lit);
     float film = g * (bandY(1.02,1.21,h.y) + bandY(1.25,1.273,h.y));
+    if (st>12.5 && L>100.) {
+      float door = bandY(.93,1.76,h.y)*step(.5,mod(bx,3.))*step(mod(bx,3.),1.5);
+      fCol = mix(fCol,vec3(.59,.61,.59),door*bandX(.063,.12,abs(h.x-bay*.5)));
+      fCol *= 1. - .21*bandY(3.1,3.83,h.y);
+    }
     fCol = mix(fCol, vec3(.62,.655,.65),film * .57);
     fEmi += vec3(.081,.056,.033) * uNightK * film;
     fEmi *= .84 + .16 * smoothstep(.45,.87,y);
     ao = .83;
   }
-  else { // 图书馆的突出窗，局部 UV 覆盖整个阅读间
+  else { // 图书馆露台内的玻璃，局部 UV 覆盖整个阅读间
     fCol = vec3(.05,.07,.08);
     glass(1., vec2(vB.w, 0.), vec3(.062,.117,.165), p + vec2(0., .68), vec2(L, H + .84), 1.);
+    fEmi *= .47;
     vec2 edge = min(p, vec2(L, H) - p);
     fCol *= mix(.52, 1., smoothstep(0., .19, min(edge.x, edge.y)));
     return;
@@ -295,8 +316,8 @@ function wallFacade(m: Mesher, polys: Poly[], y0: number, y1: number, style: num
 /** 环形挑板：外圈 outer，厚度 [y0,y1]，只画外侧面和上下底 */
 function plate(m: Mesher, polys: Poly[], y0: number, y1: number, s = 3) { for (const p of polys) { m.flat(p, y1, s); m.flat(p, y0, s, false); p.forEach((r, i) => m.wall(r, y0, y1, i > 0, s)); } }
 
-export function buildBuildings(c: Campus) {
-  const group = new THREE.Group(), uniforms: FacadeUniforms = { uLit: { value: 0 }, uNightK: { value: 0 }, uDay: { value: 1 }, uSunD: { value: new THREE.Vector3(0, 1, 0) } }, fm = facadeMaterial(uniforms);
+export function buildBuildings(c: Campus, uNightK: { value:number }) {
+  const group = new THREE.Group(), uniforms: FacadeUniforms = { uLit: { value: 0 }, uNightK, uDay: { value: 1 }, uSunD: { value: new THREE.Vector3(0, 1, 0) } }, fm = facadeMaterial(uniforms);
   const con = T.concreteTex(), concrete = new THREE.MeshStandardMaterial({ map: con.map, normalMap: con.normalMap, color: 0xe6e0d4, roughness: 0.9 }); concrete.normalScale.set(0.5, 0.5);
   const roofM = new THREE.MeshStandardMaterial({ map: con.map, color: 0xb9b2a6, roughness: 0.95 });
   const orange = new THREE.MeshStandardMaterial({ map: con.map, color: 0xd08a5c, roughness: 0.85 });
@@ -315,8 +336,14 @@ export function buildBuildings(c: Campus) {
   const deckRail = new THREE.MeshStandardMaterial({ color: 0xd8b45a, roughness: 0.45, metalness: 0.5 });
   const k = { f: new Mesher().attr('aB', 4), c: new Mesher(), r: new Mesher(), o: new Mesher(), y: new Mesher() };
   c.buildings.forEach((b, bi) => {
-    const seed = Math.floor(hash2(bi, 7) * 97) + 0.5, style = STYLE[b.kind] ?? 7;
+    const office = b.campus && b.name==='行政楼';
+    const seed = Math.floor(hash2(bi, 7) * 97) + 0.5;
+    const style = office ? -1 : b.campus && b.kind==='teach' ? -.25 : STYLE[b.kind] ?? 7;
     if (b.kind === 'library') return; // 见 library.ts
+    if (centralStand(b)) {
+      group.add(buildStadium(b,fm,uniforms.uNightK));
+      return;
+    }
     const rnd = makeRng(bi * 31 + 5);
     b.slabs.forEach((s, i) => {
       wallFacade(k.f, s.polys, s.y0, s.y1, style, b.fh, seed);
@@ -336,7 +363,7 @@ export function buildBuildings(c: Campus) {
       for (const p of top.polys) p.forEach((r, i) => { for (const e of outward(r, i > 0)) { if (e.L < 8) continue; const n = Math.max(1, Math.round(e.L / 8.4)); for (let q = 0; q <= n; q++) { const t = q / n, x = e.ax + (e.bx - e.ax) * t + e.nx * 0.55, z = e.az + (e.bz - e.az) * t + e.nz * 0.55; k.c.box(x, z, Math.max(top.y0, 0), b.h + (b.roof ? 3.4 : 0), 0.4, 0.75, Math.atan2(e.nx, e.nz), 3); } } });
     }
     if (b.roof) { // 大屋顶：架在柱子上的平板，中庭上方是格栅
-      const y = b.h + 3.4; plate(k.c, b.roof, y, y + 0.55, 4);
+      const y = b.h + 3.4; plate(k.c, office && b.ledge ? b.ledge : b.roof, y, y + 0.55, 4);
       for (const p of b.slabs[b.slabs.length - 1].polys) for (const h of p.slice(1)) { let a = 1e9, d = 1e9, e = -1e9, f = -1e9; for (let i = 0; i < h.length; i += 2) { a = Math.min(a, h[i]); e = Math.max(e, h[i]); d = Math.min(d, h[i + 1]); f = Math.max(f, h[i + 1]); } for (let x = a + 2; x < e; x += 3.2) k.c.box(x, (d + f) / 2, y + 0.1, y + 0.45, 0.28, f - d, 0, 3, true); }
     }
     if (b.ledge && b.kind === 'dorm') for (let f = 1; f < b.levels; f++) {
@@ -353,6 +380,7 @@ export function buildBuildings(c: Campus) {
     const me = spatialMesh(m, mt);
     me.castShadow = me.receiveShadow = true; me.matrixAutoUpdate = false; group.add(me);
   }
+  group.add(galleries(c,uNightK));
   return { group, uniforms, facade: fm };
 }
 function inside(b: Building, x: number, z: number, m: number) { const t = b.slabs[b.slabs.length - 1]; return [[0, 0], [m, m], [-m, m], [m, -m], [-m, -m]].every(([a, d]) => t.polys.some((p) => { let c = false; p.forEach((r) => { for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) if (r[i + 1] > z + d !== r[j + 1] > z + d && x + a < ((r[j] - r[i]) * (z + d - r[i + 1])) / (r[j + 1] - r[i + 1]) + r[i]) c = !c; }); return c; })); }

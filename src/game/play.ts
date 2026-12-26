@@ -1,6 +1,7 @@
 // 小游戏：800 米跑、投篮、军训队列。
 import * as THREE from 'three';
 import type { Game } from './game';
+import { RunningLoop, track } from '../world/track';
 import { Shot, SPOTS, type Hoop } from './basketball';
 import { basketball } from '../world/basket';
 import { glowTex } from '../engine/textures';
@@ -14,15 +15,13 @@ type Mini = { update(dt: number): void; end(): void; freeze: boolean; cam?: (dt:
 
 export class Play {
   cur: Mini | null = null; readonly start: { x: number; z: number; yaw: number }; readonly field: { x: number; z: number; ax: number; az: number };
-  private ring: { p: [number, number][]; s: number[]; L: number };
+  private ring: RunningLoop;
   constructor(private g: Game) {
-    let m = [...g.campus.tracks.find((t) => t.name.includes('中心体育场'))!.mid], area = 0; for (let i = 0; i < m.length - 2; i += 2) area += m[i] * m[i + 3] - m[i + 2] * m[i + 1]; if (area > 0) m = m.map((_, i) => m[m.length - 2 - (i & ~1) + (i & 1)]); /* 田径场一律逆时针跑，内场在左手边 */ const p: [number, number][] = [], s: number[] = []; let L = 0; for (let i = 0; i < m.length; i += 2) { if (i) L += Math.hypot(m[i] - m[i - 2], m[i + 1] - m[i - 1]); p.push([m[i], m[i + 1]]); s.push(L); } this.ring = { p, s, L };
-    const [sx, sz, a] = this.at(L * 0.35); this.start = { x: sx, z: sz, yaw: a }; const d = g.campus.tracks.find((t) => t.name.includes('国防生'))!.mid; let cx = 0, cz = 0; for (let i = 0; i < d.length; i += 2) { cx += d[i]; cz += d[i + 1]; } this.field = { x: cx / (d.length / 2), z: cz / (d.length / 2), ax: 0, az: 1 };
+    this.ring = new RunningLoop(g.campus.tracks.find(t => t.name.includes('中心体育场'))!.mid);
+    this.start = track.start;
+    const d = g.campus.tracks.find((t) => t.name.includes('国防生'))!.mid; let cx = 0, cz = 0; for (let i = 0; i < d.length; i += 2) { cx += d[i]; cz += d[i + 1]; } this.field = { x: cx / (d.length / 2), z: cz / (d.length / 2), ax: 0, az: 1 };
   }
   get busy() { return !!this.cur; }
-  /** 跑道弧长 → 位置与切线方向 */
-  private at(s: number, off = 0): [number, number, number] { const r = this.ring; s = ((s % r.L) + r.L) % r.L; let i = 1; while (i < r.s.length - 1 && r.s[i] < s) i++; const t = (s - r.s[i - 1]) / (r.s[i] - r.s[i - 1] || 1), a = r.p[i - 1], b = r.p[i], dx = b[0] - a[0], dz = b[1] - a[1], q = Math.hypot(dx, dz) || 1; return [lerp(a[0], b[0], t) - (dz / q) * off, lerp(a[1], b[1], t) + (dx / q) * off, Math.atan2(dx, dz)]; }
-  private project(x: number, z: number): [number, number] { const r = this.ring; let bs = 0, bd = 1e9; for (let i = 1; i < r.p.length; i++) { const [ax, az] = r.p[i - 1], dx = r.p[i][0] - ax, dz = r.p[i][1] - az, L2 = dx * dx + dz * dz, t = L2 ? clamp(((x - ax) * dx + (z - az) * dz) / L2) : 0, d = Math.hypot(x - ax - dx * t, z - az - dz * t); if (d < bd) { bd = d; bs = r.s[i - 1] + (r.s[i] - r.s[i - 1]) * t; } } return [bs, bd]; }
   update(dt: number) { this.cur?.update(dt); }
   stop() { this.cur?.end(); this.cur = null; this.g.ui.gameHud(null); this.g.ui.prompt(null); }
 
@@ -36,13 +35,13 @@ export class Play {
   }
   private run(): Promise<number | null> {
     return new Promise((res) => {
-      const g = this.g, p = g.player, D = this.ring.L * 2, s0 = this.project(this.start.x, this.start.z)[0]; p.setRiding(false); p.place(this.start.x, 0, this.start.z, this.start.yaw); g.cam.yaw = this.start.yaw; g.cam.snap(); p.stamina = 1; let t = -3, dist = 0, last = s0, off = 0, count = 4, prev = p.pos.clone();
-      const rivals = [4.35, 4.9, 5.35].map((v, i) => { const L = crowdLooks()[i * 5 + 1], h = new Human(L.g, L.h); g.world.scene.add(h.group); return { h, v, s: 0, off: -1.2 + i * 1.15 - (i === 1 ? 0.6 : 0) }; });
+      const g = this.g, p = g.player, D = this.ring.L * 2, s0 = this.ring.project(this.start.x, this.start.z)[0]; p.setRiding(false); p.place(this.start.x, 0, this.start.z, this.start.yaw); g.cam.yaw = this.start.yaw; g.cam.snap(); p.stamina = 1; let t = -3, dist = 0, last = s0, off = 0, count = 4, prev = p.pos.clone();
+      const rivals = [4.35, 4.9, 5.35].map((v, i) => { const L = crowdLooks()[i * 5 + 1], h = new Human(L.g, L.h); g.world.scene.add(h.group); return { h, v, s: 0, off: [-1,1,2][i]*track.stride }; });
       const finish = (r: number | null) => { this.stop(); res(r); };
       this.cur = { freeze: true, end: () => { rivals.forEach((r) => g.world.scene.remove(r.h.group)); }, update: (dt) => {
         t += dt; const c = Math.ceil(-t); if (t < 0 && c < count) { count = c; g.ui.banner(String(c), '绕田径场两圈，沿跑道逆时针方向跟着领跑的同学'); g.audio.click(); } if (t >= 0 && count > 0) { count = 0; g.ui.banner('跑！'); g.audio.whistle(); } this.cur!.freeze = t < 0;
-        for (const r of rivals) { if (t > 0) r.s += r.v * dt * (1 + Math.sin(t * 0.3 + r.v) * 0.05); const [x, z, a] = this.at(s0 + r.s + 0.8, r.off); r.h.group.position.set(x, 0, z); r.h.group.rotation.y = a; r.h.update(dt, t > 0 ? r.v : 0); } if (t < 0) return;
-        const [s, d] = this.project(p.pos.x, p.pos.z); let ds = s - last; if (ds < -this.ring.L / 2) ds += this.ring.L; else if (ds > this.ring.L / 2) ds -= this.ring.L; if (Math.abs(ds) < 12) dist += ds; last = s; off = d > 8 ? off + dt : 0; const v = p.pos.distanceTo(prev) / Math.max(dt, 1e-3); prev = p.pos.clone(); void v; const rank = 1 + rivals.filter((r) => r.s > dist).length;
+        for (const r of rivals) { if (t > 0) r.s += r.v * dt * (1 + Math.sin(t * 0.3 + r.v) * 0.05); const [x, z, a] = this.ring.at(s0 + r.s, r.off); r.h.group.position.set(x, 0, z); r.h.group.rotation.y = a; r.h.update(dt, t > 0 ? r.v : 0); } if (t < 0) return;
+        const [s, d] = this.ring.project(p.pos.x, p.pos.z); let ds = s - last; if (ds < -this.ring.L / 2) ds += this.ring.L; else if (ds > this.ring.L / 2) ds -= this.ring.L; if (Math.abs(ds) < 12) dist += ds; last = s; off = d > 8 ? off + dt : 0; const v = p.pos.distanceTo(prev) / Math.max(dt, 1e-3); prev = p.pos.clone(); void v; const rank = 1 + rivals.filter((r) => r.s > dist).length;
         g.ui.gameHud([['用时', mmss(t)], ['路程', `${Math.max(0, Math.round(dist))} / ${Math.round(D)} 米`], ['圈数', `${Math.min(2, Math.floor(Math.max(0, dist) / this.ring.L) + 1)} / 2`], ['名次', `${rank} / 4`]]); g.ui.prompt('X', off > 0.5 ? '离开跑道了，快回去！' : '放弃');
         if (off > 7 || dist < -40) { g.ui.toast('离开跑道太久，成绩作废', 'bad'); return finish(null); } if (g.input.hit('KeyX')) return finish(null); if (dist >= D) { g.audio.whistle(); g.audio.good(); finish(t); }
       } };
