@@ -932,6 +932,27 @@ test('斜墙穿过格角，跨格圆柱与圆心重合时也能推出', () => {
   p.x = 32.8; assert.ok(c.resolve(p, 0, 0.2)); assert.ok(p.x > 34.19);
 });
 
+test('四人宿舍读书和打字时，不同身高的指尖落在书页与键盘上方', () => {
+  const { p } = setup(), h = p.human;
+  for (const height of [.93, 1, 1.06]) for (const action of ['type', 'deskRead']) {
+    h.group.position.set(0, 0, 0);
+    h.group.rotation.set(0, 0, 0);
+    h.group.scale.setScalar(height);
+    h.seatY = .46 / height;
+    h.action = action;
+    for (let i = 0; i < 180; i++) {
+      h.update(1/60, 0);
+      if (i < 60) continue; // 先完成从站姿到坐姿的过渡
+      for (const side of ['L','R']) {
+        const {x,y,z} = h.boneWorld('tip'+side);
+        assert.ok(x * (side === 'L' ? 1 : -1) > 0);
+        assert.ok(Math.abs(x) < .16 && z > .47 && z < .57);
+        assert.ok(y > .77 && y < (action === 'type' ? .811 : .84));
+      }
+    }
+  }
+});
+
 test('对话在标点和句尾停顿，等待回答时合嘴和收手', () => {
   const { p } = setup(), h = p.human, text = '同学，欢迎！';
   assert.equal(speechAt(text, 0), 1);

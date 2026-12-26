@@ -5,6 +5,9 @@ import { Collider, Surf, type Space } from '../world/campus';
 import { Mesher } from '../world/geo';
 import * as T from '../engine/textures';
 import { makeRng, pick, type Rng } from '../util/math';
+import { buildDormRoom } from './dorm';
+import { ART_SIZE, dormArt, type DormCard } from './dormArt';
+import { dressDorm } from './dormView';
 import { ceilingUnits, courtyard, deskAndStool, textbook } from './classroom';
 import { classMural, hallMural, ledClock, notices, slide } from './classart';
 
@@ -25,21 +28,21 @@ export class Kit {
 }
 const canvasTex = (w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d')!; draw(g); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; t.userData.room = true; return t; };
 /** 清漆木纹，叠在顶点色上 */
-const grainTex = () => {
+const grainTex = (strength = 1) => {
   const t = canvasTex(512,256,g => {
     g.fillStyle = '#f3efe9'; g.fillRect(0,0,512,256);
     const r = makeRng(41);
     for (let i=0;i<460;i++) {
       const y = r()*256, bow = r()*3;
       g.strokeStyle = r()<.7 ? '#724626' : '#fff8d8';
-      g.globalAlpha = .034+r()*.15;
+      g.globalAlpha = (.034+r()*.15)*strength;
       g.lineWidth = .34+r()*.98;
       g.beginPath(); g.moveTo(0,y);
       g.bezierCurveTo(115,y+bow,283,y-bow,512,y); g.stroke();
     }
     for (let i=0;i<65;i++) {
       const x=r()*512, y=r()*256;
-      g.globalAlpha = .12+r()*.25;
+      g.globalAlpha = (.12+r()*.25)*strength;
       g.lineWidth = .54;
       g.strokeStyle = r()<.4 ? '#835430' : '#fffef7';
       g.beginPath(); g.moveTo(x,y); g.lineTo(x+2+r()*26,y+r()*12-6); g.stroke();
@@ -56,12 +59,12 @@ export class Room implements Space {
   private steps: { z0: number; z1: number; y: number }[] = []; private kit = new Kit(this.collider); private sun = new THREE.DirectionalLight(0xfff0d8, 2.4); private hemi = new THREE.HemisphereLight(0xffffff, 0xd2cec6, 1.5); private lamps: THREE.MeshStandardMaterial; private windowMat: THREE.MeshBasicMaterial; private blobs: THREE.Matrix4[] = []; private fans: THREE.Object3D[] = []; private screen: THREE.Mesh | null = null; private r: Rng;
   maxCam = 4.2; /** 黑板宽度 */ boardW = 5.6; private clock: THREE.Mesh | null = null; private clockMin = -1; private slides: THREE.Mesh[] = []; private slideKey = ''; private dayMats: { m: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial; c: THREE.Color; night: number; day: number }[] = [];
 
-  constructor(readonly kind: RoomKind, readonly title: string, readonly H = 3.5, seed = 1) {
+  constructor(readonly kind: RoomKind, readonly title: string, readonly H = 3.5, seed = 1, card?: DormCard) {
     this.r = makeRng(seed); const s = this.scene; s.background = new THREE.Color(0x20242a); s.add(this.hemi, this.sun, this.sun.target);
     this.lamps = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6e6, emissiveIntensity: 1.6 }); this.windowMat = new THREE.MeshBasicMaterial({ color: 0xbfe0ff });
     const sh = this.sun.shadow; this.sun.castShadow = true; sh.mapSize.set(2048, 2048); sh.bias = -0.0006; sh.normalBias = 0.03; const c = sh.camera; c.left = c.bottom = -17; c.right = c.top = 17; c.near = 1; c.far = 60;
     c.layers.enable(NEAR_SHADOW);
-    ({ class: () => this.classroom(false), hall: () => this.classroom(true), library: () => this.library(), canteen: () => this.canteen(), dorm: () => this.dorm() })[kind]();
+    ({ class: () => this.classroom(false), hall: () => this.classroom(true), library: () => this.library(), canteen: () => this.canteen(), dorm: () => this.dorm(card) })[kind]();
     if (this.lightPanels.count) s.add(new THREE.Mesh(this.lightPanels.build(),this.lamps));
     s.add(this.kit.mesh()); const bt = new THREE.MeshBasicMaterial({ map: blobTex(), transparent: true, depthWrite: false, opacity: 0.55 }), im = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), bt, Math.max(1, this.blobs.length)); im.count = this.blobs.length; this.blobs.forEach((m, i) => im.setMatrixAt(i, m)); im.frustumCulled = false; im.renderOrder = 1; s.add(im);
   }
@@ -201,21 +204,23 @@ export class Room implements Space {
   }
 
   // ---------------------------------------------------------------- 宿舍（上床下桌）
-  private dorm() {
-    const W = 4.6, D = 8.2, k = this.kit, r = this.r; this.shell(W, D, { tex: T.tileTex(), s: 2.4, col: 0xf0ece2 }, 0xf4f2ec, 0xe3e8e4, null);
-    const white = 0xeceff0, sheet = [0x5c86a8, 0xb05b5b, 0x7aa58a, 0xd0b35e];
-    [[-1, -1.9], [-1, 0.55], [1, -1.9], [1, 0.55]].forEach(([s, z], i) => { const x = s * (W / 2 - 0.47), rot = s < 0 ? -Math.PI / 2 : Math.PI / 2; void rot;
-      k.box(x, z, 1.66, 1.76, 0.92, 2.05, white); k.box(x, z, 1.76, 1.9, 0.86, 1.96, sheet[i]); k.box(x, z - 0.78, 1.9, 2.0, 0.6, 0.34, 0xfafaf5); k.box(x, z + 0.25, 1.88, 1.96, 0.88, 1.3, sheet[(i + 1) % 4]); k.box(x - s * 0.45, z + 0.2, 1.95, 2.1, 0.03, 1.6, 0xb9c0c5); k.box(x - s * 0.45, z, 1.76, 1.8, 0.03, 2.05, 0xb9c0c5);
-      for (const a of [-1, 1]) for (const b of [-1, 1]) k.box(x + a * 0.44, z + b * 1.0, 0, 2.1, 0.05, 0.05, 0xb9c0c5); k.box(x, z - 0.25, 0.72, 0.76, 0.62, 1.4, 0xd8b98a); k.box(x + s * 0.28, z - 0.25, 1.1, 1.13, 0.26, 1.4, 0xd8b98a); k.box(x + s * 0.4, z - 0.25, 0.76, 1.6, 0.03, 1.4, 0xe6e2d8); for (let q = 0; q < 9; q++) k.box(x + s * 0.28, z - 0.85 + q * 0.09, 1.13, 1.3 + r() * 0.08, 0.17, 0.06, pick([0x9c2b2f, 0x2f5a88, 0x3e7a57, 0xd6a441, 0xf0ede4], r));
-      k.box(x, z + 0.74, 0, 1.64, 0.72, 0.5, 0xdfe4e2); k.box(x - s * 0.37, z + 0.74, 0.8, 1.0, 0.02, 0.03, 0x8d959b); k.box(x + s * 0.05, z - 0.3, 0.76, 0.78, 0.26, 0.36, 0x3a3f45); k.box(x + s * 0.2, z - 0.3, 0.78, 1.02, 0.02, 0.36, 0x23262b); for (let q = 0; q < 5; q++) k.box(x - s * 0.5, z + 1.06, 0.3 + q * 0.33, 0.33 + q * 0.33, 0.05, 0.34, 0xb9c0c5);
-      const scr = new THREE.Mesh(new THREE.PlaneGeometry(0.33, 0.2), new THREE.MeshBasicMaterial({ color: pick([0x5fa8e0, 0x86c08a, 0xe6c06a], r) })); scr.position.set(x + s * 0.185, 0.91, z - 0.3); scr.rotation.y = (-s * Math.PI) / 2; this.scene.add(scr);
-      this.collider.addRing(Float32Array.of(x - 0.4, z + 0.48, x + 0.4, z + 0.48, x + 0.4, z + 1.05, x - 0.4, z + 1.05), 0, 2); k.solid(x + s * 0.12, z - 0.25, 0.66, 1.4, 1); const cx = x - s * 0.42; this.chair(cx, z - 0.3, 0, (s * Math.PI) / 2, 0x4a5058); this.seats.push({ x: cx, y: 0, z: z - 0.3, rot: (s * Math.PI) / 2, h: 0.46 }); this.blob(x, z, 1.5, 2.6); });
-    // 阳台门与窗
-    const hd = D / 2; const sky = new THREE.Mesh(new THREE.PlaneGeometry(3, 2.05).rotateY(Math.PI), this.windowMat); sky.position.set(0, 1.15, hd - 0.03); this.scene.add(sky); for (const x of [-1.5, -0.5, 0.5, 1.5]) k.box(x, hd - 0.05, 0.1, 2.2, 0.07, 0.06, 0xd8dcdf); k.box(0, hd - 0.05, 2.15, 2.25, 3.1, 0.07, 0xd8dcdf); k.box(0, hd - 0.05, 0, 0.12, 3.1, 0.07, 0xd8dcdf); for (const s of [-1, 1]) k.box(s * 1.75, hd - 0.12, 0.05, 2.4, 0.45, 0.1, 0x7fa3b8);
-    this.sun.position.set(2, 7, hd + 9); this.light(0, -1.4, 0.16, 1.2); this.light(0, 1.6, 0.16, 1.2); this.fan(0, 0.1);
-    this.sign(canvasTex(256, 360, (g) => { g.fillStyle = '#22324a'; g.fillRect(0, 0, 256, 360); g.fillStyle = '#e8b04b'; g.beginPath(); g.arc(128, 130, 70, 0, 7); g.fill(); g.fillStyle = '#fff'; g.font = `bold 44px ${T.FONT}`; g.textAlign = 'center'; g.fillText('不挂科', 128, 270); g.font = `24px ${T.FONT}`; g.fillText('全宿舍的共同信仰', 128, 316); }), 1.5, 1.75, -hd + 0.03, 0.6, 0.85, 0, 0.12);
-    k.box(-1.6, -hd + 0.3, 0, 0.6, 0.45, 0.45, 0xc0c6c9); this.me = this.seats[1]; this.me.taken = true; this.bed = { x: -W / 2 + 0.47, y: 1.9, z: 0.55, rot: 0, h: 0 };
-    this.doorAt(0, -hd + 0.05, 'z', 1, '出门'); this.spots.push({ x: -1.05, z: 1.75, r: 0.75, label: '爬上床睡觉', act: 'sleep' }, { x: -1.15, z: 0.25, r: 0.85, label: '坐到书桌前', act: 'desk' }, { x: 0, z: hd - 0.6, r: 0.9, label: '到阳台吹风', act: 'balcony' }); this.maxCam = 3;
+  private dormView?: ReturnType<typeof dressDorm>;
+  private dorm(card?: DormCard) {
+    const room=buildDormRoom(this.kit,this.H,this.title.startsWith('东区'),this.r,this.lightPanels);
+    this.spawn=room.spawn; this.seats=room.seats; this.me=room.me; this.bed=room.bed; this.spots=room.spots;
+    this.maxCam=2.65;
+    this.fan(0,0,0xe1e3de,.324);
+    for (const seat of this.seats) {
+      this.blob(seat.x*1.43,seat.z,1.98,2.418);
+      this.blob(seat.x,seat.z,.91,.94);
+      this.blob(seat.x*1.33,Math.sign(seat.z)*.361,1.754,1.234);
+    }
+    this.blob(-1.17,2.658,1.64,.96);
+    this.blob(1.236,2.665,1.64,.96);
+    this.blob(-1.461,-3.789,1.644,2.1);
+    const art=canvasTex(ART_SIZE,ART_SIZE,g=>dormArt(g,this.title,card));
+    this.dormView=dressDorm(this.scene,room.p,room.floor,grainTex(.215),art,
+      this.windowMat.color,this.sun,this.hemi,this.lamps);
   }
 
   // ---------------------------------------------------------------- Space 接口
@@ -230,10 +235,11 @@ export class Room implements Space {
   ceilingAt(): number { return this.H; }
   surfaceAt(): Surf { return Surf.Building; }
   /** 日夜随外面的时间变化 */
-  update(dt: number, hour: number, night: number, env: THREE.Texture | null, sky: THREE.Color, overcast: number) {
+  update(dt: number, hour: number, night: number, env: THREE.Texture | null, sky: THREE.Color, overcast: number, reflectFrom?: THREE.Camera) {
     this.setClock(hour);
     this.scene.environment = env; this.scene.environmentIntensity = 0.25; const day = 1 - night;
     this.windowMat.color.copy(sky).multiplyScalar(0.35 + day * 1.25); this.sun.intensity = day * 2.6 * (1 - overcast * 0.8); this.hemi.intensity = 1.15 + day * 0.65; this.lamps.emissiveIntensity = 1.2 + night * 0.9; for (const q of this.dayMats) { const v = q.night + (q.day - q.night) * day; if (q.m instanceof THREE.MeshStandardMaterial) q.m.emissive.copy(q.c).multiplyScalar(v); else q.m.color.copy(q.c).multiplyScalar(v); } for (const f of this.fans) f.rotation.y += dt * 9;
+    this.dormView?.update(dt,hour,day,overcast,reflectFrom);
     if (this.leaves) {
       // 在本地房间坐标里将日照方向转向窗墙，随课表时间移动斜影。阴天保留天光。
       const elevation = Math.max(0,Math.sin((hour-6)*Math.PI/12));
@@ -250,6 +256,7 @@ export class Room implements Space {
     }
   }
   dispose() {
+    this.dormView?.dispose();
     const materials = new Set<THREE.Material>();
     this.scene.traverse(o => {
       if (o instanceof THREE.InstancedMesh) o.dispose();

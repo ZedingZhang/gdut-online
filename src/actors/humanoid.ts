@@ -9,7 +9,7 @@ import { CRANK, HANDLE } from './bike';
 import { NEAR_SHADOW } from '../engine/layers';
 export { buildHumanGeometry, type Look } from './figure';
 
-export type Action = 'move' | 'sit' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'holdBall' | 'shoot' | 'release' | 'read' | 'pet' | /* 课堂 */ 'raise' | 'nap' | 'write' | 'point' | 'list';
+export type Action = 'move' | 'sit' | 'type' | 'deskRead' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'holdBall' | 'shoot' | 'release' | 'read' | 'pet' | /* 课堂 */ 'raise' | 'nap' | 'write' | 'point' | 'list';
 // 对话框允许快进，角色按短句节奏开合嘴和做手势，标点和句尾留出停顿。
 export function speechAt(text: string, seconds: number) {
   const at = Math.floor(seconds * 6.5);
@@ -441,9 +441,25 @@ export class Human {
       }
       if (this.hold === 1) { S(B.armR, -0.02, 0, 0.1); S(B.foreR, -2.25); S(B.handR, 0.3); } else if (this.hold === 2) for (const b of [0, 1]) { S(b ? B.armR : B.armL, -0.55, 0, b ? -0.12 : 0.12); S(b ? B.foreR : B.foreL, -1.0, b ? 0.25 : -0.25); }
       k = w > 0.05 ? 26 : 11;
-    } else if (this.action === 'sit' || this.action === 'read' || this.action === 'raise' || this.action === 'nap') {
+    } else if (this.action === 'sit' || this.action === 'type' || this.action === 'deskRead' || this.action === 'read' || this.action === 'raise' || this.action === 'nap') {
       baseY = this.seatY + 0.1; pz = 0; S(B.root, -0.06); S(B.spine, 0.06 + breathe); S(B.chest, 0.04); S(B.legL, -1.5, 0.1, 0.05); S(B.shinL, 1.42); S(B.legR, -1.5, -0.1, -0.05); S(B.shinR, 1.42); S(B.footL, 0.06); S(B.footR, 0.06);
-      if (this.action === 'read') { S(B.armL, -0.72, 0.25, 0.1); S(B.foreL, -1.0); S(B.armR, -0.72 + Math.sin(t * 5) * 0.012, -0.25, -0.1); S(B.foreR, -1.0 + Math.sin(t * 6.3) * 0.03); S(B.head, 0.38, Math.sin(t * 0.6) * 0.09); } else if (this.action === 'nap') { S(B.spine, 0.5 + breathe * 2); S(B.chest, 0.42); S(B.head, 0.25, 0.75); S(B.armL, -1.5, 0.5, 0.1); S(B.foreL, -1.1, 0.5); S(B.armR, -1.5, -0.5, -0.1); S(B.foreR, -1.1, -0.5); } else if (this.action === 'raise') { S(B.armL, -0.72, 0.25, 0.1); S(B.foreL, -1.0); S(B.armR, -0.25, 0, -2.75); S(B.foreR, -0.2, 0, 0.12); S(B.head, -0.06, this.lookYaw); } else { S(B.armL, -0.45, 0, 0.08); S(B.foreL, -0.8); S(B.armR, -0.45, 0, -0.08); S(B.foreR, -0.8); S(B.head, 0.02 + this.lookPitch, this.lookYaw + Math.sin(t * 0.4) * 0.25); }
+      if (this.action === 'type' || this.action === 'deskRead') {
+        // 宿舍桌面高 76 厘米。左右手落在同一副键盘或摊开的书上。
+        const reading = this.action === 'deskRead';
+        const lift = (1 / this.group.scale.y - 1) * .62 + breathe * .8;
+        const beat = Math.max(0, Math.sin(t * 1.86));
+        const page = Math.max(0, Math.sin(t * .88)) ** 8;
+        S(B.spine, .126 + breathe);
+        S(B.head, reading ? .428 : .253 + .082 * beat, .06 * Math.sin(.78 * t));
+        for (const side of [-1, 1]) {
+          const tap = reading ? 0 : .016 * beat * Math.sin(13 * t + side * 1.59);
+          const turn = reading && side < 0 ? page : 0;
+          const yaw = reading ? -.161 - .22 * turn : -.255;
+          S(side > 0 ? B.armL : B.armR, -.716 - lift, yaw * side, .075 * side);
+          S(side > 0 ? B.foreL : B.foreR, -.88 + tap - turn * .132);
+          S(side > 0 ? B.handL : B.handR, .018 + tap * 3 + turn * .13);
+        }
+      } else if (this.action === 'read') { S(B.armL, -0.72, 0.25, 0.1); S(B.foreL, -1.0); S(B.armR, -0.72 + Math.sin(t * 5) * 0.012, -0.25, -0.1); S(B.foreR, -1.0 + Math.sin(t * 6.3) * 0.03); S(B.head, 0.38, Math.sin(t * 0.6) * 0.09); } else if (this.action === 'nap') { S(B.spine, 0.5 + breathe * 2); S(B.chest, 0.42); S(B.head, 0.25, 0.75); S(B.armL, -1.5, 0.5, 0.1); S(B.foreL, -1.1, 0.5); S(B.armR, -1.5, -0.5, -0.1); S(B.foreR, -1.1, -0.5); } else if (this.action === 'raise') { S(B.armL, -0.72, 0.25, 0.1); S(B.foreL, -1.0); S(B.armR, -0.25, 0, -2.75); S(B.foreR, -0.2, 0, 0.12); S(B.head, -0.06, this.lookYaw); } else { S(B.armL, -0.45, 0, 0.08); S(B.foreL, -0.8); S(B.armR, -0.45, 0, -0.08); S(B.foreR, -0.8); S(B.head, 0.02 + this.lookPitch, this.lookYaw + Math.sin(t * 0.4) * 0.25); }
     } else if (this.action === 'ride') {
       baseY = RIDE.y; pz = RIDE.z;
       const ped = (q: number, th: number, sh: number, ft: number, s: number) => {

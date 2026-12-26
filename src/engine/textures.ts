@@ -139,7 +139,8 @@ export const waterNormals = () => memo('water', () => { const S = 512, a = fract
 
 /** 叶簇图集：左上阔叶、右上榕树、左下棕榈叶、右下紫荆花，每格 960px；右侧 128px 是树皮 */
 export const ATLAS_CELL = 480 / 1024;
-export function foliageAtlas(): THREE.Texture {
+export const foliageAtlas = () => memo('foliage', () => ({ map: makeFoliageAtlas() })).map;
+function makeFoliageAtlas(): THREE.Texture {
   const S = 2048, H = 960, c = canvas(S), g = c.getContext('2d', { willReadFrequently: true })!, r = makeRng(77);
   const leaf = (x: number, y: number, a: number, L: number, W: number, col: RGB, sh: number, vein = true) => {
     g.save(); g.translate(x, y); g.rotate(a); const p = (k: number) => `rgb(${Math.min(255, col[0] * k)},${Math.min(255, col[1] * k)},${Math.min(255, col[2] * k)})`;

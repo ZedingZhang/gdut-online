@@ -313,8 +313,15 @@ export class Game {
     this.time += dt; const w = this.world, hour = (this.running ? this.s.d.hour : this.titleHour); if (this.running) this.tick(dt); else { this.player.update(dt, this.input, 0); if (this.titleCam) { const a = this.time * 0.035 + 0.5, c = this.engine.camera; c.position.set(205 + Math.sin(a) * 26, 7 + Math.sin(a * 0.7) * 2, 120 + Math.cos(a) * 16); c.lookAt(140, 11, -10); if (c.fov !== 52) { c.fov = 52; c.updateProjectionMatrix(); } } }
     const p = this.player.pos, cam = this.engine.camera; cam.updateMatrixWorld(); this.shelterT -= dt; if (this.shelterT <= 0) { this.shelterT = 0.25; this.sheltered = !!this.room || this.campus.ceilingAt(p.x, p.z, p.y) < Infinity; let r = 99; for (const l of this.campus.lanes) for (let k = 0; k < l.length; k += 8) { const q = Math.hypot(l[k] - p.x, l[k + 1] - p.z); if (q < r) r = q; } this.roadD = r; }
     const focus = this.titleCam ? cam.position : p; this.audio.update(dt, { night: w.sky.night, rain: w.sky.rain, indoor: !!this.room, sheltered: this.sheltered, road: this.roadD, crowd: this.roomPeople.length / 20, speed: Math.abs(this.player.speed) });
-    if (this.room) { const r = this.room; w.sky.update(hour, dt, this.time, cam.position, p, true); const u = w.sky.mat.uniforms; r.update(dt, hour, w.sky.night, w.scene.environment, (u.uMid.value as THREE.Color).clone().lerp(u.uHor.value as THREE.Color, 0.5), w.sky.weather === 'sunny' ? 0 : 0.7); for (const h of this.roomPeople) h.update(dt, h.pace); this.engine.render(r.scene, 1.0, w.sky.night * 0.4); }
-    else {
+    if (this.room) {
+      w.sky.update(hour, dt, this.time, cam.position, p, true);
+      const u = w.sky.mat.uniforms;
+      const sky = (u.uMid.value as THREE.Color).clone().lerp(u.uHor.value as THREE.Color, .5);
+      this.room.update(dt, hour, w.sky.night, w.scene.environment, sky, w.sky.weather === 'sunny' ? 0 : .7,
+        QUALITY[this.engine.quality].reflect ? cam : undefined);
+      for (const h of this.roomPeople) h.update(dt, h.pace);
+      this.engine.render(this.room.scene, 1, w.sky.night * .4);
+    } else {
       if (w.update(dt, this.time, hour, focus, this.sheltered) && this.running) this.audio.honk(); const rain = w.sky.rain > 0.4, day = this.s?.d.day ?? 0;
       // 标题航拍面向图书馆，玩家还在几百米外的南门，不必模拟门口的整批路人。
       this.crowd.group.visible = !this.titleCam;

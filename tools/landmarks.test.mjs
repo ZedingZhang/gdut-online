@@ -5,7 +5,7 @@ import { MeshStandardMaterial, PerspectiveCamera } from 'three';
 import { runnerImport } from 'vite';
 
 const load = async name => (await runnerImport('./src/world/'+name+'.ts')).module;
-const { Campus, solidStair, pointInPoly } = await load('campus');
+const { Campus, Collider, solidStair, pointInPoly } = await load('campus');
 const { grade, lower } = await load('crossing');
 const { Mesher, ColoredMesher } = await load('geo');
 const { entryWall, FASCIA } = await load('dormPlan');
@@ -17,6 +17,10 @@ const { librarySides, libraryColumns } = await load('libraryPlan');
 const { campusPaving } = await load('paving');
 const { buildStadium, centralStand } = await load('stadium');
 const { RunningLoop, track, sprintLines } = await load('track');
+const { Kit } = (await runnerImport('./src/interior/room.ts')).module;
+const { buildDormRoom } = (await runnerImport('./src/interior/dorm.ts')).module;
+const { makeRng } = (await runnerImport('./src/util/math.ts')).module;
+
 const campus = new Campus();
 campus.rasterSurfaces = () => {}; // 不依赖浏览器，直接采样楼板、坡面和碰撞。
 campus.decode(JSON.parse(readFileSync(new URL('../public/campus.json',import.meta.url),'utf8')));
@@ -272,4 +276,67 @@ test('对面人行道低画质仍可见阳台衣物和外机，转身后剔除',
   cam.updateMatrixWorld();
   detail.update(cam, 'high');
   assert.ok(detail.group.children.every(m => !m.visible && m.count === 0));
+});
+
+function dormRoom(east=true) {
+  const collider=new Collider();
+  return { collider, ...buildDormRoom(new Kit(collider),3.1,east,makeRng(19),new Mesher()) };
+}
+
+test('416 四套床桌均可就坐，主角位于从门口看向阳台时的左手边', () => {
+  for(const east of [true,false]) {
+    const {collider,seats,me,bed,spawn,spots}=dormRoom(east);
+    assert.equal(seats.length,4);
+    assert.equal(new Set(seats.map(s=>s.x+','+s.z)).size,4);
+    assert.deepEqual(seats.filter(s=>s.taken),[me]);
+    assert.ok(me.x<0 && bed.x<me.x && bed.z<0 && me.z<0);
+    near(Math.cos(spawn.yaw),-1);
+    assert.equal(collider.resolve({...spawn},0,.35),false);
+    for(const s of seats) {
+      assert.equal(collider.resolve({...s},0,.3),false,'坐下后不应被桌板或椅背推走');
+      assert.ok(Math.sin(s.rot)*s.x>0);
+    }
+    for(const [act,x,z] of [['desk',-.24,me.z],['sleep',-.33,-.36],['balcony',0,-4.12],['exit',0,2.36],['exit',-12,4.08]]) {
+      assert.equal(collider.resolve({x,z},0,.3),false);
+      const active=spots.filter(s=>Math.hypot(s.x-x,s.z-z)<s.r);
+      assert.deepEqual(active.map(s=>s.act),[act]);
+    }
+    assert.ok(!spots.some(s=>Math.hypot(s.x-spawn.x,s.z-spawn.z)<s.r));
+    // 柜门、上铺和对面室友不能挡在肩后相机与玩家之间。
+    assert.ok(collider.ray(-.24,1.5,me.z,1.72,1.79,me.z)<.5);
+    assert.equal(collider.ray(me.x,1.15,me.z,.5,1.42,-2.38),1);
+  }
+});
+
+test('东五从外廊到生活阳台、长池及冲凉房双向通行，挡住窗台、立柱和两侧护栏', () => {
+  const {collider}=dormRoom();
+  const path=[[-12,4.02],[8.38,4.02],[0,4.02],[0,-4.19],[-.64,-4.19],[-.64,-3.47],[1.44,-3.47]];
+  const walk=(route)=>{
+    for(let j=1;j<route.length;j++) {
+      const [x,z]=route[j-1], dx=route[j][0]-x, dz=route[j][1]-z;
+      const steps=Math.ceil(Math.hypot(dx,dz)*20);
+      for(let i=1;i<=steps;i++) {
+        const p={x:x+dx*i/steps,z:z+dz*i/steps};
+        assert.equal(collider.resolve(p,0,.3),false,'通道被挡 '+JSON.stringify(p));
+      }
+    }
+  };
+  walk(path); walk([...path].reverse());
+  for (const [x,z] of [[-.85,-2.6],[.91,-2.5],[-.95,-3.63],[1.8,4.55],[-.65,-.34],[.41,1.36],[0,4.97],[0,-4.57]]) {
+    assert.ok(collider.resolve({x,z},0,.3),'遗漏障碍 '+[x,z]);
+  }
+  // 角色在跳跃顶点不能翻到天井，也不能落进未设置可站立面的鞋架、洗漱池。
+  for (const [x,z] of [[0,4.97],[0,-4.57],[-.93,-3.63],[-.563,2.615],[.6,2.638]]) {
+    assert.ok(collider.resolve({x,z},.82,.3),'跳跃时穿过障碍 '+[x,z]);
+  }
+});
+
+test('宿舍各批次的索引、法线、顶点色和贴图坐标有效', () => {
+  const { p, floor }=dormRoom();
+  for (const m of [p.k.m,p.steel,p.wood,p.cloth,p.lights,p.tubes,p.tiles,p.glass,p.atrium,p.paper,p.screens,floor]) {
+    const geo=m.build();
+    validate(geo);
+    geo.dispose();
+  }
+  for (const m of [p.paper,p.screens]) assert.ok(m.uv.every(v=>v>=0 && v<=1));
 });

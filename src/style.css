@@ -53,6 +53,18 @@ kbd{display:inline-block;min-width:25px;padding:1px 7px;margin-right:9px;text-al
 .talk .who{display:inline-block;margin:0 0 -7px 22px;padding:5px 16px 11px;background:var(--red);color:#fff;border-radius:5px 5px 0 0;font-weight:600}
 .talk p{margin:0;font-size:17px;line-height:1.75;min-height:30px}
 .talk .go{float:right;margin-top:6px;color:var(--sub);font-size:13px}
+/* 书桌旁留出屏幕中央，窄屏仍在底部选择。 */
+.talk.side{bottom:min(32px,5vh);max-height:90vh;overflow-y:auto;box-shadow:0 10px 40px rgba(0,0,0,.35);border-radius:6px}
+.talk.side .box{padding:16px 18px 18px;box-shadow:none}
+.talk.side p{font-weight:600}
+@media (min-width:640px) and (max-width:879px){
+  .talk.side{bottom:16px}
+  .talk.side .box{padding:10px 16px 14px}
+  .talk.side .opts{grid-template-columns:1fr 1fr;margin-top:8px}
+}
+@media (min-width:880px){
+  .talk.side{left:3vw;transform:none;width:min(344px,36vw)}
+}
 .opts{display:grid;gap:8px;margin-top:14px}
 .opts button{display:flex;gap:12px;align-items:center;text-align:left;padding:10px 14px;background:#fff;border:1px solid var(--line);border-radius:5px;font-size:15.5px}
 .opts button:hover,.opts button:focus-visible{border-color:var(--red);background:#fff7f4;outline:none}

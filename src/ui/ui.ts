@@ -89,10 +89,15 @@ export class UI {
 
   // ---------------------------------------------------------------- 对话
   /** 逐句显示；最后一句可带选项。返回选中的下标（无选项为 0） */
-  async talk(who: string, lines: string[], opts: Opt[] = []): Promise<number> { let r = 0; for (let i = 0; i < lines.length; i++) r = await this.line(who, lines[i], i === lines.length - 1 ? opts : []); return r; }
-  private line(who: string, text: string, opts: Opt[]): Promise<number> {
+  async talk(who: string, lines: string[], opts: Opt[] = [], layout: 'center' | 'side' = 'center'): Promise<number> {
+    let r = 0;
+    for (let i = 0; i < lines.length; i++) r = await this.line(who, lines[i], i === lines.length - 1 ? opts : [], layout);
+    return r;
+  }
+  private line(who: string, text: string, opts: Opt[], layout: 'center' | 'side'): Promise<number> {
     return new Promise((res) => {
       const e = el('div', 'talk', `${who ? `<div class="who">${esc(who)}</div>` : ''}<div class="box"><p></p><div class="opts"></div><span class="go"></span></div>`), p = e.querySelector('p')!, os = e.querySelector('.opts') as HTMLElement, go = e.querySelector('.go')!; let n = 0, done = false; this.audio.open(); os.style.display = 'none';
+      if (layout === 'side') e.classList.add('side');
       const tick = setInterval(() => { n += 2; p.textContent = text.slice(0, n); if (n >= text.length) finish(); }, 28), born = performance.now();
       const finish = () => { clearInterval(tick); if (done) return; done = true; p.textContent = text; if (opts.length) { os.style.display = ''; opts.forEach((o, i) => { const b = el('button', '', `<i>${i + 1}</i><span>${esc(o.text)}</span>${o.note ? `<em>${esc(o.note)}</em>` : ''}`); b.disabled = !!o.off; b.onclick = (ev) => { ev.stopPropagation(); close(i); }; os.append(b); }); } else go.textContent = '空格 / 点击 继续'; };
       const close = (i: number) => { if (opts[i]?.off) return; clearInterval(tick); this.audio.click(); this.pop(e); res(i); }, adv = () => { if (performance.now() - born < 120) return; if (!done) finish(); else if (!opts.length) close(0); }; e.onclick = adv;

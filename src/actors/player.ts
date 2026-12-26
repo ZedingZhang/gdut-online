@@ -227,7 +227,7 @@ export class FollowCam {
   update(dt: number, input: Input, p: Player, maxDist = 9, speaker?: THREE.Object3D) {
     const s = 0.0024 * input.sensitivity; if (input.enabled) { this.yaw -= input.dx * s; this.pitch = clamp(this.pitch + input.dy * s, -0.72, 1.25); this.dist = clamp(this.dist * Math.pow(1.13, input.wheel), 1.5, maxDist); if (input.dx || input.dy) this.idle = 0; else this.idle += dt; if (input.keys.has('KeyQ')) { this.yaw += 1.8 * dt; this.idle = 0; } }
     if (p.riding && this.idle > 1.2 && Math.abs(p.speed) > 2) this.yaw = dampAngle(this.yaw, p.yaw, 1.3, dt); // 骑车时镜头缓慢回正
-    const sit = p.human.action === 'sit' || p.human.action === 'read';
+    const sit = p.human.action === 'sit' || p.human.action === 'read' || p.human.action === 'type' || p.human.action === 'deskRead';
     const hy = sit ? 1.15 : 1.5 * p.human.group.scale.y;
     const k = this.init ? 1 - Math.exp(-(p.riding ? 14 : 20) * dt) : 1;
     let yaw = this.yaw, pitch = this.pitch, shoulder = this.shoulder;
