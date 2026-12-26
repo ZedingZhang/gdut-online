@@ -221,6 +221,97 @@ function setup() {
   return { p, input, space, run };
 }
 
+test('立交处长三角形在坡折线上分割，路面和标线贴合碰撞高度且无破洞', async () => {
+  const { module: { fitRoad } } = await runnerImport('./src/world/grading.ts');
+  const { module: { grade, lower, upper } } = await runnerImport('./src/world/crossing.ts');
+  for (const profile of [lower,upper]) {
+    const m = new Mesher(), width = 360, depth = 84;
+    m.flat([Float32Array.of(-160,-435,200,-435,200,-351,-160,-351)],0,3);
+    fitRoad(m,profile);
+    let area = 0;
+    for (let i = 0; i < m.idx.length; i += 3) {
+      const [a,b,c] = m.idx.slice(i,i+3).map(j => new Vector3().fromArray(m.pos,j*3));
+      const center = a.clone().add(b).add(c).multiplyScalar(1/3);
+      const normal = b.clone().sub(a).cross(c.clone().sub(a));
+      assert.ok(normal.y >= -1e-8);
+      area += normal.y/2;
+      for (const {x,y,z} of [a,b,c,center]) assert.ok(Math.abs(grade(profile,x,z)-y) < .0001);
+    }
+    assert.ok(Math.abs(area-width*depth) < 1e-5);
+  }
+});
+
+test('步行和骑行穿过中环西路，镜头留在桥下，出桥能向左右爬坡', () => {
+  const campus = new Campus();
+  campus.rasterSurfaces = () => {};
+  campus.decode(JSON.parse(readFileSync(new URL('../public/campus.json', import.meta.url), 'utf8')));
+  campus.groundSurface = () => Surf.Road;
+  const { p, input } = setup(), camera = new PerspectiveCamera(60, 1.8, .1, 1500);
+  const follow = new FollowCam(camera);
+  p.space = campus;
+  Object.assign(input, { dx: 0, dy: 0, sensitivity: 1, wheel: 0 });
+  input.keys.add('KeyW');
+  for (const ride of [false, true]) {
+    const x = ride ? 24.2 : 16.3;
+    p.place(x, 0, -307, Math.PI);
+    p.setRiding(ride);
+    follow.yaw = Math.PI; follow.pitch = 1.1; follow.dist = 9; follow.snap();
+    let under = 0;
+    for (let i = 0; i < 1200 && p.pos.z > -424; i++) {
+      p.update(1/30, input, Math.PI);
+      follow.update(1/30, input, p);
+      const roof = campus.ceilingAt(p.pos.x,p.pos.z,p.pos.y);
+      if (roof < Infinity) {
+        assert.ok(p.pos.y < -2.5 && camera.position.y < roof, JSON.stringify({player:p.pos,camera:camera.position,roof}));
+        under++;
+      }
+    }
+    assert.ok(under > 100 && p.pos.z <= -424);
+    for (const dir of [-1,1]) {
+      const yaw = dir*Math.PI/2;
+      p.place(16,campus.heightAt(16,-427,0),-427,yaw);
+      for (let i = 0; i < 600 && (p.pos.x-16)*dir < 54; i++) {
+        const y = p.pos.y;
+        p.update(1/30,input,yaw);
+        assert.ok(p.grounded && p.pos.y >= y - .0001 && p.pos.y - y < .04);
+      }
+      assert.ok((p.pos.x-16)*dir >= 54 && Math.abs(p.pos.y) < .001);
+    }
+  }
+  const pier = { x: 3, z: -378 };
+  assert.ok(campus.collider.resolve({ ...pier }, -2.4, .3));
+  assert.ok(!campus.collider.resolve({ ...pier }, 4.15, .3));
+  assert.ok(campus.collider.ray(0,0,-378,6,0,-378) < 1);
+});
+
+test('桥面车流随引道升降，只向同层行人鸣笛和避让', async () => {
+  const { module: { Traffic } } = await runnerImport('./src/world/traffic.ts');
+  const { module: { DECK, grade, upper, onBridge } } = await runnerImport('./src/world/crossing.ts');
+  const data = JSON.parse(readFileSync(new URL('../public/campus.json', import.meta.url), 'utf8'));
+  const t = new Traffic({ lanes: data.lanes.map(l => Float32Array.from(l, v => v/100)) });
+  const lanes = new Set();
+  let ramp = 0;
+  for (let i = 0; i < 300; i++) {
+    assert.ok(!t.update(.05,16,-2.65,-373,0));
+    for (const car of t.cars) if (onBridge(car.x,car.z)) {
+      assert.equal(car.y,grade(upper,car.x,car.z));
+      if (car.y < DECK) { ramp++; continue; }
+      if (lanes.has(car.lane)) continue;
+      lanes.add(car.lane);
+      const p = {x: car.x, z: car.z};
+      t.collide(p,-2.65,.3);
+      assert.deepEqual(p,{x: car.x, z: car.z});
+      t.collide(p,DECK,.3);
+      assert.ok(Math.hypot(p.x-car.x,p.z-car.z) > 1);
+      const x = car.x + Math.sin(car.a)*4, z = car.z + Math.cos(car.a)*4;
+      assert.ok(!t.update(0,x,-2.65,z,0));
+      assert.ok(t.update(0,x,DECK,z,0));
+    }
+  }
+  assert.equal(lanes.size,2);
+  assert.ok(ramp > 0);
+});
+
 test('不同身高托球和蓄力时双掌贴球，随出手抬高并向前伸展', () => {
   const { p } = setup(), h = p.human;
   for (const scale of [0.92, 1.06]) {

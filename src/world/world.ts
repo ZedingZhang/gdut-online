@@ -6,6 +6,7 @@ import { Sky } from './sky';
 import { buildBuildings, type FacadeUniforms } from './buildings';
 import { buildLibrary } from './library';
 import { FacadeDetails } from './facadeDetails';
+import { buildOverpass } from './overpass';
 import { buildDecks } from './decks';
 import { Trees, Grass } from './trees';
 import { Props } from './props';
@@ -25,7 +26,7 @@ export class World {
     await step('盖教学楼和宿舍', 0.42); const b = buildBuildings(c); this.fac = b.uniforms; s.add(b.group);
     this.details = new FacadeDetails(c); s.add(this.details.group);
     await step('把图书馆架起来', 0.55); this.lib = buildLibrary(c, b.facade, this.fac.uNightK); s.add(this.lib);
-    await step('搭二层连廊', 0.62); this.decks = buildDecks(c, this.fac.uNightK); s.add(this.decks);
+    await step('搭二层连廊', 0.62); this.decks = buildDecks(c, this.fac.uNightK); this.decks.add(buildOverpass()); s.add(this.decks);
     await step('种九千多棵树', 0.7); this.trees = new Trees(c); s.add(this.trees.group); this.grass = new Grass(c); s.add(this.grass.mesh);
     await step('装路灯、摆单车', 0.8); this.props = new Props(c, g.courts); s.add(this.props.group); this.traffic = new Traffic(c); s.add(this.traffic.group);
     for (const o of [...g.group.children.filter((m) => m.castShadow), b.group, this.lib, this.trees.group, this.decks, ...this.props.group.children.filter((m) => m.castShadow && !(m as THREE.InstancedMesh).isInstancedMesh)]) o.traverse((m) => m.layers.enable(1)); // 远处阴影和湖面倒影只画这些

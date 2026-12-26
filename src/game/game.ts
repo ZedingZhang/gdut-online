@@ -10,6 +10,7 @@ import type { Audio } from '../audio/audio';
 import type { UI, MapMark } from '../ui/ui';
 import type { World } from '../world/world';
 import { Surf, type Campus, type Building, type Door } from '../world/campus';
+import { grade, lower, onBridge } from '../world/crossing';
 import { Guide } from '../world/guide';
 import { Splashes } from '../world/splashes';
 import { buildKiosk } from '../world/kiosk';
@@ -80,7 +81,12 @@ export class Game {
   begin(d: SaveData, fresh: boolean) {
     this.locations = mapPlaces(this.campus, d.dorm, this.courier, this.play.start, this.play.field);
     this.ui.setMapPlaces(this.locations);
-    this.s = new GameState(d); this.setLook(d.look); this.leaveRoom(true); const [x, y, z, yaw] = d.pos; this.player.place(x, y, z, yaw); this.cam.pitch = 0.16; this.cam.face(yaw, this.player); this.titleCam = false; this.running = true; this.world.sky.weather = d.weather; this.crowd.populate(x, z, d.hour, d.day, d.weather === 'rain'); this.route = []; this.nav = null; this.ui.showHud(true); this.refreshCarry(); this.lastBell = -1;
+    this.s = new GameState(d); this.setLook(d.look); this.leaveRoom(true); const [x, y, z, yaw] = d.pos;
+    // 旧存档在这个路口统一记录 y=0。按当前路层落地，避开新增桥墩。
+    const at = { x, z }, crossing = onBridge(x,z) || grade(lower,x,z) !== 0;
+    const floor = crossing ? this.campus.heightAt(x,z,y) : y;
+    if (crossing) this.campus.collider.resolve(at, floor, .35);
+    this.player.place(at.x, floor, at.z, yaw); this.cam.pitch = 0.16; this.cam.face(yaw, this.player); this.titleCam = false; this.running = true; this.world.sky.weather = d.weather; this.crowd.populate(x, z, d.hour, d.day, d.weather === 'rain'); this.route = []; this.nav = null; this.ui.showHud(true); this.refreshCarry(); this.lastBell = -1;
     if (fresh) { this.startQuest('enrol', false); setTimeout(() => this.ui.banner('报到日', '广东工业大学 · 大学城校区'), 500); } else this.ui.toast(`欢迎回来，${d.name}`);
   }
   setLook(look: Look) { this.player.setLook(look); }

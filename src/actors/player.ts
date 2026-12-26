@@ -276,7 +276,12 @@ export class FollowCam {
       const t = wall.ray(x, f.y, z, x + dx * dist, f.y + dy * dist, z + dz * dist);
       if (t < 1) want = Math.min(want, Math.max(0.12, t * dist - 0.18));
     }
-    const ceil = Math.min(p.space.ceilingAt(ox, oz, p.pos.y), p.space.ceilingAt(ox + dx * want, oz + dz * want, p.pos.y)); if (f.y + dy * want > ceil - 0.22 && dy > 0.01) want = Math.max(0.12, Math.min(want, (ceil - 0.22 - f.y) / dy));
+    // 快速进入桥下时，平滑后的观察点还在桥外。大俯角也要按角色当前的位置限高。
+    if (dy > .01) {
+      const ceil = Math.min(p.space.ceilingAt(p.pos.x, p.pos.z, p.pos.y),
+        p.space.ceilingAt(ox, oz, p.pos.y), p.space.ceilingAt(ox + dx * want, oz + dz * want, p.pos.y));
+      want = Math.max(.12, Math.min(want, (ceil - .22 - f.y) / dy));
+    }
     this.cd = !this.init || want < this.cd ? want : damp(this.cd, want, 4, dt); this.init = true; const c = this.cam.position; c.set(ox + dx * this.cd, f.y + dy * this.cd, oz + dz * this.cd); const gy = p.space.heightAt(c.x, c.z, p.pos.y + 0.4) + 0.22; if (c.y < gy) c.y = gy;
     this.cam.lookAt(ox, f.y + 0.05, oz);
     if (Math.abs(this.cam.fov - fv) > 0.05) {

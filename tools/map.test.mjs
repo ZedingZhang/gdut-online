@@ -20,6 +20,43 @@ const gate = { x: 357, y: 0, z: 470 };
 const places = mapPlaces(campus, '东区五栋', courier, start, field);
 const library = places.find(p => p.name === '图书馆');
 
+test('挑战路与中环西路立体交叉，桥下选点和回宿舍导航不吸附到桥面', () => {
+  const c = Object.create(campus);
+  c.groundSurface = () => Surf.Road;
+  const from = { x: 24.25, y: c.heightAt(24.25,-359,0), z: -359 };
+  const below = pinAt(c,16,-380,from), above = pinAt(c,16,-380,{x: 24, y: 4.15, z: -380});
+  assert.match(below.name, /桥下/);
+  assert.match(above.name, /桥上/);
+  assert.ok(above.p[1] - below.p[1] > 6);
+  assert.equal(c.ceilingAt(16,-380,above.p[1]), Infinity);
+  assert.ok(c.ceilingAt(16,-380,below.p[1]) - below.p[1] > 5);
+  assert.equal(c.ceilingAt(16,-427,below.p[1]), Infinity);
+  assert.equal(pinAt(c,3,-378,from).name, '附近道路');
+  const route = walkRoute(c,from,places[0].p);
+  assert.ok(route.some(([x,y,z]) => z < -416 && y < -2.5 && x < 26));
+  assert.ok(route.every(([,y]) => y <= 0));
+  assert.ok(routeMetres(from,route) < 400);
+  const a = c.nearestNode(16,-319,-.6), b = c.nearestNode(68,-474,0);
+  assert.ok(c.flowTo(b,true).dist[a] < 225, '骑车能沿缓坡穿过桥下');
+});
+
+test('东区出口两侧是上坡，楼前步梯单独按踏步采样', () => {
+  for (const dir of [-1,1]) {
+    let prev = campus.heightAt(16,-427,0);
+    for (let i = 1; i <= 55; i++) {
+      const x = 16+dir*i, y = campus.heightAt(x,-427,prev);
+      assert.ok(y >= prev && y - prev < .08);
+      if (i > 11 && i < 48) assert.ok(y > prev);
+      assert.equal(campus.flightAt(x,-427,y),undefined);
+      prev = y;
+    }
+    assert.equal(prev,0);
+  }
+  const y = campus.heightAt(9.8,-436,0);
+  assert.ok(campus.flightAt(9.8,-436,y));
+  assert.ok(campus.heightAt(9.8,-436,y,true) > y);
+});
+
 test('读取东西区存档时仅标出本人的宿舍，列表置顶并指向门外', () => {
   for (const [dorm, food] of [['东区五栋', '第二饭堂'], ['西六栋', '广工西三食堂']]) {
     const list = mapPlaces(campus, dorm, courier, start, field);

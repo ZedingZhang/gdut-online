@@ -6,8 +6,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ClipperLib from 'clipper-lib';
+import { runnerImport } from 'vite';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const { module: { lower, upper, grade, value, onBridge } } = await runnerImport(path.join(ROOT, 'src/world/crossing.ts'));
 const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/osm-raw.json'), 'utf8'));
 
 const LON0 = 113.3885, LAT0 = 23.04;
@@ -207,6 +209,12 @@ for (const l of lines) {
   roads.push({ k: hw, w, pts, cross: t.footway === 'crossing' || undefined, n: t.name, one: t.oneway === 'yes', side: t.footway === 'sidewalk', id: l.id });
 }
 const nk = (p) => `${Math.round(p[0] * 20)},${Math.round(p[1] * 20)}`;
+// 该处六条 layer=1 的桥面道路共用桥台，连在桥头的同类道路为引道。
+const spans = new Set(lines.filter(l => l.t.bridge === 'yes' && l.t.layer === '1' &&
+  l.pts.every(([x,z]) => onBridge(x, z, 1))).map(l => l.id));
+const endsOf = r => [r.pts[0], r.pts.at(-1)].map(p => r.k + nk(p));
+const joints = new Set(roads.filter(r => spans.has(r.id)).flatMap(endsOf));
+for (const r of roads) r.bridge = endsOf(r).some(k => joints.has(k));
 const deckNodeY = new Map(), roadNodes = new Set();
 for (const d of decks) for (const p of d.pts) { const s = deckNodeY.get(nk(p)) ?? new Set(); s.add(d.y); deckNodeY.set(nk(p), s); }
 for (const r of roads) for (const p of r.pts) roadNodes.add(nk(p));
@@ -542,7 +550,28 @@ for (let i = 0; i < 26000; i++) { const x = B.x0 + rng() * GW, z = B.z0 + rng() 
 const gnodes = [], gindex = new Map(), gedges = [];
 const gid = (p, y) => { const k = nk(p) + ',' + Math.round(y * 10); if (!gindex.has(k)) { gindex.set(k, gnodes.length); gnodes.push([p[0], p[1], y]); } return gindex.get(k); };
 const link = (pts, ys, w) => { for (let i = 1; i < pts.length; i++) { const a = gid(pts[i - 1], ys[i - 1]), b = gid(pts[i], ys[i]); if (a !== b) gedges.push([a, b, w]); } };
-for (const r of roads) if (!['primary', 'secondary', 'secondary_link', 'tertiary_link'].includes(r.k)) link(r.pts, r.pts.map(() => 0), ['footway', 'pedestrian', 'steps', 'path'].includes(r.k) ? 0 : 1);
+for (const r of roads) if (!['primary', 'secondary', 'secondary_link', 'tertiary_link'].includes(r.k)) {
+  const profile = r.bridge ? upper : lower, [x0,z0,x1,z1] = profile.bounds, pts = [r.pts[0]];
+  // 在变坡处补节点，避免行人按原来长达 85 米的单条边插值而浮空。
+  for (let i = 1; i < r.pts.length; i++) {
+    const a = r.pts[i-1], b = r.pts[i];
+    if (Math.max(a[0],b[0]) > x0 && Math.min(a[0],b[0]) < x1 && Math.max(a[1],b[1]) > z0 && Math.min(a[1],b[1]) < z1) {
+      const at = t => [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t];
+      const planes = [...profile.planes, [0,0,0]], cuts = new Set();
+      for (const [j,p] of planes.entries()) for (const q of planes.slice(j+1)) {
+        const f = value(p,...a)-value(q,...a), g = value(p,...b)-value(q,...b);
+        if (f*g < 0) cuts.add(f/(f-g));
+      }
+      for (const t of [...cuts].sort((a,b) => a-b)) {
+        const p = at(t), dt = Math.min(t, 1-t, .1 / dist(a,b));
+        if (dist(p,pts.at(-1)) < .06 || dist(p,b) < .06) continue;
+        if (Math.abs(grade(profile,...at(t-dt)) + grade(profile,...at(t+dt)) - 2*grade(profile,...p)) > .0001) pts.push(p);
+      }
+    }
+    pts.push(b);
+  }
+  link(pts, pts.map(p => grade(profile, ...p)), ['footway', 'pedestrian', 'steps', 'path'].includes(r.k) ? 0 : 1);
+}
 for (const d of decks) link(d.pts, d.pts.map(() => d.y), 0);
 const stairYs = (s) => { const cum = [0]; for (let i = 1; i < s.pts.length; i++) cum.push(cum[i - 1] + dist(s.pts[i], s.pts[i - 1])); const L = cum[cum.length - 1]; return cum.map((c) => s.y0 + ((s.y1 - s.y0) * c) / L); };
 for (const s of stairs) link(s.pts, stairYs(s), 0);
@@ -637,6 +666,10 @@ const tracks = areas.filter((a) => a.k === 'track').map((a) => {
 
 const campusRel = raw.elements.find((e) => e.id === 13970407);
 const campusRings = assemble(campusRel.members).filter((r) => Math.abs(area(r)) > 500);
+// 东区出口正对宿舍的步梯贴着草坡，沿用已有地面路网，单独生成真实踏步。
+const bankSteps = roads.filter(r => r.k === 'steps')
+  .map(r => ({ ...r, y0: grade(lower, ...r.pts[0]), y1: grade(lower, ...r.pts.at(-1)) }))
+  .filter(s => Math.abs(s.y1 - s.y0) > .9 * Math.abs(lower.rise));
 const out = {
   attribution: '© OpenStreetMap contributors, ODbL 1.0',
   bounds: [B.x0, B.z0, B.x1, B.z1], floor: FLOOR,
@@ -644,9 +677,9 @@ const out = {
   ground: ringsOut(ground), water: ringsOut(holes), columns: colOut,
   banks: banks.map((b) => ({ p: b.p.flatMap((p) => [R(p[0]), R(p[1])]), ...(b.rail && { r: 1 }) })),
   areas: areas.filter((a) => a.k !== 'water' && a.ex.length).map((a) => ({ k: a.k, p: ringsOut(a.ex), ...(a.n && { n: a.n }), ...(a.sport && { sp: a.sport }) })),
-  roads: roads.filter((r) => inBounds(bbox(r.pts), 100)).map((r) => ({ k: r.k, w: R(r.w), p: r.pts.flatMap((p) => [R(p[0]), R(p[1])]), ...(r.cross && { x: 1 }), ...(r.side && { sw: 1 }), ...(r.n && { n: r.n }) })),
+  roads: roads.filter((r) => inBounds(bbox(r.pts), 100)).map((r) => ({ k: r.k, w: R(r.w), p: r.pts.flatMap((p) => [R(p[0]), R(p[1])]), ...(r.bridge && { bridge: 1 }), ...(r.cross && { x: 1 }), ...(r.side && { sw: 1 }), ...(r.n && { n: r.n }) })),
   decks: deckPolys.map((d) => ({ y: R(d.y), p: ringsOut(d.ex), rails: d.rails.map((r) => r.flatMap((p) => [R(p[0]), R(p[1])])) })),
-  stairs: stairs.map((s) => ({ w: R(s.w), p: s.pts.flatMap((p) => [R(p[0]), R(p[1])]), y: stairYs(s).map(R), ...(s.lib && { lib: 1 }) })),
+  stairs: [...stairs, ...bankSteps].map((s) => ({ w: R(s.w), p: s.pts.flatMap((p) => [R(p[0]), R(p[1])]), y: stairYs(s).map(R), ...(s.lib && { lib: 1 }) })),
   canopies: canopies.filter((c) => !isTerrace(c, FLOOR) && !isTerrace(c, FLOOR * 2)).filter((c) => inBounds(bbox(c.paths.flatMap(fromC)))).filter((c) => c.t.layer !== undefined || c.t.name || c.t['building:levels']).map((c) => ({ p: ringsOut(union(c.paths)), lv: Number(c.t['building:levels']) || 1, ly: Number(c.t.layer) || 0, ...(c.t.name && { n: c.t.name }) })),
   buildings: bOut, trees, hill, lanes, tracks, graph: { n: gn, e: ge },
   points: points.filter((p) => p.k !== 'tree').map((p) => ({ k: p.k, x: R(p.x), z: R(p.z), n: p.n })),
@@ -654,4 +687,4 @@ const out = {
 fs.writeFileSync(path.join(ROOT, 'public/campus.json'), JSON.stringify(out));
 const kb = (fs.statSync(path.join(ROOT, 'public/campus.json')).size / 1024).toFixed(0);
 console.log(`campus.json ${kb} KB`);
-console.log({ areas: out.areas.length, roads: out.roads.length, buildings: bOut.length, campusBuildings: bOut.filter((b) => b.c).length, doors: bOut.filter((b) => b.d).length, decks: out.decks.map((d) => [d.p.length, d.rails.length]), stairs: stairs.length, guessed, canopies: out.canopies.length, columns: colOut.length, holes: holes.length, banks: banks.length, bankRails: banks.filter((b) => b.rail).length, trees: trees.length, treeKinds: [0, 1, 2, 3].map((k) => trees.filter((t) => t[2] === k).length), graph: [gn.length, ge.length], comps: [...cnt.values()].sort((a, b) => b - a).slice(0, 5), lanes: lanes.map((l) => l.length / 2), hillMax: Math.max(...hill.h) / 100, slabs: bOut.filter((b) => b.sl.length > 1).length });
+console.log({ areas: out.areas.length, roads: out.roads.length, buildings: bOut.length, campusBuildings: bOut.filter((b) => b.c).length, doors: bOut.filter((b) => b.d).length, decks: out.decks.map((d) => [d.p.length, d.rails.length]), stairs: out.stairs.length, guessed, canopies: out.canopies.length, columns: colOut.length, holes: holes.length, banks: banks.length, bankRails: banks.filter((b) => b.rail).length, trees: trees.length, treeKinds: [0, 1, 2, 3].map((k) => trees.filter((t) => t[2] === k).length), graph: [gn.length, ge.length], comps: [...cnt.values()].sort((a, b) => b - a).slice(0, 5), lanes: lanes.map((l) => l.length / 2), hillMax: Math.max(...hill.h) / 100, slabs: bOut.filter((b) => b.sl.length > 1).length });

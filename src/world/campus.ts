@@ -1,4 +1,5 @@
 // 校园地图数据：解码、空间查询（高度 / 碰撞 / 地表类型）和步行寻路。
+import { addBridgeColliders, DECK, grade, lower, onBridge, SOFFIT, underBridge, upper } from './crossing';
 import { clamp, hash2 } from '../util/math';
 
 export type Ring = Float32Array; // x0,z0,x1,z1,...
@@ -9,7 +10,7 @@ export interface Building {
   name: string; short: string; kind: string; h: number; fh: number; levels: number; campus: boolean;
   slabs: Slab[]; roof?: Poly[]; ledge?: Poly[]; doors: Door[]; cx: number; cz: number; box: [number, number, number, number];
 }
-export interface Road { kind: string; w: number; pts: Ring; crossing: boolean; sidewalk: boolean; name: string }
+export interface Road { bridge?: boolean; kind: string; w: number; pts: Ring; crossing: boolean; sidewalk: boolean; name: string }
 export interface Area { kind: string; polys: Poly[]; name: string; sport: string }
 export interface Stair { w: number; pts: Ring; y: number[]; lib: boolean }
 export const stairCount = (a: number, b: number) => Math.max(1, Math.round(Math.abs(b - a) / .165));
@@ -166,6 +167,7 @@ export class Campus implements Space {
   collider = new Collider();
   gn!: Float32Array; adj!: number[][]; // 导航图：节点 xyz / 邻接 [节点, 类型, ...]
   private surf!: Uint8Array; private sw = 0; private sh = 0;
+  private bridgeRoads: Road[] = [];
   private byName = new Map<string, Building>();
   private nodeGrid = new Map<number, number[]>();
   private stairGrid = new Map<number, Flight[]>();
@@ -181,13 +183,15 @@ export class Campus implements Space {
     this.ground = polys(d.ground); this.water = polys(d.water);
     this.banks = d.banks.map((b: { p: number[]; r?: number }) => ({ p: ring(b.p), rail: !!b.r }));
     this.areas = d.areas.map((a: { k: string; p: number[][][]; n?: string; sp?: string }) => ({ kind: a.k, polys: polys(a.p), name: a.n ?? '', sport: a.sp ?? '' }));
-    this.roads = d.roads.map((r: { k: string; w: number; p: number[]; x?: number; sw?: number; n?: string }) => ({ kind: r.k, w: r.w / 100, pts: ring(r.p), crossing: !!r.x, sidewalk: !!r.sw, name: r.n ?? '' }));
+    this.roads = d.roads.map((r: { k: string; w: number; p: number[]; x?: number; sw?: number; n?: string; bridge?: number }) => ({ bridge: !!r.bridge, kind: r.k, w: r.w / 100, pts: ring(r.p), crossing: !!r.x, sidewalk: !!r.sw, name: r.n ?? '' }));
     this.decks = d.decks.map((k: { y: number; p: number[][][]; rails: number[][] }) => { const p = polys(k.p); return { y: k.y / 100, polys: p, boxes: p.map((q) => boxOf(q[0])), rails: k.rails.map(ring) }; });
     this.stairs = d.stairs.map((s: { w: number; p: number[]; y: number[]; lib?: number }) => ({ w: s.w / 100, pts: ring(s.p), y: s.y.map((v) => v / 100), lib: !!s.lib }));
     this.canopies = d.canopies.map((c: { p: number[][][]; lv: number; ly: number; n?: string }) => ({ polys: polys(c.p), lv: c.lv, ly: c.ly, n: c.n ?? '' }));
     this.columns = d.columns.map((c: number[]) => [c[0] / 100, c[1] / 100, c[2] / 100]);
     this.trees = d.trees.map((t: number[]) => [t[0] / 100, t[1] / 100, t[2], t[3] / 100]);
     this.trees = this.trees.filter(([x, z]) => { const dx = x + 300, dz = z - 273, r = Math.hypot(dx, dz); return !(r < 17 || (r < 75 && (dx - dz) / (r * Math.SQRT2) > 0.86)); }); // 黄岗山顶留一块空地，朝东北（校园方向）开一道视野
+    this.bridgeRoads = this.roads.filter(r => r.bridge && r.kind === 'primary');
+    this.trees = this.trees.filter(([x, z]) => !onBridge(x, z, 1.5));
     this.hill = { ...d.hill, h: Float32Array.from(d.hill.h as number[], (v) => v / 100) };
     this.lanes = d.lanes.map(ring);
     this.tracks = d.tracks.map((t: { n: string; mid: number[]; ln: number[][] }) => ({ name: t.n, mid: ring(t.mid), lanes: t.ln.map(ring) }));
@@ -219,6 +223,7 @@ export class Campus implements Space {
 
   private buildColliders() {
     const c = this.collider;
+    addBridgeColliders(c);
     for (const b of this.buildings) for (const s of b.slabs) for (const p of s.polys) for (const r of p) c.addRing(r, s.y0, s.y1);
     for (const b of this.buildings) for (const d of b.doors) c.addSeg(d.x + d.nz * 1.4 + d.nx * 0.25, d.z - d.nx * 1.4 + d.nz * 0.25, d.x - d.nz * 1.4 + d.nx * 0.25, d.z + d.nx * 1.4 + d.nz * 0.25, d.y - 0.1, d.y + 2.8); // 门扇突出墙面，别让镜头钻进去
     for (const b of this.banks) c.addLine(b.p, -3, 1.25, true); // 跳跃最高点也不能越过湖岸
@@ -245,6 +250,7 @@ export class Campus implements Space {
   }
 
   hillAt(x: number, z: number): number {
+    if (z < lower.bounds[3] && z > lower.bounds[1]) return grade(lower, x, z);
     const h = this.hill, u = (x - h.x0) / h.cell, v = (z - h.z0) / h.cell, i = Math.floor(u), j = Math.floor(v);
     if (i < 0 || j < 0 || i >= h.nx - 1 || j >= h.nz - 1) return 0;
     const f = u - i, g = v - j, H = h.h, k = j * h.nx + i;
@@ -271,6 +277,7 @@ export class Campus implements Space {
 
   /** 身体和镜头走连续坡面。鞋底与接触阴影取同一支撑面上渲染出的实际踏步高度。 */
   heightAt(x: number, z: number, yRef: number, treads = false): number {
+    if (onBridge(x, z) && (!underBridge(x, z) || yRef + .65 >= DECK)) return grade(upper, x, z);
     let best = this.hillAt(x, z);
     let surface = best;
     const lim = yRef + 0.65;
@@ -283,8 +290,10 @@ export class Campus implements Space {
       const t = progress(s, x, z);
       if (t < 0) continue;
       const y = s.start + s.rise * t;
-      if (y > lim || y <= best) continue;
-      best = y;
+      // 草坡上的梯段和坡面基本等高，仍需抬脚。平台端点则保留铺砖厚度。
+      const bankStep = treads && y < 0 && y >= best - .005;
+      if (y > lim || (y <= best && !bankStep)) continue;
+      best = Math.max(y, best);
       if (!treads) continue;
       const k = s.rise > 0 ? Math.ceil(t * s.steps) : Math.floor(t * s.steps);
       surface = s.start + s.rise * k / s.steps;
@@ -301,6 +310,7 @@ export class Campus implements Space {
   }
   /** 头顶最近的楼板高度（没有则为无穷大），给镜头避让和雨声遮挡用 */
   ceilingAt(x: number, z: number, y: number): number {
+    if (y < SOFFIT && underBridge(x, z)) return SOFFIT;
     let c = Infinity;
     for (const d of this.decks) {
       if (d.y < y + 1.7 || d.y > c) continue;
@@ -323,7 +333,15 @@ export class Campus implements Space {
     const A = (k: string, s: Surf) => { for (const a of this.areas) if (a.kind === k) fill(a.polys, s); };
     A('forest', Surf.Forest); A('plaza', Surf.Pave); A('parking', Surf.Road);
     g.lineCap = g.lineJoin = 'round';
-    for (const r of this.roads) { col(['footway', 'pedestrian', 'cycleway', 'steps', 'path'].includes(r.kind) ? Surf.Pave : Surf.Road); g.lineWidth = r.w + 0.6; g.beginPath(); trace(r.pts); g.stroke(); }
+    for (const r of this.roads) {
+      if (r.bridge) {
+        g.save(); g.beginPath(); g.rect(0, 0, this.sw, this.sh);
+        g.rect(upper.bounds[0] - x0, upper.bounds[1] - z0, upper.bounds[2] - upper.bounds[0], upper.bounds[3] - upper.bounds[1]);
+        g.clip('evenodd');
+      }
+      col(['footway', 'pedestrian', 'cycleway', 'steps', 'path'].includes(r.kind) ? Surf.Pave : Surf.Road); g.lineWidth = r.w + 0.6; g.beginPath(); trace(r.pts); g.stroke();
+      if (r.bridge) g.restore();
+    }
     A('track', Surf.Track); A('pitch', Surf.Pitch); fill(this.water, Surf.Water);
     for (const b of this.buildings) fill(b.slabs[0].polys, Surf.Building);
     const px = g.getImageData(0, 0, this.sw, this.sh).data; this.surf = new Uint8Array(this.sw * this.sh);
@@ -333,7 +351,19 @@ export class Campus implements Space {
     const i = Math.floor(x - this.bounds[0]), j = Math.floor(z - this.bounds[1]);
     return i < 0 || j < 0 || i >= this.sw || j >= this.sh ? Surf.Building : this.surf[j * this.sw + i];
   }
-  surfaceAt(x: number, z: number, y: number): Surf { return y > 1 && this.hillAt(x, z) < y - 0.5 ? Surf.Pave : this.groundSurface(x, z); }
+  surfaceAt(x: number, z: number, y: number): Surf {
+    if (onBridge(x, z) && (!underBridge(x, z) || y >= SOFFIT)) {
+      // 桥面用原道路的中心线和宽度单独判定，避免覆盖桥下的地表栅格。
+      for (const { pts, w } of this.bridgeRoads) for (let i = 2; i < pts.length; i += 2) {
+        const a = x - pts[i-2], b = z - pts[i-1];
+        const dx = pts[i] - pts[i-2], dz = pts[i+1] - pts[i-1];
+        const t = clamp((a*dx + b*dz) / (dx*dx + dz*dz || 1));
+        if ((a-t*dx)**2 + (b-t*dz)**2 <= w*w/4) return Surf.Road;
+      }
+      return Surf.Pave;
+    }
+    return y > 1 && this.hillAt(x, z) < y - 0.5 ? Surf.Pave : this.groundSurface(x, z);
+  }
 
   nearestNode(x: number, z: number, y = 0, maxR = 200, allowed?: (x: number, y: number, z: number) => boolean): number {
     let best = -1, bd = maxR * maxR; const cx = Math.floor(x / gridSize), cz = Math.floor(z / gridSize);
@@ -350,7 +380,7 @@ export class Campus implements Space {
     return best;
   }
   private flows = new Map<number, { next: Int32Array; dist: Float32Array }>();
-  /** 全图到某节点的最短路树（按需计算并缓存）：next[n] 是下一步。骑车只走平地、尽量走车道；taste 不同，偏爱的岔路也不同 */
+  /** 全图到某节点的最短路树（按需计算并缓存）：next[n] 是下一步。骑车允许缓坡、尽量走车道；taste 不同，偏爱的岔路也不同 */
   flowTo(to: number, bike = false, taste = 0) {
     const key = (to * 2 + (bike ? 1 : 0)) * 8 + taste, hit = this.flows.get(key); if (hit) return hit;
     const N = this.adj.length, g = this.gn, dist = new Float32Array(N).fill(Infinity), next = new Int32Array(N).fill(-1), hn = new Int32Array(N * 4), hd = new Float64Array(N * 4); let len = 0;
@@ -359,7 +389,15 @@ export class Campus implements Space {
     while (len) {
       const d0 = hd[0], n = hn[0]; len--; if (len) { const d = hd[len], q = hn[len]; let i = 0; for (;;) { let m = i * 2 + 1; if (m >= len) break; if (m + 1 < len && hd[m + 1] < hd[m]) m++; if (hd[m] >= d) break; hd[i] = hd[m]; hn[i] = hn[m]; i = m; } hd[i] = d; hn[i] = q; }
       if (d0 > dist[n] + 1e-3) continue; const a = this.adj[n];
-      for (let k = 0; k < a.length; k += 2) { const m = a[k], dy = g[m * 3 + 1] - g[n * 3 + 1]; if (bike && (g[m * 3 + 1] > 0.8 || Math.abs(dy) > 0.3)) continue; const d = dist[n] + Math.hypot(g[m * 3] - g[n * 3], dy * 1.5, g[m * 3 + 2] - g[n * 3 + 2]) * (bike ? (a[k + 1] ? 1 : 1.25) : a[k + 1] ? 1.15 : 1) * (taste ? 0.8 + hash2(Math.round((g[m * 3] + g[n * 3]) / 70) + taste * 991, Math.round((g[m * 3 + 2] + g[n * 3 + 2]) / 70)) * 0.7 : 1); if (d < dist[m]) { dist[m] = d; next[m] = n; push(d, m); } }
+      for (let k = 0; k < a.length; k += 2) {
+        const m = a[k], dx = g[m*3] - g[n*3], dy = g[m*3+1] - g[n*3+1], dz = g[m*3+2] - g[n*3+2];
+        if (bike) {
+          if (Math.abs(dy) > .3 && dy*dy > .01 * (dx*dx + dz*dz)) continue;
+          if (g[m*3+1] > .8 && !onBridge(g[m*3], g[m*3+2])) continue;
+        }
+        const d = dist[n] + Math.hypot(dx, dy*1.5, dz) * (bike ? (a[k + 1] ? 1 : 1.25) : a[k + 1] ? 1.15 : 1) * (taste ? 0.8 + hash2(Math.round((g[m * 3] + g[n * 3]) / 70) + taste * 991, Math.round((g[m * 3 + 2] + g[n * 3 + 2]) / 70)) * 0.7 : 1);
+        if (d < dist[m]) { dist[m] = d; next[m] = n; push(d, m); }
+      }
     }
     const f = { next, dist }; this.flows.set(key, f); return f;
   }

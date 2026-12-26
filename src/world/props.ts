@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { Surf, type Campus, type Door } from './campus';
+import { approachLamps, grade, LIGHT_ROWS, LIGHT_Z, lower, onBridge, SOFFIT, streetLights, underBridge } from './crossing';
 import { Mesher } from './geo';
 import { Entrances } from './entrances';
 import type { Court } from './ground';
@@ -38,7 +39,7 @@ export class Props {
     const add = (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh = true) => { const g = m instanceof Mesher ? m.build() : m, me = new THREE.Mesh(g, mat); me.castShadow = sh; me.receiveShadow = true; this.group.add(me); return me; };
     const inst = (g: THREE.BufferGeometry, mat: THREE.Material, ms: THREE.Matrix4[], sh = true) => { const im = new THREE.InstancedMesh(g, mat, Math.max(1, ms.length)); im.count = ms.length; ms.forEach((m, i) => im.setMatrixAt(i, m)); im.castShadow = sh; im.receiveShadow = true; im.frustumCulled = false; this.group.add(im); return im; };
     const RY = (x: number, y: number, z: number, r: number, s = 1) => new THREE.Matrix4().makeRotationY(r).scale(new THREE.Vector3(s, s, s)).setPosition(x, y, z);
-    const col = c.collider, free = (x: number, z: number) => { const s = c.groundSurface(x, z); return s === Surf.Grass || s === Surf.Forest; };
+    const col = c.collider, free = (x: number, z: number) => { if (onBridge(x, z, 1.6) || grade(lower,x,z) !== 0) return false; const s = c.groundSurface(x, z); return s === Surf.Grass || s === Surf.Forest; };
 
     // ------- 路灯：沿路两侧交替
     const used = new Set<string>(), lm: THREE.Matrix4[] = [];
@@ -54,9 +55,19 @@ export class Props {
         acc -= L;
       }
     }
+
+    // 坡道路灯跟随坡面落地，平面光斑只用于平路和桥下的平坦段。
+    const pools = lm.slice();
+    for (const [x,z] of approachLamps) lm.push(RY(x,grade(lower,x,z),z,0));
+    for (const x of LIGHT_ROWS) for (const z of LIGHT_Z) {
+      const glow = RY(x,grade(lower,x,z),z,0,.88);
+      // 两侧灯带下的铺装随横坡抬升，光斑也沿同一切面铺开。
+      glow.elements[1] = .88 * (grade(lower,x+.5,z) - grade(lower,x-.5,z));
+      pools.push(glow);
+    }
     const pole = new Mesher(); pole.box(0, 0, 0, 0.35, 0.26, 0.26); pole.box(0, 0, 0.35, 4.6, 0.11, 0.11); pole.box(0, 0, 4.6, 4.68, 0.5, 0.5); this.tile(pole.build(), metal, lm);
     const head = new Mesher(); head.box(0, 0, 4.18, 4.6, 0.3, 0.3); this.lampMat = new THREE.MeshStandardMaterial({ color: 0xf4efe2, emissive: 0xffd9a0, emissiveIntensity: 0, roughness: 0.4 }); inst(head.build(), this.lampMat, lm, false);
-    const pg = new THREE.PlaneGeometry(15, 15).rotateX(-Math.PI / 2).translate(0, 0.05, 0), pm = new THREE.MeshBasicMaterial({ map: T.glowTex(), color: 0xffc67c, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }); this.pool = inst(pg, pm, lm, false); this.pool.renderOrder = 3; this.pool.receiveShadow = false;
+    const pg = new THREE.PlaneGeometry(15, 15).rotateX(-Math.PI / 2).translate(0, 0.05, 0), pm = new THREE.MeshBasicMaterial({ map: T.glowTex(), color: 0xffc67c, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }); this.pool = inst(pg, pm, pools, false); this.pool.renderOrder = 3; this.pool.receiveShadow = false;
     for (let i = 0; i < 6; i++) { const l = new THREE.PointLight(0xffc988, 0, 22, 1.7); this.lights.push(l); this.group.add(l); }
 
     // ------- 长椅
@@ -238,21 +249,39 @@ export class Props {
     this.pool.visible = on > 0.01;
     this.signMat.emissiveIntensity = 0.05 + on * 0.48;
     if (on > 0) {
-      const near: [number, number, number, number?][] = [];
+      const near: [x: number, z: number, d2: number, height: number, range: number, strength: number][] = [];
       for (const [x, z] of this.lamps) {
         const d2 = (x - p.x) ** 2 + (z - p.z) ** 2;
-        if (d2 < 2600) near.push([x, z, d2]);
+        if (d2 < 2600) near.push([x, z, d2, 4.1, 22, 31 * (1 - d2 / 2600)]);
+      }
+      // 按玩家所在层分配既有的六个点光源，桥上、桥下不相互漏光。
+      if (p.x > -150 && p.x < 180 && p.z > -475 && p.z < -300) {
+        if (!underBridge(p.x,p.z) || p.y < SOFFIT) {
+          for (const [x,z] of approachLamps) {
+            const d2 = (x-p.x)**2 + (z-p.z)**2;
+            if (d2 < 900) near.push([x,z,d2,grade(lower,x,z)+4.1,22,34*(1-d2/900)]);
+          }
+          for (const x of LIGHT_ROWS) for (const z of LIGHT_Z) {
+            const d2 = (x-p.x)**2 + (z-p.z)**2;
+            if (d2 < 440) near.push([x,z,d2,SOFFIT-.55,13,26*(1-d2/440)]);
+          }
+        }
+        if (onBridge(p.x,p.z) && p.y > 0) for (const {x,y,z} of streetLights) {
+          const d2 = (x-p.x)**2 + (z-p.z)**2;
+          if (d2 < 1600) near.push([x,z,d2,y+7.1,26,88*(1-d2/1600)]);
+        }
       }
       for (const [x, z, y] of this.doorLights) {
         const d2 = (x - p.x) ** 2 + (z - p.z) ** 2 + (y - p.y) ** 2;
-        if (d2 < 400) near.push([x, z, d2, y]);
+        if (d2 < 400) near.push([x, z, d2, y, 7, 8.6 * (1 - d2 / 400)]);
       }
       near.sort((a, b) => a[2] - b[2]);
       this.lights.forEach((l, i) => {
         const n = near[i];
-        if (n) l.position.set(n[0], n[3] ?? 4.1, n[1]);
-        l.distance = n?.[3] ? 7 : 22;
-        l.intensity = !n ? 0 : n[3] ? on * 8.6 * (1 - n[2] / 400) : on * 31 * (1 - n[2] / 2600);
+        if (!n) { l.intensity = 0; return; }
+        l.position.set(n[0], n[3], n[1]);
+        l.distance = n[4];
+        l.intensity = on * n[5];
       });
     } else for (const l of this.lights) l.intensity = 0;
     for (const f of this.flags) {

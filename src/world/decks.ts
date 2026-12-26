@@ -56,7 +56,7 @@ export function buildDecks(c: Campus, night: { value: number }): THREE.Group {
   }
   const step = new Mesher().attr('aStep', 3);
   for (const s of c.stairs) {
-    const p = s.pts; let base = Math.min(...s.y); base = base < 0.1 ? 0 : base;
+    const p = s.pts, base = Math.min(...s.y);
     for (let i = 2; i < p.length; i += 2) {
       const ax = p[i - 2], az = p[i - 1], bx = p[i], bz = p[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 0.05) continue;
       const ya = s.y[i / 2 - 1], yb = s.y[i / 2], ux = (bx - ax) / L, uz = (bz - az) / L, nx = -uz, nz = ux, h = s.w / 2, n = stairCount(ya, yb), up = yb >= ya ? 1 : -1;

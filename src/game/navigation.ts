@@ -1,4 +1,5 @@
 import { pointInPoly, Surf, type Building, type Campus } from '../world/campus';
+import { DECK, grade, onBridge, underBridge, upper } from '../world/crossing';
 
 type Position = { x: number; y: number; z: number };
 type Point = [number, number, number];
@@ -114,13 +115,23 @@ function access(c: Campus, [x, y, z]: Point): Access {
   return alt >= 0 ? { node: alt } : { node, blocked: true };
 }
 
-/** 保留可走的自选落点，水面或被墙隔断的点吸附到最近路口。 */
-export function pinAt(campus: Campus, x: number, z: number): Destination | null {
+const underpass = { name: '挑战路（桥下）', y: 0 };
+const ringRoad = { name: '大学城中环西路（桥上）', y: DECK };
+/** 同一地点的上下两层优先选择玩家所在层，从校园其他地方出发默认走桥下。 */
+export function crossingAt(x: number, z: number, from?: Position) {
+  if (!onBridge(x, z)) return;
+  const upstairs = from && onBridge(from.x, from.z) && from.y >= grade(upper, from.x, from.z) - .5;
+  return underBridge(x, z) && !upstairs ? underpass : ringRoad;
+}
+
+/** 保留可走的自选落点，水面、桥墩或被墙隔断的点吸附到附近路口。 */
+export function pinAt(campus: Campus, x: number, z: number, from?: Position): Destination | null {
   const [x0, z0, x1, z1] = campus.bounds;
   if (x < x0 || x > x1 || z < z0 || z > z1) return null;
-  const y = campus.heightAt(x, z, campus.floor);
+  const crossing = crossingAt(x, z, from);
+  const y = campus.heightAt(x, z, crossing?.y ?? campus.floor);
   const surface = campus.surfaceAt(x, z, y);
-  const link = surface === Surf.Water || surface === Surf.Building
+  const link = surface === Surf.Water || surface === Surf.Building || (crossing && campus.collider.resolve({ x, z }, y, .3))
     ? { node: campus.nearestNode(x, z, y), blocked: true }
     : access(campus, [x, y, z]);
   if (link.node < 0) return null;
@@ -128,7 +139,7 @@ export function pinAt(campus: Campus, x: number, z: number): Destination | null 
     const g = campus.gn, i = link.node * 3;
     return { name: '附近道路', p: [g[i], g[i + 1], g[i + 2]] };
   }
-  return { name: '自选目的地', p: [x, y, z] };
+  return { name: crossing?.name ?? '自选目的地', p: [x, y, z] };
 }
 
 /** 大地图、HUD 和场景里的箭头使用同一条步行路线。 */

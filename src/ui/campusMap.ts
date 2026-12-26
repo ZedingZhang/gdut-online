@@ -1,4 +1,4 @@
-import { buildingAt, pinAt, routeMetres, walkRoute, type Destination, type MapPlace } from '../game/navigation';
+import { buildingAt, crossingAt, pinAt, routeMetres, walkRoute, type Destination, type MapPlace } from '../game/navigation';
 import type { Campus } from '../world/campus';
 import { listIcon, svgIcon } from './mapIcons';
 import { drawMap, MapView, type MapOrigin } from './mapView';
@@ -90,7 +90,7 @@ export function mountMap(root: HTMLElement, campus: Campus, base: HTMLCanvasElem
     const { x: a, y: b } = pointer, [x, z] = view.at(a, b), place = placeAt(a, b);
     cv.classList.toggle('over-place', !!place);
     aim.style.transform = `translate(${a}px,${b}px)`;
-    hoverName.textContent = place?.name ?? '';
+    hoverName.textContent = place?.name ?? crossingAt(x, z, origin)?.name ?? '';
     coords.textContent = `X ${Math.round(x)}　Z ${Math.round(z)}`;
   }
   function draw() {
@@ -210,7 +210,7 @@ export function mountMap(root: HTMLElement, campus: Campus, base: HTMLCanvasElem
     if (!click) return;
     // 连续滚轮、点击发生在同一帧时也要使用新视野的命中区域。
     if (frame) { cancelAnimationFrame(frame); draw(); }
-    const dest = placeAt(e.clientX, e.clientY) ?? pinAt(campus, ...view.at(e.clientX, e.clientY));
+    const dest = placeAt(e.clientX, e.clientY) ?? pinAt(campus, ...view.at(e.clientX, e.clientY), origin);
     if (!dest) { message('此处超出导航范围，请选择校园内的地点'); return; }
     choose(dest);
   };

@@ -1,6 +1,8 @@
-// 地面：铺装都在 y=0。建筑之后，从标线到草地只着色最上层，避免反复覆盖和远处闪面。
+// 地面：在立交处按道路层级分坡。建筑之后，从标线到草地只着色最上层，避免反复覆盖和远处闪面。
 import * as THREE from 'three';
 import type { Campus, Poly, Ring } from './campus';
+import { EAST, edgeZ, lower, upper, WEST } from './crossing';
+import { fitRoad } from './grading';
 import { Mesher } from './geo';
 import { spatialMesh } from './visibility';
 import * as T from '../engine/textures';
@@ -13,6 +15,8 @@ float gh(vec2 p){ p = mod(p, 1024.); vec3 q = fract(vec3(p.xyx) * .1031); q += d
 float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }
 float puddle(vec2 p){ return smoothstep(.48, .72, gn(p * .33) * .7 + gn(p * 1.1) * .3); }
 `;
+// 用与遮雨判定相同的桥缘界线，在桥口逐渐衰减积水与天光。
+const limits = (x: number) => `vec2(${edgeZ(x,1).toFixed(3)}, ${edgeZ(x,2).toFixed(3)})`;
 /** 地表材质：贴图 + 大尺度明暗斑驳 + 雨天湿润 */
 function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: number; uniforms: GroundUniforms; overlay?: boolean; ns?: number }): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ map: p.map, normalMap: p.normalMap ?? null, color: o.color ?? 0xffffff, roughness: o.rough ?? 0.95, metalness: 0 });
@@ -33,9 +37,15 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
         : `float gw = max(fwidth(vWP.x), fwidth(vWP.z)), dk = 1. - smoothstep(.003, .03, gw), sp = gn(vWP.xz * 61.) * .55 + gn(vWP.xz * 137.) * .45, stain = smoothstep(.42, .8, gn(vWP.xz * 1.7) * .5 + gn(vWP.xz * .37 + 9.) * .5);
         diffuseColor.rgb *= (1. + (sp - .5) * .34 * dk) * (1. - .16 * stain);`}
         diffuseColor.rgb *= 1. + (mac - .5) * 2. * ${mac};
-        diffuseColor.rgb *= mix(1., .62, uWet);`)
+        float roof = 0.;
+        if (vWP.y <= 0. && vWP.x > ${WEST}. && vWP.x < ${EAST}.) {
+          vec2 edge = vWP.x < 0. ? mix(${limits(0)}, ${limits(WEST)}, vWP.x / ${WEST}.)
+                                : mix(${limits(0)}, ${limits(EAST)}, vWP.x / ${EAST}.);
+          roof = smoothstep(-1., 5., min(vWP.z - edge.x, edge.y - vWP.z));
+        }
+        diffuseColor.rgb *= mix(1., .64, roof) * mix(1., .62, uWet * (1. - roof));`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        float pud = ${soft ? '0.' : 'uWet < .01 ? 0. : puddle(vWP.xz)'};
+        float pud = ${soft ? '0.' : 'uWet < .01 ? 0. : (1. - roof) * puddle(vWP.xz)'};
         roughnessFactor = mix(roughnessFactor, mix(${soft ? '.78' : '.42'}, .06, pud), uWet); diffuseColor.rgb *= 1. - .45 * pud * uWet;`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         normal = normalize(mix(normal, normalize((viewMatrix * vec4(0., 1., 0., 0.)).xyz), pud * uWet * .94));`);
@@ -58,7 +68,7 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
             ripple = d / max(.001, radius) * wave * weight;
             outgoingLight += vec3(.32, .38, .44) * weight * pud * uWet * (.05 + dot(outgoingLight, vec3(.333)));
           }
-          if (uMirror > .001 && dist < 75.) {
+          if (uMirror > .001 && dist < 75. && abs(vWP.y) < .01) {
             vec4 q = uMirrorVP * vec4(vWP.x, 2. * uMirrorY, vWP.z, 1.);
             vec2 uv = q.xy / max(.001, q.w);
             vec2 border = smoothstep(vec2(0.), vec2(.055), min(uv, 1. - uv));
@@ -117,14 +127,23 @@ export function buildGround(c: Campus, uniforms: GroundUniforms): { group: THREE
   const base = new Mesher(); for (const p of c.ground) base.flat(p, 0, 4);
   const far = 4200, bx0 = x0 - 160, bz0 = z0 - 160, bx1 = x1 + 160, bz1 = z1 + 160;
   for (const [a, b, d, e] of [[-far, -far, far, bz0], [-far, bz1, far, far], [-far, bz0, bx0, bz1], [bx1, bz0, far, bz1]]) base.flat([Float32Array.of(a, b, d, b, d, e, a, e)], 0, 4);
+  fitRoad(base, lower);
   add(base, S(T.grassTex(), { color: 0xdad6c4, macro: 0.3 }));
 
-  const areaMesh = (k: string, s: number) => { const m = new Mesher(); for (const a of c.areas) if (a.kind === k) for (const p of a.polys) m.flat(p, 0, s); return m; };
+  const areaMesh = (k: string, s: number) => { const m = new Mesher(); for (const a of c.areas) if (a.kind === k) for (const p of a.polys) m.flat(p, 0, s); fitRoad(m, lower); return m; };
   add(areaMesh('grass', 4), S(T.grassTex(), { color: 0xd2dcc0, macro: 0.22 }));
   add(areaMesh('forest', 5), S(T.forestTex(), { macro: 0.32 }));
 
   const kinds = (ks: string[]) => c.roads.filter((r) => ks.includes(r.kind));
-  const rib = (rs: typeof c.roads, extra: number, s: number) => { const m = new Mesher(); for (const r of rs) m.ribbon(r.pts, r.w + extra, 0, s); return m; };
+  const rib = (rs: typeof c.roads, extra: number, s: number) => {
+    const m = new Mesher();
+    for (const r of rs) {
+      const first = m.idx.length;
+      m.ribbon(r.pts, r.w + extra, 0, s);
+      fitRoad(m, r.bridge ? upper : lower, first);
+    }
+    return m;
+  };
   const curb = S(T.concreteTex(), { color: 0xc9c5bb, macro: 0.1 });
   const asphalt = S(T.asphaltTex(), { macro: 0.16, rough: 0.92 });
 
@@ -141,10 +160,14 @@ export function buildGround(c: Campus, uniforms: GroundUniforms): { group: THREE
   // 标线
   const white = new Mesher(), yellow = new Mesher();
   for (const r of cars) {
+    const wi = white.idx.length, yi = yellow.idx.length;
     if (r.kind === 'primary') { dashes(white, r.pts, 0.15, 4, 6); white.ribbon(lineOff(r.pts, r.w / 2 - 0.35), 0.14, 0, 1, false); yellow.ribbon(lineOff(r.pts, -(r.w / 2 - 0.35)), 0.14, 0, 1, false); }
     else if (r.kind === 'secondary') { yellow.ribbon(lineOff(r.pts, 0.12), 0.11, 0, 1, false); yellow.ribbon(lineOff(r.pts, -0.12), 0.11, 0, 1, false); }
     else if (r.kind === 'tertiary') dashes(yellow, r.pts, 0.13, 2.5, 4);
+    fitRoad(white, r.bridge ? upper : lower, wi);
+    fitRoad(yellow, r.bridge ? upper : lower, yi);
   }
+  const crossings = white.idx.length;
   for (const r of c.roads) if (r.crossing) { // 斑马线：条纹平行于车行方向
     const p = r.pts;
     for (let i = 2; i < p.length; i += 2) {
@@ -152,6 +175,7 @@ export function buildGround(c: Campus, uniforms: GroundUniforms): { group: THREE
       for (let t = 0.5; t < L - 0.2; t += 0.95) { const x = ax + ux * t, z = az + uz * t; white.ribbon(Float32Array.of(x - uz * 1.8, z + ux * 1.8, x + uz * 1.8, z - ux * 1.8), 0.46, 0, 1, false); }
     }
   }
+  fitRoad(white, lower, crossings);
   const paint = (col: number) => S(T.courtTex(), { color: col, macro: 0.1, rough: 0.7 });
   add(white, paint(0xe8e8e4)); add(yellow, paint(0xd9a92e));
 
