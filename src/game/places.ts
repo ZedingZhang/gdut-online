@@ -3,6 +3,7 @@ import type { Game, Settings } from './game';
 import type { Building, Door } from '../world/campus';
 import type { Bench } from '../world/props';
 import { Room, type RoomKind, type Seat } from '../interior/room';
+import { LEAF } from '../interior/eastDorm';
 import { Human, buildHumanGeometry, randomLook } from '../actors/humanoid';
 import { buildHumanShadow } from '../actors/figure';
 import { crowdLooks } from '../actors/crowd';
@@ -10,7 +11,7 @@ import { ACHIEVEMENTS, CANTEENS, CATS, COURSES, GOODS, MAJORS, QUESTIONS, SLOTS,
 import { DONE, QUESTS, enrolDesk, lookOf } from './quests';
 import { GameState, hhmm, weekOf, weekday, type ClassNow } from './state';
 import { el, esc } from '../ui/ui';
-import { clamp, makeRng, pick, shuffle } from '../util/math';
+import { clamp, dampAngle, makeRng, pick, shuffle, smooth } from '../util/math';
 
 const MATES = [{ name: '大鹏', seed: 101, look: { hairStyle: 0, top: 'tee', topCol: 0x35608f, bag: null, glasses: true, height: 1.04 } }, { name: '阿哲', seed: 113, look: { hairStyle: 1, top: 'hoodie', topCol: 0x5a5f86, bag: null, glasses: false, height: 1 } }, { name: '小马', seed: 127, look: { hairStyle: 0, top: 'tee', topCol: 0xe6b84d, bag: null, glasses: false, height: 0.99 } }] as const;
 const MATES_F = [{ name: '大鹏', seed: 101, look: { hairStyle: 3, top: 'tee', topCol: 0x35608f, bag: null, glasses: true, height: 0.96, slim: 0.92 } }, { name: '阿哲', seed: 113, look: { hairStyle: 2, top: 'hoodie', topCol: 0x5a5f86, bag: null, glasses: false, height: 0.93, slim: 0.92 } }, { name: '小马', seed: 127, look: { hairStyle: 4, top: 'tee', topCol: 0xe6b84d, bag: null, glasses: false, height: 0.94, slim: 0.92 } }] as const;
@@ -38,7 +39,23 @@ function staffLooks() { return (staffGeo ??= [0, 1, 2, 3, 4, 5].map((i) => { con
 export class Places {
   sitting: { seat: Seat; back: [number, number, number, number] } | null = null; private cls: ClassNow | null = null; private prof: Human | null = null; private tray: Food | null = null; private where = ''; private benchT = 0; private benching = false; private seedN = 1;
   constructor(private g: Game) {}
-  update(dt: number) { if (!this.benching) return; const s = this.g.s; this.benchT += dt; const h = (dt * 12) / 3600; s.add('energy', 34 * h); s.add('mood', 16 * h); if (this.benchT > 1) { this.g.ui.prompt('E', '起身　　T 快进 30 分钟'); if (this.g.input.hit('KeyE') || this.g.input.axis().some((v) => v !== 0)) this.stand(); else if (this.g.input.hit('KeyT')) void this.g.skipTo(s.d.hour + 0.5, 'rest', '发了会儿呆').then(() => s.add('energy', 6)); } }
+  update(dt: number) {
+    const g = this.g, access = g.room?.access;
+    if (access) {
+      const p = g.player, arrived = access.stepDoor(dt, p.pos), t = access.pushProgress;
+      // 停步开门时转向门扇。贴门时缩短手臂行程，移动时立即交还朝向控制。
+      p.human.doorReach = 0;
+      if (t > 0 && p.grounded && Math.abs(p.speed) < .3) {
+        const dz = p.pos.z - LEAF.z;
+        p.yaw = dampAngle(p.yaw, Math.atan2(-p.pos.x, -dz), 14, dt);
+        p.human.doorReach = smooth(0, .23, t) * (1 - smooth(.48, .91, t)) * clamp((dz - .035) / .6);
+        p.sync();
+      }
+      if (arrived && (g.questStep('enrol') === 2 || g.questStep('parcel') === 1)) {
+        void g.exec(() => this.arrived());
+      }
+    }
+    if (!this.benching) return; const s = this.g.s; this.benchT += dt; const h = (dt * 12) / 3600; s.add('energy', 34 * h); s.add('mood', 16 * h); if (this.benchT > 1) { this.g.ui.prompt('E', '起身　　T 快进 30 分钟'); if (this.g.input.hit('KeyE') || this.g.input.axis().some((v) => v !== 0)) this.stand(); else if (this.g.input.hit('KeyT')) void this.g.skipTo(s.d.hour + 0.5, 'rest', '发了会儿呆').then(() => s.add('energy', 6)); } }
 
   // ---------------------------------------------------------------- 门口
   door(b: Building, d: Door): { label: string; run: () => Promise<void> } | null {
@@ -106,7 +123,12 @@ export class Places {
     const h = k + 1; if (s.d.energy < 12) { g.ui.toast('太困了，一个字也看不进去', 'bad'); return; } const f = clamp(0.4 + Math.min(s.d.energy, s.d.sat, s.d.mood) / 80, 0.4, 1.2), gain = Math.round(5 * h * f * rate * 10) / 10; await g.skipTo(s.d.hour + h, 'study', '沙沙沙，沙沙沙'); s.xp('know', gain); g.ui.toast(`自习 ${h} 小时：学识 +${gain}${f < 0.75 ? '（状态不佳，效率打折）' : ''}`, 'good');
   }
   async roomAct(act: string) {
-    const g = this.g, s = g.s; if (act === 'exit' || act === 'back') { if (g.lesson.here && g.lesson.st) { await g.lesson.slip(act === 'exit'); return; } if (this.cls && s.d.hour < this.cls.end && !s.marked(this.cls)) { if (!(await g.ui.confirm('现在离开？', '还没开始听课。上课半小时内没有回来，这节课会按缺勤记录。', '离开', '留下'))) return; } this.cls = null; this.tray = null; await g.exitRoom(); return; }
+    const g = this.g, s = g.s;
+    if (act==='door416') {
+      if (g.room?.access?.unlock(g.player.pos)) g.audio.open();
+      return;
+    }
+    if (act === 'exit' || act === 'back') { if (g.lesson.here && g.lesson.st) { await g.lesson.slip(act === 'exit'); return; } if (this.cls && s.d.hour < this.cls.end && !s.marked(this.cls)) { if (!(await g.ui.confirm('现在离开？', '还没开始听课。上课半小时内没有回来，这节课会按缺勤记录。', '离开', '留下'))) return; } this.cls = null; this.tray = null; await g.exitRoom(); return; }
     if (act === 'order') return this.order(); if (act === 'sleep') return this.sleep(); if (act === 'desk') return this.desk(); if (act.startsWith('mate')) return this.mate(Number(act[4]));
     if (act === 'balcony') { await g.ui.talk('', [s.d.hour > 18.5 || s.d.hour < 6 ? '对面楼的灯一盏一盏亮着，有人在楼下喊室友的名字。' : '晾衣杆上的 T 恤被风吹得鼓起来，远处传来球场的哨声。']); s.add('mood', 2); return; }
     if (act === 'librarian') { const k = await g.ui.talk('图书管理员', ['小声一点哦。有什么可以帮你？'], [{ text: '有什么好书推荐？' }, { text: '几点闭馆？' }, { text: '没事，谢谢' }]); if (k === 0) await g.ui.talk('图书管理员', [pick(['最近借得最多的是专业教材，期末前根本抢不到。早点借。', '机械类在 TH 架，计算机在 TP 架，别放错位置。', '累了就去东边窗户那里看看湖，眼睛要休息。'])]); if (k === 1) await g.ui.talk('图书管理员', ['晚上十点半。闭馆音乐响了就要收拾东西了。']); return; }
@@ -151,6 +173,11 @@ export class Places {
         r.spots.push({ x: seat.x*.65, z: seat.z, r: .66, label: `和${m.name}聊天`, act: `mate${i}` });
       });
     });
+    if (g.room?.access) g.ui.toast('穿过门厅右转，走楼梯上四楼，找 416 号宿舍');
+    else await this.arrived();
+  }
+  private async arrived() {
+    const g=this.g;
     if (g.questStep('enrol') === 2) { await g.ui.talk('大鹏', ['新室友来啦！我是大鹏，那边打游戏的是阿哲，看书的是小马。', `你叫${g.s.d.name}对吧？靠阳台左边那张床是你的。`, '放下东西先去吃饭！饭堂过了十二点半就只剩青菜了。']); g.advance('enrol'); }
     else if (g.questStep('parcel') === 1) { await g.ui.talk('大鹏', ['我的键盘！义父受我一拜！', '跑腿费转你了，奶茶钱也算在里面。']); g.advance('parcel'); }
   }

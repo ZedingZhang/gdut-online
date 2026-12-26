@@ -7,7 +7,9 @@ import * as T from '../engine/textures';
 import { makeRng, pick, type Rng } from '../util/math';
 import { buildDormRoom } from './dorm';
 import { ART_SIZE, dormArt, type DormCard } from './dormArt';
-import { dressDorm } from './dormView';
+import { dressDorm, dressLevels } from './dormView';
+import { EastDorm } from './eastDorm';
+import { drawSigns, SIGN_SIZE } from './dormSigns';
 import { ceilingUnits, courtyard, deskAndStool, textbook } from './classroom';
 import { classMural, hallMural, ledClock, notices, slide } from './classart';
 
@@ -55,18 +57,25 @@ const grainTex = (strength = 1) => {
 const blobTex = () => canvasTex(64, 64, (g) => { const k = g.createRadialGradient(32, 32, 4, 32, 32, 32); k.addColorStop(0, 'rgba(0,0,0,.55)'); k.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = k; g.fillRect(0, 0, 64, 64); });
 
 export class Room implements Space {
-  scene = new THREE.Scene(); collider = new Collider(); seats: Seat[] = []; spots: RoomSpot[] = []; spawn = { x: 0, z: 0, yaw: 0 }; bed: Seat | null = null; teacher: { x: number; y: number; z: number; rot: number } | null = null; staff: { x: number; z: number; rot: number }[] = []; me: Seat | null = null; /** 后门：进来时站的位置 */ back: { x: number; z: number; yaw: number } | null = null; /** 教室里前后走动的过道 */ aisle: number[] = []; /** 每排座位两端能站人的 x；排间太窄，起身时直接走到这里 */ ends: number[] = [];
-  private steps: { z0: number; z1: number; y: number }[] = []; private kit = new Kit(this.collider); private sun = new THREE.DirectionalLight(0xfff0d8, 2.4); private hemi = new THREE.HemisphereLight(0xffffff, 0xd2cec6, 1.5); private lamps: THREE.MeshStandardMaterial; private windowMat: THREE.MeshBasicMaterial; private blobs: THREE.Matrix4[] = []; private fans: THREE.Object3D[] = []; private screen: THREE.Mesh | null = null; private r: Rng;
+  readonly access?: EastDorm;
+  readonly collider: Collider;
+  private kit: Kit;
+  scene = new THREE.Scene(); seats: Seat[] = []; spots: RoomSpot[] = []; spawn: {x:number; y?:number; z:number; yaw:number} = { x: 0, z: 0, yaw: 0 }; bed: Seat | null = null; teacher: { x: number; y: number; z: number; rot: number } | null = null; staff: { x: number; z: number; rot: number }[] = []; me: Seat | null = null; /** 后门：进来时站的位置 */ back: { x: number; z: number; yaw: number } | null = null; /** 教室里前后走动的过道 */ aisle: number[] = []; /** 每排座位两端能站人的 x；排间太窄，起身时直接走到这里 */ ends: number[] = [];
+  private steps: { z0: number; z1: number; y: number }[] = []; private sun = new THREE.DirectionalLight(0xfff0d8, 2.4); private hemi = new THREE.HemisphereLight(0xffffff, 0xd2cec6, 1.5); private lamps: THREE.MeshStandardMaterial; private windowMat: THREE.MeshBasicMaterial; private blobs: THREE.Matrix4[] = []; private fans: THREE.Object3D[] = []; private screen: THREE.Mesh | null = null; private r: Rng;
   maxCam = 4.2; /** 黑板宽度 */ boardW = 5.6; private clock: THREE.Mesh | null = null; private clockMin = -1; private slides: THREE.Mesh[] = []; private slideKey = ''; private dayMats: { m: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial; c: THREE.Color; night: number; day: number }[] = [];
 
   constructor(readonly kind: RoomKind, readonly title: string, readonly H = 3.5, seed = 1, card?: DormCard) {
+    if (kind==='dorm' && title.startsWith('东区五栋')) this.access=new EastDorm();
+    this.collider=this.access ?? new Collider();
+    this.kit=new Kit(this.collider);
     this.r = makeRng(seed); const s = this.scene; s.background = new THREE.Color(0x20242a); s.add(this.hemi, this.sun, this.sun.target);
     this.lamps = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6e6, emissiveIntensity: 1.6 }); this.windowMat = new THREE.MeshBasicMaterial({ color: 0xbfe0ff });
     const sh = this.sun.shadow; this.sun.castShadow = true; sh.mapSize.set(2048, 2048); sh.bias = -0.0006; sh.normalBias = 0.03; const c = sh.camera; c.left = c.bottom = -17; c.right = c.top = 17; c.near = 1; c.far = 60;
     c.layers.enable(NEAR_SHADOW);
     ({ class: () => this.classroom(false), hall: () => this.classroom(true), library: () => this.library(), canteen: () => this.canteen(), dorm: () => this.dorm(card) })[kind]();
     if (this.lightPanels.count) s.add(new THREE.Mesh(this.lightPanels.build(),this.lamps));
-    s.add(this.kit.mesh()); const bt = new THREE.MeshBasicMaterial({ map: blobTex(), transparent: true, depthWrite: false, opacity: 0.55 }), im = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), bt, Math.max(1, this.blobs.length)); im.count = this.blobs.length; this.blobs.forEach((m, i) => im.setMatrixAt(i, m)); im.frustumCulled = false; im.renderOrder = 1; s.add(im);
+    const interior = this.dormView?.bedroom ?? s;
+    interior.add(this.kit.mesh()); const bt = new THREE.MeshBasicMaterial({ map: blobTex(), transparent: true, depthWrite: false, opacity: 0.55 }), im = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), bt, Math.max(1, this.blobs.length)); im.count = this.blobs.length; this.blobs.forEach((m, i) => im.setMatrixAt(i, m)); im.frustumCulled = false; im.renderOrder = 1; interior.add(im);
   }
   private blob(x: number, z: number, sx: number, sz: number, y = 0) { this.blobs.push(new THREE.Matrix4().makeScale(sx, 1, sz).setPosition(x, y + 0.012, z)); }
 
@@ -205,8 +214,10 @@ export class Room implements Space {
 
   // ---------------------------------------------------------------- 宿舍（上床下桌）
   private dormView?: ReturnType<typeof dressDorm>;
+  private levelView?: ReturnType<typeof dressLevels>;
+  get residentsVisible() { return this.dormView?.bedroom.visible ?? true; }
   private dorm(card?: DormCard) {
-    const room=buildDormRoom(this.kit,this.H,this.title.startsWith('东区'),this.r,this.lightPanels);
+    const room=buildDormRoom(this.kit,this.H,this.access,this.r,this.lightPanels);
     this.spawn=room.spawn; this.seats=room.seats; this.me=room.me; this.bed=room.bed; this.spots=room.spots;
     this.maxCam=2.65;
     this.fan(0,0,0xe1e3de,.324);
@@ -221,6 +232,11 @@ export class Room implements Space {
     const art=canvasTex(ART_SIZE,ART_SIZE,g=>dormArt(g,this.title,card));
     this.dormView=dressDorm(this.scene,room.p,room.floor,grainTex(.215),art,
       this.windowMat.color,this.sun,this.hemi,this.lamps);
+    this.dormView.bedroom.add(...this.fans);
+    if (this.access && room.levels) {
+      this.levelView=dressLevels(this.scene,this.access,room.levels,canvasTex(SIGN_SIZE,SIGN_SIZE,drawSigns),
+        this.lamps,this.sun,this.dormView);
+    }
   }
 
   // ---------------------------------------------------------------- Space 接口
@@ -231,15 +247,28 @@ export class Room implements Space {
   }
   /** 墙上的电子钟，按游戏时间走 */
   private setClock(hour: number) { const min = Math.floor(hour * 60 + 1e-6); if (!this.clock || min === this.clockMin) return; this.clockMin = min; const t = (this.clock.material as THREE.MeshStandardMaterial).map!; ledClock((t.image as HTMLCanvasElement).getContext('2d')!, 384, 144, min); t.needsUpdate = true; }
-  heightAt(x: number, z: number): number { void x; for (const s of this.steps) if (z >= s.z0 && z < s.z1) return s.y; return 0; }
-  ceilingAt(): number { return this.H; }
+  heightAt(x: number, z: number, y=0, treads=false): number {
+    if (this.access) return this.access.heightAt(x,z,y,treads);
+    for (const s of this.steps) if (z >= s.z0 && z < s.z1) return s.y;
+    return 0;
+  }
+  flightAt(x: number, z: number, y: number) { return this.access?.flightAt(x,z,y); }
+  cameraGrade(x:number, z:number, y:number, yaw:number) {
+    const f=this.flightAt(x,z,y);
+    if(!f) return 0;
+    const u=(x-f.ax)/f.dx;
+    const a=Math.max(0, Math.min(1, 1+Math.min(u,1-u)*f.length/.54));
+    return Math.sin(yaw)*f.rise/f.dx*a;
+  }
+  ceilingAt(x=0, z=0, y=0) { return this.access?.ceilingAt(x,z,y) ?? this.H; }
   surfaceAt(): Surf { return Surf.Building; }
   /** 日夜随外面的时间变化 */
-  update(dt: number, hour: number, night: number, env: THREE.Texture | null, sky: THREE.Color, overcast: number, reflectFrom?: THREE.Camera) {
+  update(dt: number, hour: number, night: number, env: THREE.Texture | null, sky: THREE.Color, overcast: number, viewer: THREE.Vector3, reflectFrom?: THREE.Camera) {
     this.setClock(hour);
     this.scene.environment = env; this.scene.environmentIntensity = 0.25; const day = 1 - night;
     this.windowMat.color.copy(sky).multiplyScalar(0.35 + day * 1.25); this.sun.intensity = day * 2.6 * (1 - overcast * 0.8); this.hemi.intensity = 1.15 + day * 0.65; this.lamps.emissiveIntensity = 1.2 + night * 0.9; for (const q of this.dayMats) { const v = q.night + (q.day - q.night) * day; if (q.m instanceof THREE.MeshStandardMaterial) q.m.emissive.copy(q.c).multiplyScalar(v); else q.m.color.copy(q.c).multiplyScalar(v); } for (const f of this.fans) f.rotation.y += dt * 9;
     this.dormView?.update(dt,hour,day,overcast,reflectFrom);
+    this.levelView?.(viewer,day);
     if (this.leaves) {
       // 在本地房间坐标里将日照方向转向窗墙，随课表时间移动斜影。阴天保留天光。
       const elevation = Math.max(0,Math.sin((hour-6)*Math.PI/12));

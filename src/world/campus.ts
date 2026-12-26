@@ -157,6 +157,8 @@ export interface Space {
   doorsNear?(x: number, z: number): readonly Door[] | undefined;
   heightAt(x: number, z: number, yRef: number, treads?: boolean): number;
   flightAt?(x: number, z: number, y: number): Flight | undefined;
+  /** 狭窄楼梯随视线方向调整相机俯仰，不修改玩家设置的滚轮距离。 */
+  cameraGrade?(x: number, z: number, y: number, yaw: number): number;
   ceilingAt(x: number, z: number, y: number): number;
   surfaceAt(x: number, z: number, y: number): Surf;
 }

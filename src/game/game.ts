@@ -118,7 +118,11 @@ export class Game {
   pay(v: number, what: string): boolean { if (v > 0 && this.s.d.money < v) { this.ui.toast('校园卡余额不足', 'bad'); this.audio.bad(); return false; } this.s.d.money = Math.round((this.s.d.money - v) * 10) / 10; this.audio.coin(); this.ui.toast(`${what}：${v > 0 ? '−' : '+'}¥${Math.abs(v)}`); return true; }
   /** 同学发来微信：弹出通知，并存进手机 */
   vx(from: string, texts: string[]) { const d = this.s.d, L = (d.vx ??= []); for (const text of texts) L.push({ day: d.day, hour: d.hour, from, text }); while (L.length > 40) L.shift(); this.ui.message(from, texts); }
-  refreshCarry() { this.parcel.visible = this.questStep('parcel') === 1; this.card.visible = this.questStep('card') === 0; }
+  refreshCarry() {
+    this.parcel.visible = this.questStep('parcel') === 1;
+    this.card.visible = this.questStep('card') === 0;
+    if (this.room) this.player.human.hold = this.parcel.visible ? 2 : 0;
+  }
 
   // ---------------------------------------------------------------- 时间
   /** 推进 h 小时，处理途中错过的课 */
@@ -134,8 +138,49 @@ export class Game {
   private async collapse(text: string) { if (this.doing) return; this.doing = true; this.play.stop(); await this.ui.fade(text, async () => { this.leaveRoom(true); this.player.setRiding(false); const d = this.campus.building('校医院').doors[0]; this.player.place(d.x + d.nx * 1.8, d.y, d.z + d.nz * 1.8, Math.atan2(d.nx, d.nz)); this.cam.face(this.player.yaw, this.player); await this.skipHours(3, 'rest'); this.s.d.energy = Math.max(this.s.d.energy, 45); this.s.d.sat = Math.max(this.s.d.sat, 35); this.s.add('mood', -12); this.repopulate(); }, 1200); this.pay(Math.min(20, this.s.d.money), '校医院葡萄糖'); await this.ui.talk('校医', ['醒啦？低血糖加疲劳，被同学扶过来的。', '年轻也不能这么熬，按时吃饭，按时睡觉。']); this.doing = false; }
 
   // ---------------------------------------------------------------- 进出房间
-  enterRoom(r: Room, door: Door, at: { x: number; z: number; yaw: number } = r.spawn) { const bp = { x: door.x + door.nx * 2, z: door.z + door.nz * 2 }; this.campus.collider.resolve(bp, door.y, 0.35); this.back = { x: bp.x, y: door.y, z: bp.z, yaw: Math.atan2(door.nx, door.nz) }; this.leaveRoom(false); this.player.setRiding(false); this.room = r; r.scene.add(this.player.human.group); this.player.space = r; this.umb.visible = false; this.player.human.hold = this.parcel.visible ? 2 : 0; const sp = { x: at.x, z: at.z }; r.collider.resolve(sp, 0, 0.35); this.player.place(sp.x, r.heightAt(sp.x, sp.z), sp.z, at.yaw); this.cam.pitch = 0.18; this.cam.face(at.yaw, this.player, 1.8); }
-  leaveRoom(restore: boolean) { const r = this.room; if (!r) return; this.room = null; this.lesson.leave(); this.places.sitting = null; for (const h of this.roomPeople) { r.scene.remove(h.group); h.mesh.skeleton.dispose(); } this.roomPeople = []; this.world.scene.add(this.player.human.group); this.player.space = this.campus; this.player.human.action = 'move'; this.player.frozen = false; r.dispose(); if (restore && this.back) { const b = this.back; this.player.place(b.x, b.y, b.z, b.yaw); this.cam.pitch = 0.16; this.cam.face(b.yaw, this.player); } this.back = null; }
+  enterRoom(r: Room, door: Door, at: { x: number; y?: number; z: number; yaw: number } = r.spawn) {
+    const bp = { x: door.x + door.nx * 2, z: door.z + door.nz * 2 };
+    this.campus.collider.resolve(bp, door.y, .35);
+    this.back = { x: bp.x, y: door.y, z: bp.z, yaw: Math.atan2(door.nx, door.nz) };
+    this.leaveRoom(false);
+    this.player.setRiding(false);
+    this.room = r;
+    r.scene.add(this.player.human.group);
+    if (r.access) r.scene.add(this.contact);
+    this.player.space = r;
+    this.umb.visible = false;
+    this.player.human.hold = this.parcel.visible ? 2 : 0;
+    const sp = { x: at.x, z: at.z }, y = r.heightAt(sp.x,sp.z,at.y ?? 0);
+    r.collider.resolve(sp, y, .35);
+    this.player.place(sp.x, r.heightAt(sp.x,sp.z,y), sp.z, at.yaw);
+    this.cam.pitch = .18;
+    this.cam.face(at.yaw, this.player, 1.8);
+  }
+  leaveRoom(restore: boolean) {
+    const r = this.room;
+    if (!r) return;
+    this.room = null;
+    this.lesson.leave();
+    this.places.sitting = null;
+    for (const h of this.roomPeople) {
+      r.scene.remove(h.group);
+      h.mesh.skeleton.dispose();
+    }
+    this.roomPeople = [];
+    this.world.scene.add(this.player.human.group);
+    if (r.access) this.world.scene.add(this.contact);
+    this.player.space = this.campus;
+    this.player.human.action = 'move';
+    this.player.frozen = false;
+    r.dispose();
+    if (restore && this.back) {
+      const b = this.back;
+      this.player.place(b.x, b.y, b.z, b.yaw);
+      this.cam.pitch = .16;
+      this.cam.face(b.yaw, this.player);
+    }
+    this.back = null;
+  }
   async exitRoom() { await this.ui.fade('', () => { this.leaveRoom(true); this.repopulate(); }); }
 
   // ---------------------------------------------------------------- 导航
@@ -190,7 +235,13 @@ export class Game {
   dismount() { this.player.setRiding(false); this.ui.toast('已锁车'); }
   private async petCat(c: { def: CatDef; cat: Cat }) { const h = this.player.human, g = c.cat.group.position; this.player.yaw = Math.atan2(g.x - this.player.pos.x, g.z - this.player.pos.z); this.player.frozen = true; h.action = 'pet'; c.cat.happy = 4; this.audio.meow(); await this.ui.wait(1700); this.s.add('mood', 6); const fed = (this.s.d.bag.catfood ?? 0) > 0; if (fed) { this.s.d.bag.catfood--; this.s.add('mood', 6); this.ui.toast('喂了一根猫条，它蹭了蹭你'); } await this.ui.wait(700); this.player.frozen = false; h.action = 'move'; if (!this.s.d.cats.includes(c.def.id)) { this.s.d.cats.push(c.def.id); this.ui.banner(c.def.name, c.def.line); this.s.xp('social', 3); if (this.s.d.cats.length >= CATS.length) this.achieve('cats'); this.save(); } }
   private roomActs(): Act[] {
-    const r = this.room!, p = this.player.pos, out: Act[] = []; for (const s of r.spots) { const d = Math.hypot(s.x - p.x, s.z - p.z); if (d < s.r) out.push({ d, label: s.act === 'back' && this.lesson.st && this.lesson.here ? '从后门溜走' : s.label, run: () => this.places.roomAct(s.act) }); } const seat = this.places.seatNear(p.x, p.z); if (seat) out.push({ d: Math.hypot(seat.x - p.x, seat.z - p.z) + 0.15, label: this.places.seatLabel(), run: () => this.places.sit(seat) }); return out;
+    const r = this.room!, p = this.player.pos, out: Act[] = [];
+    for (const s of r.spots) {
+      if (r.access && !r.access.active(s,p)) continue;
+      const d = Math.hypot(s.x - p.x, s.z - p.z);
+      if (d < s.r) out.push({ d, label: s.act === 'back' && this.lesson.st && this.lesson.here ? '从后门溜走' : s.label, run: () => this.places.roomAct(s.act) });
+    }
+    const seat = this.places.seatNear(p.x, p.z); if (seat) out.push({ d: Math.hypot(seat.x - p.x, seat.z - p.z) + 0.15, label: this.places.seatLabel(), run: () => this.places.sit(seat) }); return out;
   }
   async exec(run: () => void | Promise<void>) { this.doing = true; this.ui.prompt(null); try { await run(); } catch (e) { console.error(e); this.ui.toast('这个操作出错了，已取消', 'bad'); this.player.frozen = false; } this.doing = false; }
 
@@ -231,7 +282,11 @@ export class Game {
     const len = t && this.outdoors ? routeMetres(this.player.pos, this.ahead) : 0;
     const left = this.lesson.left, cls = this.lesson.cls; this.ui.countdown(left > 0 && cls ? { left, where: `赶回 ${cls.place} ${cls.room}${this.outdoors ? ` · ${Math.round(len)} 米` : ''}` } : null); const dist = t ? (this.outdoors ? `${Math.round(len)} 米` : '') : '';
     this.ui.hud({ time: hhmm(d.hour), date: `${d.day ? `第 ${weekOf(d.day)} 周 ` : ''}${d.day ? WEEKDAYS[weekday(d.day)] : '报到日'} · ${W}`, next, quest: st ? { title: questOf(id).title, step: st.text(this), dist: t && t.name === questOf(id).title ? dist : '' } : null, sat: d.sat, energy: d.energy, mood: d.mood, money: d.money, stamina: this.player.stamina, exhausted: this.player.exhausted, keys: this.idle > 7 || !d.enrolled ? '<kbd>WASD</kbd>移动<kbd>Shift</kbd>跑<kbd>M</kbd>地图<kbd>Tab</kbd>手机<kbd>F</kbd>相机<kbd>Esc</kbd>菜单' : '<kbd>M</kbd>地图<kbd>Tab</kbd>手机<kbd>F</kbd>相机' });
-    if (this.outdoors) this.ui.minimap(this.player.pos.x, this.player.pos.z, this.cam.yaw, this.player.yaw, this.marks(), this.ahead, t ? `${t.name}　${dist.replace(' ', '\u00a0')}` : this.whereAmI()); else this.ui.minimap(this.back!.x, this.back!.z, this.cam.yaw, this.player.yaw, this.marks(), [], this.room!.title);
+    const {pos,yaw}=this.player;
+    if (this.room?.access) this.ui.dormMap(this.room.access,pos,this.cam.yaw,yaw);
+    else if (this.room) this.ui.minimap(this.back!.x,this.back!.z,this.cam.yaw,yaw,this.marks(),[],this.room.title);
+    else this.ui.minimap(pos.x,pos.z,this.cam.yaw,yaw,this.marks(),this.ahead,
+      t ? `${t.name}　${dist.replace(' ', '\u00a0')}` : this.whereAmI());
   }
   private whereAmI() { const p = this.player.pos; let best = '大学城校区', bd = 55; for (const b of this.campus.buildings) if (b.campus) { const d = Math.hypot(Math.max(b.box[0] - p.x, 0, p.x - b.box[2]), Math.max(b.box[1] - p.z, 0, p.z - b.box[3])); if (d < bd) { bd = d; best = b.name + '附近'; } } return best; }
 
@@ -289,7 +344,7 @@ export class Game {
     const wet = mesh.visible && p.grounded && !this.sheltered ? sky.wet.uWet.value : 0;
     this.splashes.update(this.time, wet, sky.night, p.riding);
     if (!mesh.visible) return;
-    const floor = this.campus.heightAt(p.pos.x, p.pos.z, p.pos.y);
+    const floor = p.space.heightAt(p.pos.x, p.pos.z, p.pos.y);
     const air = clamp(p.pos.y - floor);
     mesh.material.opacity = 0.55 * (1 - air);
     const scale = h.group.scale.y;
@@ -297,7 +352,7 @@ export class Game {
       const pos = p.riding ? h.group.localToWorld(this.foot.set(0, 0, AXLES[i]))
         : h.bones[i ? B.footR : B.footL].localToWorld(this.foot.set(0, -0.07, 0.056));
       // 贴住鞋底中心，抬脚时缩小接触区域，落地时自然恢复。
-      const support = this.campus.heightAt(pos.x, pos.z, floor, true);
+      const support = p.space.heightAt(pos.x, pos.z, floor, true);
       const weight = p.riding ? 1 : 1 - 0.74 * smooth(0.01, 0.34, (pos.y - support - air) / scale);
       this.contactSize.set(p.riding ? 0.52 : 0.61, 1, p.riding ? 0.93 : 0.8).multiplyScalar(scale * weight * (1 + air));
       pos.y = support + 0.012;
@@ -317,9 +372,13 @@ export class Game {
       w.sky.update(hour, dt, this.time, cam.position, p, true);
       const u = w.sky.mat.uniforms;
       const sky = (u.uMid.value as THREE.Color).clone().lerp(u.uHor.value as THREE.Color, .5);
-      this.room.update(dt, hour, w.sky.night, w.scene.environment, sky, w.sky.weather === 'sunny' ? 0 : .7,
+      this.room.update(dt, hour, w.sky.night, w.scene.environment, sky, w.sky.weather === 'sunny' ? 0 : .7, p,
         QUALITY[this.engine.quality].reflect ? cam : undefined);
-      for (const h of this.roomPeople) h.update(dt, h.pace);
+      for (const h of this.roomPeople) {
+        if (this.room.access) h.group.visible = this.room.residentsVisible;
+        if (h.group.visible) h.update(dt, h.pace);
+      }
+      if (this.room.access) this.contactShadows();
       this.engine.render(this.room.scene, 1, w.sky.night * .4);
     } else {
       if (w.update(dt, this.time, hour, focus, this.sheltered) && this.running) this.audio.honk(); const rain = w.sky.rain > 0.4, day = this.s?.d.day ?? 0;

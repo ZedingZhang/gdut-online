@@ -5,7 +5,9 @@ import { PIPE, railRadius, RAIL_BARS } from '../world/dorms';
 import type { Rng } from '../util/math';
 import type { Kit, RoomSpot, Seat } from './room';
 import { DormParts, loft } from './dormFurniture';
-import { gallery } from './dormGallery';
+import { atrium, westGallery } from './dormGallery';
+import { type EastDorm, LEAF, LOBBY } from './eastDorm';
+import { buildLevels } from './dormLevels';
 import { print } from './dormArt';
 
 const half=1.86, entrance=2.9, partition=-2.7, edge=-4.68;
@@ -20,7 +22,7 @@ function shell(p:DormParts, H:number) {
   const floor = new Mesher();
   floor.box(0,.1,-.06,0,half*2,entrance-partition,0,2.24);
   floor.box(0,(edge+partition)/2,-.06,0,half*2,partition-edge,0,1.32);
-  k.col.addLine(Float32Array.of(-half,entrance,-half,edge,half,edge,half,entrance),-1,H+2);
+  k.col.addLine(Float32Array.of(-half,entrance,-half,edge,half,edge,half,entrance),0,H);
   for (const s of [-1,1]) {
     k.box(s*(half+.07),.1,0,H,.14,entrance-partition,plaster);
     k.box(s*(half-.006),.1,0,.1,.012,entrance-partition,0xc2b9ab);
@@ -243,7 +245,8 @@ function railing(p:DormParts,H:number) {
       [x-.2,2.278,-4.26],[x+.2,2.278,-4.26],[x,2.377,-4.26]);
 }
 
-export function buildDormRoom(k:Kit,H:number,east:boolean,rng:Rng,lights:Mesher) {
+export function buildDormRoom(k:Kit,H:number,access:EastDorm | undefined,rng:Rng,lights:Mesher) {
+  const east=!!access;
   const p=new DormParts(k,lights,rng);
   const floor=shell(p,H);
   balconyDoor(p,H);
@@ -268,13 +271,20 @@ export function buildDormRoom(k:Kit,H:number,east:boolean,rng:Rng,lights:Mesher)
   }
   const me=seats[1]; me.taken=true;
   const bed:Seat={ x:-1.35, y:1.852, z:-1.08, rot:0, h:0 };
-  const spawn={ x:0,z:.172,yaw:Math.PI };
+  const spawn=access?.spawn ?? { x:0,y:0,z:.172,yaw:Math.PI };
   const spots:RoomSpot[]=[
-    {x:0,z:entrance-.496,r:.882,label:'直接下楼出门',act:'exit'},
     {x:-.494,z:-.336,r:.643,label:'爬上床睡觉',act:'sleep'},
     {x:me.x*.58,z:me.z,r:.68,label:'坐到书桌前',act:'desk'},
     {x:-.114,z:edge+.52,r:.668,label:'在阳台吹风',act:'balcony'},
   ];
-  gallery(p,floor,H,spots,east);
-  return {p,floor,spawn,seats,me,bed,spots};
+  atrium(p,east);
+  if (access) {
+    spots.push({x:LOBBY.x,z:LOBBY.door+.12,r:1.35,label:'离开东区五栋',act:'exit'},
+      {x:0,z:LEAF.z,r:1.48,label:'打开 416 宿舍门',act:'door416'});
+  } else {
+    spots.push({x:0,z:entrance-.496,r:.882,label:'直接下楼出门',act:'exit'});
+    westGallery(p,floor,H,spots);
+  }
+  const levels=access ? buildLevels(access) : undefined;
+  return {p,floor,spawn,seats,me,bed,spots,levels};
 }

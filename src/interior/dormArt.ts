@@ -15,10 +15,14 @@ export type Print = typeof prints[number];
 
 export function print(m: Mesher, id: Print, x: number, y: number, z: number, w: number, h: number, yaw: number) {
   const index=prints.indexOf(id), u=index%columns, v=columns-1-Math.floor(index/columns), pad=.008;
+  decal(m,x,y,z,w,h,yaw,[(u+pad)/columns,(v+pad)/columns,(u+1-pad)/columns,(v+1-pad)/columns]);
+}
+
+export function decal(m: Mesher, x: number, y: number, z: number, w: number, h: number, yaw: number,
+    uv: [number,number,number,number]) {
   const nx=Math.sin(yaw), nz=Math.cos(yaw);
   const at=(a:number,b:number)=>[x+a*nz*w/2,y+b*h/2,z-a*nx*w/2];
-  m.quad(at(-1,-1),at(1,-1),at(1,1),at(-1,1),[nx,0,nz],
-    [(u+pad)/columns,(v+pad)/columns,(u+1-pad)/columns,(v+1-pad)/columns]);
+  m.quad(at(-1,-1),at(1,-1),at(1,1),at(-1,1),[nx,0,nz],uv);
 }
 
 export function dormArt(g: CanvasRenderingContext2D, room: string, card?: DormCard) {

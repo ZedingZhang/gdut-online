@@ -17,8 +17,15 @@ const { librarySides, libraryColumns } = await load('libraryPlan');
 const { campusPaving } = await load('paving');
 const { buildStadium, centralStand } = await load('stadium');
 const { RunningLoop, track, sprintLines } = await load('track');
-const { Kit } = (await runnerImport('./src/interior/room.ts')).module;
+const { Player, FollowCam } = (await runnerImport('./src/actors/player.ts')).module;
+const { DEFAULT_LOOK } = (await runnerImport('./src/game/start.ts')).module;
+const { Game } = (await runnerImport('./src/game/game.ts')).module;
+const { Places } = (await runnerImport('./src/game/places.ts')).module;
+const { Kit, Room } = (await runnerImport('./src/interior/room.ts')).module;
 const { buildDormRoom } = (await runnerImport('./src/interior/dorm.ts')).module;
+const { EastDorm, LEAF, LOBBY, STAIRS, floorFlights, floorY } = (await runnerImport('./src/interior/eastDorm.ts')).module;
+const { dormRoute } = (await runnerImport('./src/ui/dormMap.ts')).module;
+const { roomDoor } = (await runnerImport('./src/interior/dormLevels.ts')).module;
 const { makeRng } = (await runnerImport('./src/util/math.ts')).module;
 
 const campus = new Campus();
@@ -138,6 +145,39 @@ test('挑战路彩色车道、单车图标与路口标线贴合桥下坡面', ()
       const [x,y,z] = m.pos.slice(3*i,3*i+3);
       near(y,grade(lower,x,z));
     }
+  }
+});
+
+test('贴着 416 门框开门后可走进宿舍，领取快递奖励时放下双手，出门再进不重复交付', async()=>{
+  const {r,player,input}=eastWalk(), p=player.pos;
+  const handed=[];
+  let parcel=1;
+  const g={
+    player, room:r, parcel:{}, card:{}, s:{d:{}}, audio:{open(){}}, ui:{talk:async()=>{}},
+    questStep:id=>id==='parcel'?parcel:undefined, exec:fn=>fn(),
+    advance:id=>{handed.push(id); parcel=99; Game.prototype.refreshCarry.call(g);},
+  };
+  const places=g.places=new Places(g);
+  Game.prototype.refreshCarry.call(g);
+  assert.equal(player.human.hold,2);
+  for(const x of [-.6,.59]) {
+    player.place(x,0,4.1,Math.PI);
+    for(let i=0;i<24;i++) player.update(1/24,input,Math.PI);
+    assert.ok(p.z>LEAF.z+.29);
+    await places.roomAct('door416');
+    for(let i=0;i<56 && p.z>1.35;i++) {
+      player.update(1/24,input,Math.PI);
+      places.update(1/24);
+      if(p.z>=LEAF.z) assert.equal(g.parcel.visible,x<0);
+    }
+    await Promise.resolve();
+    assert.ok(p.z<=1.35);
+    assert.deepEqual(handed,['parcel']);
+    assert.equal(g.parcel.visible,false);
+    assert.equal(player.human.hold,0);
+    r.access.stepDoor(.016,{x:0,y:0,z:4});
+    r.access.stepDoor(.52,{x:0,y:0,z:4});
+    near(r.access.angle,0);
   }
 });
 
@@ -279,8 +319,9 @@ test('对面人行道低画质仍可见阳台衣物和外机，转身后剔除',
 });
 
 function dormRoom(east=true) {
-  const collider=new Collider();
-  return { collider, ...buildDormRoom(new Kit(collider),3.1,east,makeRng(19),new Mesher()) };
+  const access=east?new EastDorm():undefined;
+  const collider=access ?? new Collider();
+  return { collider, ...buildDormRoom(new Kit(collider),3.1,access,makeRng(19),new Mesher()) };
 }
 
 test('416 四套床桌均可就坐，主角位于从门口看向阳台时的左手边', () => {
@@ -290,15 +331,17 @@ test('416 四套床桌均可就坐，主角位于从门口看向阳台时的左�
     assert.equal(new Set(seats.map(s=>s.x+','+s.z)).size,4);
     assert.deepEqual(seats.filter(s=>s.taken),[me]);
     assert.ok(me.x<0 && bed.x<me.x && bed.z<0 && me.z<0);
-    near(Math.cos(spawn.yaw),-1);
-    assert.equal(collider.resolve({...spawn},0,.35),false);
+    near(Math.cos(spawn.yaw),east?1:-1);
+    near(spawn.y,east?floorY(1):0);
+    assert.equal(collider.resolve({...spawn},spawn.y,.35),false);
     for(const s of seats) {
       assert.equal(collider.resolve({...s},0,.3),false,'坐下后不应被桌板或椅背推走');
       assert.ok(Math.sin(s.rot)*s.x>0);
     }
-    for(const [act,x,z] of [['desk',-.24,me.z],['sleep',-.33,-.36],['balcony',0,-4.12],['exit',0,2.36],['exit',-12,4.08]]) {
-      assert.equal(collider.resolve({x,z},0,.3),false);
-      const active=spots.filter(s=>Math.hypot(s.x-x,s.z-z)<s.r);
+    const doors=east?[['door416',0,LEAF.z+1],['exit',LOBBY.x,LOBBY.door+.85,floorY(1)]]:[['exit',0,2.36],['exit',-12,4.08]];
+    for(const [act,x,z,y=0] of [['desk',-.24,me.z],['sleep',-.33,-.36],['balcony',0,-4.12],...doors]) {
+      assert.equal(collider.resolve({x,z},y,.3),false);
+      const active=spots.filter(s=>Math.hypot(s.x-x,s.z-z)<s.r && (!east || collider.active(s,{x,y,z})));
       assert.deepEqual(active.map(s=>s.act),[act]);
     }
     assert.ok(!spots.some(s=>Math.hypot(s.x-spawn.x,s.z-spawn.z)<s.r));
@@ -310,6 +353,9 @@ test('416 四套床桌均可就坐，主角位于从门口看向阳台时的左�
 
 test('东五从外廊到生活阳台、长池及冲凉房双向通行，挡住窗台、立柱和两侧护栏', () => {
   const {collider}=dormRoom();
+  const outside={x:0,z:4.02,y:0};
+  assert.ok(collider.unlock(outside));
+  collider.stepDoor(.5,outside);
   const path=[[-12,4.02],[8.38,4.02],[0,4.02],[0,-4.19],[-.64,-4.19],[-.64,-3.47],[1.44,-3.47]];
   const walk=(route)=>{
     for(let j=1;j<route.length;j++) {
@@ -332,11 +378,189 @@ test('东五从外廊到生活阳台、长池及冲凉房双向通行，挡住�
 });
 
 test('宿舍各批次的索引、法线、顶点色和贴图坐标有效', () => {
-  const { p, floor }=dormRoom();
-  for (const m of [p.k.m,p.steel,p.wood,p.cloth,p.lights,p.tubes,p.tiles,p.glass,p.atrium,p.paper,p.screens,floor]) {
+  const { p, floor, levels }=dormRoom();
+  const shell=levels.flatMap(s=>[s.m,s.tiles,s.signs,s.lights]);
+  for (const m of [...shell,levels[0].glass,roomDoor(),p.k.m,p.steel,p.wood,p.cloth,p.lights,p.tubes,p.tiles,p.glass,p.atrium,p.paper,p.screens,floor]) {
     const geo=m.build();
     validate(geo);
     geo.dispose();
   }
-  for (const m of [p.paper,p.screens]) assert.ok(m.uv.every(v=>v>=0 && v<=1));
+  for (const m of [p.paper,p.screens,...levels.map(s=>s.signs)]) assert.ok(m.uv.every(v=>v>=0 && v<=1));
+});
+function eastWalk() {
+  const plan=dormRoom();
+  // 跳过需要浏览器画布的材质创建，保留真实的 Room、Player 与碰撞实现。
+  const r=Object.assign(Object.create(Room.prototype),plan,{kind:'dorm',access:plan.collider,H:3.1});
+  const player=new Player(r,DEFAULT_LOOK);
+  const input={enabled:true,axis:()=>[0,1],keys:new Set(),hit:()=>false,dx:0,dy:0,sensitivity:1,wheel:0};
+  const {x,y,z,yaw}=r.spawn;
+  player.place(x,y,z,yaw);
+  return {r,player,input};
+}
+
+test('侧身停在 416 外时转身推门，开门动作结束后收手并留在原处', async () => {
+  const {r,player}=eastWalk();
+  const places=new Places({room:r,player,audio:{open(){}}});
+  player.place(0,0,4,Math.PI/2);
+  const at=player.pos.clone();
+  await places.roomAct('door416');
+  for(let i=0;i<10;i++) places.update(1/60);
+  assert.ok(player.human.doorReach>.9 && !r.access.open);
+  for(let i=10;i<30;i++) places.update(1/60);
+  assert.ok(Math.cos(player.yaw)<-.98 && r.access.open);
+  assert.ok(at.equals(player.pos));
+  assert.equal(player.human.doorReach,0);
+  assert.equal(r.access.returning,false);
+});
+
+test('经过四楼外廊和转向 416 时，扶栏端点与立柱不会引起镜头跳变',()=>{
+  const {player,input}=eastWalk();
+  const cam=new PerspectiveCamera(58,16/9,.08,60), follow=new FollowCam(cam);
+  for(const fps of [24,30,60,120]){
+    for(const [x,z,yaw] of [[-13.53,4.1,0],[0,3.96,Math.PI/2]]){
+      player.place(x,0,z,yaw);
+      follow.snap(); follow.pitch=.193;
+      const frames=Math.round(.68*fps);
+      for(let i=0;i<=frames;i++){
+        const t=i/frames, before=cam.position.clone();
+        follow.yaw=yaw+Math.PI/2*t*t*(3-2*t);
+        follow.update(1/fps,input,player,2.65);
+        if(i) assert.ok(cam.position.distanceTo(before)<Math.max(.24,12/fps),'转角镜头跳变 '+[x,z,fps,i]);
+      }
+    }
+  }
+  player.place(-11,0,4.08,Math.PI/2);
+  follow.snap(); follow.yaw=Math.PI/2;
+  for(let i=0;i<76;i++){
+    const before=cam.position.clone();
+    player.update(1/30,input,follow.yaw);
+    follow.update(1/30,input,player,2.65);
+    if(i) assert.ok(cam.position.distanceTo(before)<.24,'直行镜头跳变 '+player.pos.toArray());
+  }
+});
+
+test('刷卡后从一楼走到四楼，416 门锁拦住人和视线，进寝室才报到，原路步行下楼', async () => {
+  const {r,player,input}=eastWalk(), p=player.pos, col=r.access;
+  const events=[];
+  const g={
+    player, room:r, audio:{open(){}}, ui:{talk:async()=>events.push('talk')}, s:{d:{name:'新生'}},
+    questStep:id=>id==='enrol'?2:undefined, advance:id=>events.push(id), exec:fn=>fn(),
+  };
+  const places=g.places=new Places(g), acts=()=>Game.prototype.roomActs.call(g);
+  const tick=yaw=>{
+    const last=p.y;
+    player.update(1/60,input,yaw);
+    places.update(1/60);
+    assert.ok(player.grounded && Math.abs(last-p.y)<.09,'意外跳层 '+p.toArray());
+  };
+  function walk(x,z) {
+    for(let i=0;i<600;i++) {
+      if(Math.hypot(x-p.x,z-p.z)<.105) {
+        input.enabled=false; tick(0); input.enabled=true;
+        return;
+      }
+      tick(Math.atan2(x-p.x,z-p.z));
+    }
+    assert.fail('通道被挡 '+p.toArray()+' → '+[x,z]);
+  }
+
+  const guide=label=>assert.equal(dormRoute(col,p).label,label);
+  guide('↑ 4F');
+  assert.equal(r.spots.filter(s=>s.act==='exit').length,1);
+  assert.deepEqual(acts(),[]);
+  near(p.y,floorY(1));
+  walk(LOBBY.x,4.26);
+  walk(-13.52,4.26);
+  for(let n=2;n<=4;n++) {
+    walk(-18.42,4.26); near(p.y,floorY(n)-1.65);
+    walk(-18.42,2.62); walk(-13.52,2.62); near(p.y,floorY(n));
+    walk(-13.52,4.26);
+    guide(n===4?'416':'↑ 4F');
+    assert.deepEqual(acts(),[]);
+  }
+  walk(0,4.10);
+  for(let i=0;i<80;i++) tick(Math.PI);
+  near(p.z,LEAF.z+.3);
+  assert.ok(col.ray(0,1.5,4,0,1.5,2)<1);
+  assert.deepEqual(acts().map(s=>s.label),['打开 416 宿舍门']);
+  const at=p.clone();
+  await acts()[0].run();
+  assert.ok(at.equals(p));
+  for(let i=0;i<14;i++) tick(Math.PI);
+  assert.ok(col.angle>0 && col.angle<Math.PI/2);
+  near(p.z,LEAF.z+.3);
+  assert.deepEqual(events,[]);
+  walk(0,-1.13);
+  await Promise.resolve();
+  assert.deepEqual(events,['talk','enrol']);
+  assert.equal(col.ray(0,1.5,4,0,1.5,2),1);
+  assert.ok(acts().some(s=>s.label==='坐到书桌前'));
+  walk(0,4.1);
+  walk(-13.52,4.26);
+  near(col.angle,0);
+  guide('↓ 1F');
+  for(let n=3;n>=1;n--) {
+    walk(-13.52,2.62); walk(-18.42,2.62);
+    walk(-18.42,4.26); walk(-13.52,4.26);
+    near(p.y,floorY(n));
+  }
+  walk(LOBBY.x,4.26); walk(LOBBY.x,LOBBY.door+.86);
+  guide('出口');
+  assert.deepEqual(acts().map(s=>s.label),['离开东区五栋']);
+  assert.deepEqual(events,['talk','enrol']);
+});
+
+test('东五各层分别采样脚下踏步，平台不能抄近路穿过中间扶栏，其他楼层没有 416 互动',()=>{
+  const {collider:col,spots}=dormRoom();
+  for(let n=1;n<=7;n++) {
+    const y=floorY(n);
+    for(const x of [-12,-6,0,5.9]) assert.equal(col.resolve({x,z:4.05},y,.3),false);
+    if(n!==4) {
+      assert.ok(!col.unlock({x:0,y,z:4.02}));
+      for(const s of spots.filter(s=>s.act!=='exit')) assert.equal(col.active(s,{x:s.x,y,z:s.z}),false);
+    }
+    if(n===7) continue;
+    for(const f of floorFlights(n)) {
+      for(let i=0;i<f.steps;i++) {
+        const u=(i+.5)/f.steps, x=f.ax+u*f.dx, z=f.az;
+        const level=f.start+u*f.rise;
+        near(col.heightAt(x,z,level),level);
+        near(col.heightAt(x,z,level,true),f.start+(i+1)*f.rise/f.steps);
+        near(col.flightAt(x,z,level).start,f.start);
+        assert.ok(col.resolve({x,z:STAIRS.mid+.17},level+.82,.3));
+      }
+    }
+  }
+  assert.ok(col.resolve({x:STAIRS.start+.1,z:2.62},floorY(1),.3));
+  assert.ok(col.resolve({x:STAIRS.start+.1,z:4.26},floorY(7),.3));
+});
+
+test('折返梯跑跳下楼不会吸到上层或穿进斜顶，跟随镜头上下行均留出肩后视野',()=>{
+  const {r,player,input}=eastWalk();
+  const cam=new PerspectiveCamera(58,16/9,.08,60), follow=new FollowCam(cam);
+  for(const f of floorFlights(3)) {
+    for(const dir of [-1,1]) {
+      const yaw=Math.sign(f.dx)*dir*Math.PI/2;
+      player.place(f.ax+f.dx*.5,f.start+f.rise*.5,f.az,yaw);
+      follow.snap(); follow.yaw=yaw; follow.pitch=.18;
+      follow.update(1/60,input,player,2.65);
+      assert.ok(Math.abs(cam.position.x-player.pos.x)>1.5,'镜头应留在人物身后');
+      assert.ok(cam.position.y<r.ceilingAt(cam.position.x,cam.position.z,player.pos.y)-.1);
+    }
+    for(const fps of [24,60]) {
+      const yaw=-Math.sign(f.dx)*Math.PI/2;
+      player.place(f.ax+f.dx,f.start+f.rise,f.az,yaw);
+      input.keys.add('ShiftLeft');
+      player.speed=6.3;
+      for(let i=0;i<fps;i++) {
+        input.hit=k=>k==='Space' && i===0;
+        player.update(1/fps,input,yaw);
+        const {x,y}=player.pos;
+        const ground=f.start+Math.max(0,Math.min(1,(x-f.ax)/f.dx))*f.rise;
+        assert.ok(y>=ground-.01 && y+1.8<=ground+3.11);
+      }
+      assert.ok(player.grounded);
+      near(player.pos.y,f.start);
+    }
+  }
 });

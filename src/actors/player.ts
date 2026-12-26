@@ -195,9 +195,13 @@ export class Player {
       this.airT += dt;
       this.pos.y += (this.vy - GRAVITY * dt * 0.5) * dt;
       this.vy -= GRAVITY * dt;
-      if (this.vy > 0) {
+      // 顺着楼梯向下跑跳时，斜顶下降的速度可能快过处于下落阶段的角色。
+      if (this.vy > 0 || space.flightAt?.(p.x, p.z, ground)) {
         const limit = space.ceilingAt(p.x, p.z, ground) - 1.8 * this.human.group.scale.y;
-        if (this.pos.y > limit) { this.pos.y = Math.max(ground, limit); this.vy = 0; }
+        if (this.pos.y > limit) {
+          this.pos.y = Math.max(ground, limit);
+          this.vy = Math.min(this.vy, 0);
+        }
       }
       if (this.pos.y <= ground && this.vy <= 0) {
         this.pos.y = ground; this.grounded = true;
@@ -218,6 +222,8 @@ export class FollowCam {
   private focus = new THREE.Vector3();
   private partner?: THREE.Object3D;
   private framing = 0;
+  private grade = 0;
+  private lastYaw = 0;
   private offset = 0;
   yaw = 0; pitch = 0.2; dist = 4.6; private cd = 4.6; private f = new THREE.Vector3(); private init = false; shoulder = 0.35; fov = 58; idle = 0;
   constructor(readonly cam: THREE.PerspectiveCamera) {}
@@ -263,6 +269,13 @@ export class FollowCam {
       this.focus.y = lerp(this.focus.y, eyes - .267, w);
       if (this.framing === 0) this.partner = undefined;
     }
+    // 室内折返梯上相机跟着坡度抬头或俯视，给背后更高的踏步和头顶的斜板留空间。
+    const grade = p.space.cameraGrade?.(p.pos.x, p.pos.z, p.pos.y, yaw) ?? 0;
+    this.grade = this.init ? damp(this.grade, grade, 10, dt) : grade;
+    if (Math.abs(this.grade) > .001) {
+      pitch = clamp(pitch - Math.atan(this.grade) * .48, -.72, 1.25);
+      dist = Math.min(dist, lerp(maxDist, 2.06, clamp(Math.abs(this.grade) * 2)));
+    }
     const sx = -Math.cos(yaw) * shoulder, sz = Math.sin(yaw) * shoulder;
     const cp = Math.cos(pitch), dx = -Math.sin(yaw) * cp, dy = Math.sin(pitch), dz = -Math.cos(yaw) * cp;
     const f = this.f.lerp(this.focus, k), X = f.x + sx, Z = f.z + sz;
@@ -277,6 +290,22 @@ export class FollowCam {
       const t = wall.ray(x, f.y, z, x + dx * dist, f.y + dy * dist, z + dz * dist);
       if (t < 1) want = Math.min(want, Math.max(0.12, t * dist - 0.18));
     }
+    // 预判转角处的扶栏和门框。只探测转向一侧的近裁面边缘，
+    // 预判到的遮挡让镜头逐渐靠近，当前视线上的硬限制仍立即生效。
+    if (maxDist <= 3 && this.init && want > .75 && dt > 0) {
+      const step = clamp(wrapPi(yaw - this.lastYaw) * .06 / dt, -.135, .135);
+      if (Math.abs(step) > .006) {
+        const offset = shoulder * .8 + Math.sign(step) * edge;
+        const limit = Math.max(.75, this.cd - 6.2 * dt);
+        for (let i = 1; i <= 5 && want > limit; i++) {
+          const a = yaw + step * i, sin = Math.sin(a), cos = Math.cos(a);
+          const x = f.x - cos * offset, z = f.z + sin * offset;
+          const t = wall.ray(x, f.y, z, x - sin * cp * dist, f.y + dy * dist, z - cos * cp * dist);
+          if (t < 1) want = Math.min(want, Math.max(limit, t * dist - .18 + .084 * i));
+        }
+      }
+    }
+    this.lastYaw = yaw;
     // 快速进入桥下时，平滑后的观察点还在桥外。大俯角也要按角色当前的位置限高。
     if (dy > .01) {
       const ceil = Math.min(p.space.ceilingAt(p.pos.x, p.pos.z, p.pos.y),

@@ -6,6 +6,8 @@ import { MAP_S, drawCampusMap, toMap } from './map';
 import { mountMap, type MapOptions } from './campusMap';
 import type { MapPlace } from '../game/navigation';
 import { drawIcon } from './mapIcons';
+import { drawDormMap } from './dormMap';
+import type { DormPosition, EastDorm } from '../interior/eastDorm';
 
 export const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = ''): HTMLElementTagNameMap[K] { const e = document.createElement(tag); if (cls) e.className = cls; if (html) e.innerHTML = html; return e; }
@@ -68,6 +70,11 @@ export class UI {
   private note: HTMLElement | null = null;
   message(from: string, texts: string[]) { this.note?.remove(); const e = (this.note = this.overlay('vx', `<header><i>${esc(from[0])}</i><b>${esc(from)}</b><small>微信 · 刚刚</small></header>`)); texts.forEach((t, i) => setTimeout(() => { const p = el('p'); p.textContent = t; e.append(p); if (i) this.audio.click(); }, i * 1100)); setTimeout(() => { e.classList.add('gone'); setTimeout(() => e.remove(), 400); }, 6500 + texts.length * 1400); }
   overlay(cls: string, html: string): HTMLElement { const e = el('div', cls, html); this.root.insertBefore(e, this.fadeEl); return e; }
+
+  dormMap(access:EastDorm,p:DormPosition,camYaw:number,yaw:number) {
+    this.q['mini div'].textContent=access.location(p);
+    drawDormMap(this.mini.getContext('2d')!,access,p,camYaw,yaw);
+  }
 
   /** 朝镜头方向旋转的小地图 */
   minimap(x: number, z: number, camYaw: number, yaw: number, marks: MapMark[], route: [number, number, number][], label: string) {

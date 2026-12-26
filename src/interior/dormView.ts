@@ -10,8 +10,10 @@ import { PIPE, RAIL_BARS } from '../world/dorms';
 import { lerp, makeRng, smooth } from '../util/math';
 import { MIRROR } from './dorm';
 import type { DormParts } from './dormFurniture';
+import { type EastDorm, END, floorNumber, floorY, HOME, LEAF, LEFT, LEVEL, LOBBY, ROOF, STAIRS, TURN } from './eastDorm';
+import { type buildLevels, roomDoor } from './dormLevels';
 
-function outlook(scene: THREE.Scene) {
+function outlook(scene: THREE.Group) {
   const rand=makeRng(416), wall=new ColoredMesher(), lit=new ColoredMesher();
   const z=-23, ground=-10.11, span=17*BAY;
   wall.color(0x668056).box(0,-14,ground-.2,ground,200,50);
@@ -52,10 +54,10 @@ function outlook(scene: THREE.Scene) {
   for(let i=0;i<trees.count;i++) {
     const scale=1.1+rand()*.633;
     trees.setMatrixAt(i,new THREE.Matrix4().makeRotationY(rand()*6)
-      .scale(new THREE.Vector3(scale,scale,scale)).setPosition((i-4)*5.1-1.35,ground,i%2?-17.4:-10.5));
+      .scale(new THREE.Vector3(scale,scale,scale)).setPosition(i===4?.89:(i-4)*5.1-1.35,ground,i%2?-17.4:-10.5));
   }
   scene.add(trees);
-  return {building,windows,leaves};
+  return {building,windows,leaves,trees};
 }
 
 function washstandMirror() {
@@ -86,10 +88,12 @@ function washstandMirror() {
 
 export function dressDorm(scene:THREE.Scene, p:DormParts, floor:Mesher, wood:THREE.Texture, art:THREE.Texture,
     sky:THREE.Color, sun:THREE.DirectionalLight, hemi:THREE.HemisphereLight, lamps:THREE.MeshStandardMaterial) {
+  const bedroom=new THREE.Group();
+  scene.add(bedroom);
   const add = (m:Mesher, material:THREE.Material, cast=true) => {
     const mesh=new THREE.Mesh(m.build(),material);
     mesh.castShadow=cast; mesh.receiveShadow=true;
-    scene.add(mesh);
+    bedroom.add(mesh);
   };
   const tiles=tileTex();
   add(floor,new THREE.MeshStandardMaterial({...tiles,roughness:.38}),false);
@@ -103,14 +107,16 @@ export function dressDorm(scene:THREE.Scene, p:DormParts, floor:Mesher, wood:THR
   const tubes=new THREE.MeshBasicMaterial();
   add(p.tubes,tubes,false);
   scene.background=sky;
-  const {building,windows,leaves}=outlook(scene);
+  const exterior=new THREE.Group();
+  scene.add(exterior);
+  const {building,windows,leaves,trees}=outlook(exterior);
   const courtyard=new THREE.MeshBasicMaterial({vertexColors:true});
   scene.add(new THREE.Mesh(p.atrium.build(),courtyard));
   const laundry=new THREE.Mesh(facadeTrim('shirts').translate(-1.38,-2.52,-.68),
     new THREE.MeshStandardMaterial({color:0xb9d1e5,vertexColors:true,roughness:.92}));
   laundry.position.set(-.946,2.482,-4.251); laundry.scale.setScalar(.78);
   laundry.receiveShadow=laundry.castShadow=true;
-  scene.add(laundry);
+  bedroom.add(laundry);
 
   const inside=new THREE.PointLight(0xfff1d9,3.5,5), fill=new THREE.PointLight(0xe6f3ff,3.5,5);
   scene.add(inside,fill);
@@ -154,5 +160,69 @@ export function dressDorm(scene:THREE.Scene, p:DormParts, floor:Mesher, wood:THR
     mirror.geometry.dispose();
     mirror.dispose();
   };
-  return { update, dispose };
+  return { update, dispose, bedroom, exterior, trees, inside, fill, hemi };
+}
+
+export function dressLevels(scene:THREE.Scene, access:EastDorm, levels:ReturnType<typeof buildLevels>,
+    atlas:THREE.Texture, lamps:THREE.Material, sun:THREE.DirectionalLight, room:ReturnType<typeof dressDorm>) {
+  const painted=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.71});
+  const tiles=new THREE.MeshStandardMaterial({...tileTex(),roughness:.45});
+  const sign=new THREE.MeshBasicMaterial({map:atlas});
+  const floors=levels.map(({m,tiles:t,signs,lights,glass})=>{
+    const group=new THREE.Group();
+    for(const [parts,material] of [[m,painted],[t,tiles]] as const) {
+      const mesh=new THREE.Mesh(parts.build(),material);
+      mesh.castShadow=mesh.receiveShadow=true;
+      group.add(mesh);
+    }
+    group.add(new THREE.Mesh(signs.build(),sign), new THREE.Mesh(lights.build(),lamps));
+    if(glass.count) group.add(new THREE.Mesh(glass.build(),new THREE.MeshStandardMaterial({
+      color:0x7cacc0,roughness:.17,transparent:true,opacity:.31,depthWrite:false,
+    })));
+    scene.add(group);
+    return group;
+  });
+  const leaf=new THREE.Mesh(roomDoor().build(),painted);
+  leaf.position.set(LEAF.x,0,LEAF.z);
+  leaf.castShadow=leaf.receiveShadow=true;
+  scene.add(leaf);
+  const {bedroom,inside,fill,hemi,trees}=room;
+  // 天井内的树与窗外对楼共用几何和材质，只增加一次实例绘制。
+  const garden=new THREE.InstancedMesh(trees.geometry,trees.material,3);
+  for (let i=0;i<3;i++) {
+    const size=[.59,.68,.54][i];
+    garden.setMatrixAt(i,new THREE.Matrix4().makeRotationY(i*2.13)
+      .scale(new THREE.Vector3(size,size*1.12,size)).setPosition(LOBBY.x+(i-1)*7,-9.49,8.53));
+  }
+  scene.add(garden);
+  const stairsLight=new THREE.Vector3(), passageLight=new THREE.Vector3();
+  return (p:THREE.Vector3, day:number) => {
+    const n=floorNumber(p.y);
+    for(let i=0;i<floors.length;i++) floors[i].visible=Math.abs(n-i-1)<=1;
+    leaf.rotation.y=access.angle;
+    leaf.visible=n===HOME;
+    // 门关闭时，墙后的床桌、阳台、对楼和室友都不需要提交绘制。
+    bedroom.visible=n===HOME && (access.angle>0 || access.inRoom(p));
+    room.exterior.visible=n===1 || bedroom.visible;
+    sign.color.setScalar(.75+.25*day);
+    // 复用卧室的两盏点光。半层转换在相距最远的平台完成，开门时平滑过渡到室内灯。
+    const publicArea=1-smooth(0,Math.PI/2,access.angle)*(1-smooth(.65,LEAF.z+.46,p.z));
+    const y=floorY(n), x=Math.max(LEFT,Math.min(p.x,0));
+    sun.position.x+=x*publicArea; sun.position.y+=p.y*publicArea;
+    sun.target.position.set(x*publicArea,1+p.y*publicArea,lerp(-.74,3,publicArea));
+    const half=floorY(Math.min(ROOF-1,Math.max(1,Math.floor(p.y/LEVEL)+HOME)))+LEVEL/2;
+    const approach=1-smooth(LEFT-1,LEFT+2,p.x);
+    const landingX=(STAIRS.start+LEFT)/2;
+    const windowX=(TURN+END)/2;
+    // 把点光留在最近的廊灯附近，避免角色走动时整条走道突然变亮或熄灭。
+    const corridorX=p.x+Math.sin(p.x*Math.PI/BAY)*.7;
+    passageLight.set(lerp(corridorX,landingX,approach),y+2.59,lerp(4,STAIRS.mid,approach));
+    const towardStairs=1-smooth(LEFT-.5,LOBBY.x,p.x);
+    stairsLight.set(lerp(LOBBY.x,windowX,towardStairs),lerp(y,half,towardStairs)+2.58,lerp(-.66,STAIRS.mid,towardStairs));
+    inside.position.lerp(passageLight,publicArea);
+    fill.position.lerp(stairsLight,publicArea);
+    inside.intensity=lerp(inside.intensity,4.8-day*1.54,publicArea);
+    fill.intensity=lerp(fill.intensity,5.7-day*1.82,publicArea);
+    hemi.intensity=lerp(hemi.intensity,1.07+day*.13,publicArea);
+  };
 }

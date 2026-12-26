@@ -16,14 +16,14 @@ export const QUESTS: Quest[] = [
   { id: 'enrol', title: '新生报到', brief: '拖着行李站在工大广场，大学生活从今天开始。', steps: [
     { text: () => '和正门的志愿者学姐聊聊', at: npc('senior') },
     { text: () => '到行政楼办理报到', at: (g) => door(g, '行政楼') },
-    { text: (g) => `去${g.s.d.dorm}放行李`, at: (g) => door(g, g.s.d.dorm) },
+    { text: (g) => g.room?.access ? '到四楼 416 放行李' : `去${g.s.d.dorm}放行李`, at: (g) => door(g, g.s.d.dorm) },
     { text: () => '去饭堂吃大学第一顿饭', at: (g) => door(g, g.s.d.dorm.startsWith('西') ? '广工西三食堂' : '第二饭堂') },
     { text: () => '按 F 举起相机，给图书馆拍张照', at: () => [175, 0, 20], when: (g) => g.s.d.spots.includes('library') },
     { text: () => '回宿舍睡觉，明天有早八', at: (g) => door(g, g.s.d.dorm) },
   ], done: (g) => { g.pay(-120, '新生助学礼包'); g.s.add('mood', 15); g.achieve('enrol'); g.startQuest('first'); } },
   { id: 'first', title: '第一节课', brief: '周一 8:30，高等数学，教学一号楼 312。', steps: [{ text: () => '准时到教学一号楼上高等数学', at: (g) => door(g, '教学一号楼'), when: (g) => g.s.d.marks.length > 0 }], done: (g) => { const m = g.s.d.marks[0]; if (m && m.status !== 'absent') { g.s.xp('know', 6); g.ui.toast('你已经会看课表了。手机（Tab）里有整周安排', 'good'); } else g.ui.toast('第一节课就这么错过了……看看手机里的课表吧', 'bad'); } },
   { id: 'parcel', title: '替室友取快递', brief: '大鹏网购的东西到菜鸟驿站了，他说只要你肯跑一趟，奶茶管够。', steps: [
-    { text: () => '到菜鸟驿站取包裹（建议骑车）', at: (g) => g.courier }, { text: (g) => `把包裹送回${g.s.d.dorm}`, at: (g) => door(g, g.s.d.dorm) }], done: (g) => { g.pay(-15, '大鹏的跑腿费'); g.s.xp('social', 14); g.s.add('mood', 8); } },
+    { text: () => '到菜鸟驿站取包裹（建议骑车）', at: (g) => g.courier }, { text: (g) => g.room?.access ? '把包裹送到四楼 416' : `把包裹送回${g.s.d.dorm}`, at: (g) => door(g, g.s.d.dorm) }], done: (g) => { g.pay(-15, '大鹏的跑腿费'); g.s.xp('social', 14); g.s.add('mood', 8); } },
   { id: 'cats', title: '猫协的委托', brief: '猫协要更新校园猫档案：五只猫，散落在校园各处。', steps: [
     { text: (g) => `找到并摸摸校园猫（${g.s.d.cats.length}/${CATS.length}）`, at: (g) => { let b: V3 | null = null, bd = 1e9; for (const c of g.cats) { if (g.s.d.cats.includes(c.def.id)) continue; const d = Math.hypot(c.cat.group.position.x - g.player.pos.x, c.cat.group.position.z - g.player.pos.z); if (d < bd) { bd = d; const p = c.cat.group.position; b = [p.x, p.y, p.z]; } } return b; }, when: (g) => g.s.d.cats.length >= CATS.length }, { text: () => '回漠阳园告诉阿橘', at: npc('cat') }], done: (g) => { g.s.xp('social', 20); g.s.add('mood', 20); g.s.d.bag.catfood = (g.s.d.bag.catfood ?? 0) + 3; g.ui.toast('获得：猫条 ×3', 'good'); } },
   { id: 'photo', title: '校园十景', brief: '校报摄影部的老周在征集照片，十处景点，一处一张。', steps: [

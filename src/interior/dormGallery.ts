@@ -1,5 +1,5 @@
 // 东五一个天井的局部外廊。游戏楼体的开口约 21.65 m × 6.91 m。
-// 只建这一层能走到的近景，天井对侧和上下层按 3.3 m 层高合并。
+// 天井对侧按 3.3 m 层高合并。东五的近侧由 dormLevels 建成可通行的多层结构。
 import { PIPE, RAIL_BARS, railRadius } from '../world/dorms';
 import { BAY } from '../world/dormPlan';
 import type { Mesher } from '../world/geo';
@@ -11,12 +11,23 @@ const left=-3.5*BAY, right=2.5*BAY, width=right-left, cx=(left+right)/2;
 const inside=2.9, outside=3.04, rail=5.08, across=rail+6.91, height=3.3;
 const frame=0x333738, door=0xa9bac0, pale=0xe5dfd5, yellow=0xd7b472, grey=0xa6b1b5;
 
-function atrium(p: DormParts) {
+export function atrium(p: DormParts, east: boolean) {
   const m=p.atrium;
   m.color(0x76815a).box(cx,8.53,-10.05,-9.97,width+3,9);
+  if (east) {
+    // 天井底部的散水、排水沟和分段花池，从一楼能看见池沿，楼上能看清平面。
+    m.color(0xb5b4a5).box(cx,8.53,-9.971,-9.929,width,6.91);
+    for(const z of [5.42,11.64]) m.color(0x595e5a).box(cx,z,-9.929,-9.922,width,.121);
+    for(const x of [cx-7,cx,cx+7]) {
+      m.color(0xab8260).box(x,8.53,-9.93,-9.605,6.07,4.21);
+      m.color(0xe1cead).box(x,8.53,-9.605,-9.524,6.138,4.28);
+      m.color(0x657c49).box(x,8.53,-9.524,-9.497,5.831,3.964);
+      for(const a of [-2.52,2.52]) m.color(0x89975d).box(x+a,8.53,-9.497,-9.215,.66,3.77);
+    }
+  }
   m.color(0xb8b6aa).box(cx,across+2.05,-10,13.22,width+4,.16);
   for(const x of [left-2.02,right+2.02]) {
-    m.color(0xa8a9a1).box(x,9.11,-10,13.22,.18,9.67);
+    m.color(0xa8a9a1).box(x,east ? 9.56 : 9.11,-10,13.22,.18,east ? 8.77 : 9.67);
     for(const z of [5.08,8.52,11.93]) m.color(0xdbd8cc).box(x<0?left:right,z,-10,13.22,.335,.365);
   }
   for(let i=-3;i<=3;i++) {
@@ -40,14 +51,14 @@ function atrium(p: DormParts) {
       if(n%2===0) m.color(pale).box(x+.5*BAY,across,y,y+height,.383,.414);
     }
     for (const x of [left-.98,right+.98]) {
-      m.color(pale).box(x,8.54,y-.37,y,2,7.354,0,1,true);
+      m.color(pale).box(x,8.54,y-.37,y,2,east ? 6.91 : 7.354,0,1,true);
       m.color(yellow).box(x,8.54,y-.394,y-.018,2.112,6.92,0,1,true);
       const sign=x>0?1:-1;
       m.color(0x858c89).box(x+.84*sign,8.531,y+.105,y+2.318,.193,2.058);
       for(const h of RAIL_BARS) m.color(grey).box(x+(x<0?1:-1),8.54,y+h-.047,y+h+.047,.091,6.92);
     }
     // 上、下层外廊的背墙也会在俯视、仰视时入镜。
-    if(i===0) continue;
+    if(east || i===0) continue;
     m.color(0xb6b4a8).box(cx,3.01,y,y+height,width,.064);
     m.color(yellow).box(cx,rail-.064,y-.369,y,width,.173);
     m.color(pale).box(cx,rail-1.02,y-.3,y,width,2.044,0,1,true);
@@ -62,7 +73,7 @@ function atrium(p: DormParts) {
   for (let i=-2;i<=2;i++) p.lights.box(i*BAY,across+1.05,2.885,2.973,.711,.124,0,1,true);
 }
 
-function landing(p: DormParts, spots:RoomSpot[], east:boolean) {
+function landing(p: DormParts, spots:RoomSpot[]) {
   const {k}=p;
   // 转角可以看到上、下两跑。与室外切换仍在平台处完成。
   k.box(left-3.545,4.052,-1.98,4.961,.176,2.462,pale);
@@ -94,12 +105,12 @@ function landing(p: DormParts, spots:RoomSpot[], east:boolean) {
   k.box(right-.086,4.066,.015,2.117,.066,1.046,door);
   for(let i=0;i<8;i++) k.box(right-.126,4.066,.164+i*.056,.204+i*.056,.029,.736,grey);
   k.box(right-.141,3.666,.958,1.003,.105,.147,frame);
-  print(p.paper,east?'wc':'stairs',right-.132,1.674,4.066,.78,.272,-Math.PI/2);
+  print(p.paper,'stairs',right-.132,1.674,4.066,.78,.272,-Math.PI/2);
   spots.push({x:left+.591,z:4.057,r:1.189,act:'exit',label:'从楼梯下楼'});
-  if(!east) spots.push({x:right-.591,z:4.057,r:1.189,act:'exit',label:'从楼梯下楼'});
+  spots.push({x:right-.591,z:4.057,r:1.189,act:'exit',label:'从楼梯下楼'});
 }
 
-export function gallery(p: DormParts, floor:Mesher, H:number, spots:RoomSpot[], east:boolean) {
+export function westGallery(p: DormParts, floor:Mesher, H:number, spots:RoomSpot[]) {
   const {k,tiles:t}=p;
   floor.box(cx,4,-.08,0,width,2.2,0,1.68);
   k.box(cx,4.058,H,H+.135,width,2.307,pale);
@@ -136,6 +147,5 @@ export function gallery(p: DormParts, floor:Mesher, H:number, spots:RoomSpot[], 
   k.box(-2.071,3.269,.501,1.411,.678,.026,0x832b27);
   print(p.paper,'hydrant',-2.071,1.021,3.285,.536,.217,0);
   k.solid(-2.071,3.161,.778,.294,1.463);
-  atrium(p);
-  landing(p,spots,east);
+  landing(p,spots);
 }

@@ -265,10 +265,11 @@ export class Human {
   private curl = 0;
   verticalSpeed = 0;
   yawRate = 0;
+  doorReach = 0;
   land(speed: number) { this.impactTime = 0; this.impact = clamp(speed / 6); }
   resetMotion(speed = 0) {
     this.left.flight = this.right.flight = undefined;
-    this.air = this.verticalSpeed = this.yawRate = this.turn = this.moving = this.running = this.impact = 0;
+    this.air = this.verticalSpeed = this.yawRate = this.doorReach = this.turn = this.moving = this.running = this.impact = 0;
     this.impactTime = 1;
     this.gaitSpeed = speed;
     this.momentum = this.lateral = this.grade = 0;
@@ -438,6 +439,12 @@ export class Human {
         S(B.foreR, -1.66 - 0.028 * shift);
         S(B.handR, -0.08 + 0.032 * Math.sin(t * 3.2), 0.32);
         S(B.head, 0.39 + 0.023 * Math.sin(t * 2.1) - 0.29 * smooth(0.84, 1, Math.cos(t * 1.16)), -0.117);
+      } else if (this.doorReach > 0 && !this.hold && !this.air) {
+        const lift = this.doorReach;
+        S(B.armR, .074 - 1.12 * lift, -.073, -.11);
+        S(B.foreR, -.19 - .58 * lift);
+        S(B.handR, -.046 + .22 * lift);
+        S(B.chest, breathe + .08 * lift, .065 * lift);
       }
       if (this.hold === 1) { S(B.armR, -0.02, 0, 0.1); S(B.foreR, -2.25); S(B.handR, 0.3); } else if (this.hold === 2) for (const b of [0, 1]) { S(b ? B.armR : B.armL, -0.55, 0, b ? -0.12 : 0.12); S(b ? B.foreR : B.foreL, -1.0, b ? 0.25 : -0.25); }
       k = w > 0.05 ? 26 : 11;
