@@ -5,9 +5,12 @@ import {
   type DormPosition, type EastDorm, END, floorY, LEAF, LEFT, LOBBY, NEIGHBOURS,
   RAIL, ROOF, roomFloor, roomX, STAIRS, TURN, WALL,
 } from './eastDorm';
+import { Outing } from './outing';
+import { approach, EAST, lane as exitLane, type Place, type ResidentRoutes } from './residentRoutes';
+import { hours } from './residentSchedule';
 
 type Point = { x: number; z: number };
-type Stop = Point & { floor: number; yaw: number; phone: boolean };
+type Stop = Point & { floor: number; yaw: number; phone: boolean; exit?: boolean };
 const { start } = STAIRS;
 const onLanding = (x: number) => x > start-.29 && x < LEFT+.51;
 const onHalf = (x: number) => x < TURN+.29;
@@ -39,7 +42,7 @@ function route(id: number, stop: Stop, back: boolean) {
   const add = (x: number, z: number) => path.push({x,z});
   const from = back ? stop.floor : roomFloor(id), to = back ? roomFloor(id) : stop.floor;
   const door = roomX(id) + .074, lobby = stop.z < WALL;
-  const aisle = LOBBY.x + (stop.x > LOBBY.x ? 1.27 : -1.39) + (back ? -.49 : .49);
+  const aisle = stop.exit ? LOBBY.x + (back ? -1.06 : .98) : LOBBY.x + (stop.x > LOBBY.x ? 1.27 : -1.39) + (back ? -.49 : .49);
   if (!back) {
     add(door, WALL + .36);
     add(door, leftLane);
@@ -52,17 +55,19 @@ function route(id: number, stop: Stop, back: boolean) {
   const enter = (up ? stairOuter : stairInner) - lane;
   const leave = (up ? stairInner : stairOuter) + lane;
   const full = start + (up ? .59 : 1.31), half = TURN - (up ? .59 : 1.28);
-  add(LEFT+.56,leftLane);
-  if (!up) add(full,leftLane);
-  add(full,enter);
-  for (let n = from; n !== to; n += step) {
-    add(half,enter);
-    add(half,leave);
-    add(full,leave);
-    if (n + step !== to) add(full,enter);
+  if (from!==to) {
+    add(LEFT+.56,leftLane);
+    if (!up) add(full,leftLane);
+    add(full,enter);
+    for (let n = from; n !== to; n += step) {
+      add(half,enter);
+      add(half,leave);
+      add(full,leave);
+      if (n + step !== to) add(full,enter);
+    }
+    if (up) add(full,rightLane);
+    add(LEFT+.39,rightLane);
   }
-  if (up) add(full,rightLane);
-  add(LEFT+.39,rightLane);
   if (back) {
     add(door,rightLane);
     add(door,LEAF.z+.478);
@@ -110,9 +115,11 @@ function aroundPlayer(target: Point, goal: Point, player: DormPosition, x: numbe
   return target;
 }
 
-type Activity = 'home' | 'approach' | 'pull' | 'out' | 'stay' | 'back' | 'push' | 'enter';
+type Activity = 'home' | 'approach' | 'pull' | 'out' | 'stay' | 'back' | 'push' | 'enter' | 'away';
 
 export class Resident implements DormPosition {
+  readonly outing?: Outing;
+  get place(): Place { return this.outing?.place ?? EAST; }
   readonly floor: number;
   readonly pace: number;
   readonly look: number;
@@ -137,7 +144,8 @@ export class Resident implements DormPosition {
   private readonly detour = { x: 0, z: 0 };
   private readonly candidate = { x: 0, z: 0 };
 
-  constructor(readonly id: number, index: number) {
+  constructor(readonly id: number, index: number, routes?: ResidentRoutes) {
+    if (routes) this.outing=new Outing(routes,index);
     this.look = (index * 7 + 4) % 22;
     this.pace = 1.31 + .34 * hash2(id,3);
     this.floor = roomFloor(id);
@@ -148,10 +156,11 @@ export class Resident implements DormPosition {
   }
   get angle() { return this.leaf * Math.PI / 2; }
   get phone() { return this.activity === 'stay' && this.stop.phone && this.clock > .48; }
-  get behindDoor() { return this.leaf === 0 && this.z < LEAF.z && this.activity !== 'stay' && this.activity !== 'back' && this.activity !== 'out'; }
+  get behindDoor() { return this.activity!=='away' && this.leaf === 0 && this.z < LEAF.z && this.activity !== 'stay' && this.activity !== 'back' && this.activity !== 'out'; }
 
   /** 到达转角前先看向下一段路，伸手时转向锁舌，停在公告栏前会左右扫视。 */
   get lookYaw() {
+    if (this.activity==='away') return this.speed<.09 ? .085*Math.sin(this.clock+this.id) : 0;
     if (this.reach) return (this.activity==='pull' ? .32 : -.32) * this.reach;
     if (this.activity==='stay') return .19*Math.sin(this.clock*.83+this.id);
     const a=this.points[this.next], b=this.points[this.next+1];
@@ -194,9 +203,17 @@ export class Resident implements DormPosition {
   /** 窄梯错峰。行程重叠且方向相反的住户，先在房里或休息点等一等，
    * 同向可以跟行。经过的楼层立即让出，不把队伍堆在转角或门口。 */
   private canLeave(all: Resident[], floor: number) {
+    // 门垫长期被占用时，新出发的人留在寝室等候，避免队尾一直排到外廊。
+    if (this.activity==='home' && this.stop.exit) {
+      let line=0;
+      for (const r of all) {
+        if (r.stop.exit && r.activity==='out' && r.y===floorY(1) && r.z<WALL && ++line>=3) return false;
+      }
+    }
     const target = floorY(floor), up = target > this.y;
+    if (Math.abs(target-this.y)<.01) return true;
     for (const r of all) {
-      if (r===this) continue;
+      if (r===this || r.activity==='away') continue;
       const home = r.activity==='home', stay = r.activity==='stay';
       if ((home || stay) && r.clock-r.wait<=this.clock-this.wait) continue;
       const to = floorY(stay || r.activity==='back' ? r.floor : r.stop.floor);
@@ -209,6 +226,18 @@ export class Resident implements DormPosition {
   /** 仅在通道内横向避让。门洞内保持直行，门口有人时先等对方让开。 */
   private walk(dt: number, world: EastDorm, all: Resident[], player?: DormPosition): boolean {
     const point = this.points[this.next], last = this.next === this.points.length - 1;
+    if (this.stop.exit && this.activity==='out' && this.z<WALL && this.y===floorY(1) && this.x>LOBBY.x) {
+      // 进入门厅后单列跟行。前面有人刷卡或玩家挡着门时，保持间距，不能挤到门内。
+      const waiting=player && Math.abs(player.y-this.y)<.91 &&
+        Math.hypot(player.x-this.stop.x,player.z-this.stop.z)<.65 && this.z-this.stop.z<1.05;
+      if (waiting || all.some(q=>q!==this && q.place===EAST && q.stop.exit &&
+          (q.activity==='out' || q.outing?.phase==='queue' || q.outing?.phase==='through') &&
+          Math.abs(q.y-this.y)<.91 && q.z<=this.z && this.z-q.z<.8 &&
+          (q.z<this.z || q.id<this.id) && Math.abs(q.x-this.x)<1.4)) {
+        this.velocity=0;
+        return false;
+      }
+    }
     let goal = player && Math.abs(this.y-player.y)<1.85
       ? aroundPlayer(this.detour,point,player,this.x) : point;
     // 回来时有人站在锁前，贴门边等候，给外廊留出通道。
@@ -259,7 +288,7 @@ export class Resident implements DormPosition {
     // 留出跟随间隔，靠右错身。用脚下高度排除另一层同一平面坐标的住户。
     for (let i = -1; i < all.length; i++) {
       const b = i < 0 ? player : all[i];
-      if (!b || b === this || Math.abs(this.y-b.y) > .91) continue;
+      if (!b || b === this || (i>=0 && all[i].place!==EAST) || Math.abs(this.y-b.y) > .91) continue;
       // 整层平台上有六种交叉方向。先到的人走完再放行，等候者停在平台外沿。
       if (i>=0 && onHalf(b.x) && !onHalf(this.x) && ux < 0) {
         pace = Math.min(pace, Math.max(0,this.x-TURN-.613)*3);
@@ -345,7 +374,7 @@ export class Resident implements DormPosition {
       }
     }
     for (const other of all) {
-      if (other===this || Math.abs(other.y-this.y)>.91) continue;
+      if (other===this || other.place!==EAST || Math.abs(other.y-this.y)>.91) continue;
       if ((onLanding(other.x) && !onLanding(this.x) && onLanding(p.x)) ||
           (onHalf(other.x) && !onHalf(this.x) && onHalf(p.x))) p.x = this.x;
       const x=p.x-other.x,z=p.z-other.z,d2=x*x+z*z;
@@ -379,12 +408,12 @@ export class Resident implements DormPosition {
     return false;
   }
 
-  step(dt: number, hour: number, world: EastDorm, all: Resident[], player?: DormPosition) {
-    const x=this.x, z=this.z, yaw=this.yaw, door=roomX(this.id)+.074;
+  step(dt: number, now: number, world: EastDorm, all: Resident[], player?: DormPosition) {
+    const x=this.x, z=this.z, yaw=this.yaw, door=roomX(this.id)+.074, place=this.place;
     this.clock+=dt;
     this.reach=0;
     switch (this.activity) {
-      case 'home':
+      case 'home': {
         // 同一位玩家仍站在门洞前时，先留在屋里，避免反复开门。
         if (this.blockedExit && player && Math.abs(player.y-this.y)<.91 &&
             Math.abs(player.x-door)<.56 && Math.abs(player.z-LEAF.z)<1.13) {
@@ -392,7 +421,16 @@ export class Resident implements DormPosition {
           break;
         }
         this.blockedExit = false;
-        if (this.clock >= this.wait) {
+        const plan=this.outing?.intent(now,this);
+        if (plan==='wait') this.clock=0;
+        if (plan==='leave') {
+          // 到点出门优先于还没开始的楼内闲逛，不继承上一趟的休息倒计时。
+          this.wait=0;
+          // 一楼的 113 直接穿过门厅，其余人走原来的折返梯。
+          this.stop={floor:1,x:LOBBY.x+exitLane,z:LOBBY.door+approach,yaw:Math.PI,phone:false,exit:true};
+          if (this.canLeave(all,1)) this.start('approach',[{x:door,z:LEAF.z-.481}]);
+        } else if (this.clock >= this.wait) {
+          if (this.stop.exit) this.stop=destination(this.id,this.trip);
           // 公告栏、值班窗或天井边有人要去时，改选另一个空位，避免两人占同一点。
           for (let i=1;i<=all.length;i++) {
             if (!this.taken(this.stop,all)) break;
@@ -401,6 +439,7 @@ export class Resident implements DormPosition {
           if (this.canLeave(all,this.stop.floor)) this.start('approach',[{x:door,z:LEAF.z-.481}]);
         }
         break;
+      }
       case 'approach':
         if (this.walk(dt,world,all,player)) {
           this.pullFrom = this.z;
@@ -427,10 +466,23 @@ export class Resident implements DormPosition {
         if (this.leaf && (this.z > LEAF.z+.59 || Math.abs(this.x-door) > .82)) {
           this.leaf = Math.max(0,this.leaf - dt*1.43);
         }
-        if (player) this.freeSpot(all,player);
+        if (player && !this.stop.exit) this.freeSpot(all,player);
         if (this.walk(dt,world,all,player)) {
+          if (this.stop.exit) {
+            this.outing!.depart();
+            this.start('away');
+          } else {
+            this.start('stay');
+            this.wait = 5 + hash2(this.id,this.trip+31)*11;
+          }
+        }
+        break;
+      case 'away':
+        this.outing!.step(this,dt,now,all,player);
+        if (this.outing!.phase==='home') {
+          this.stop={...this.stop,x:LOBBY.x-exitLane,yaw:0};
           this.start('stay');
-          this.wait = 5 + hash2(this.id,this.trip+31)*11;
+          this.wait=.12;
         }
         break;
       case 'stay':
@@ -458,9 +510,15 @@ export class Resident implements DormPosition {
           this.start('home');
           if (!this.blockedExit) this.trip++;
           this.stop = destination(this.id,this.trip);
-          this.wait = this.blockedExit ? 3 : (hour>=23 || hour<6 ? 83 : 12) + 27*hash2(this.id,this.trip+8);
+          const hour=now%24;
+          this.wait = this.blockedExit ? 3 : (hour>=23 || hour<6 ? 83 : this.outing ? 58 : 12) + 27*hash2(this.id,this.trip+8);
         }
         break;
+    }
+    // 两个坐标系之间没有可用于步态和转身的位移。
+    if (place!==this.place) {
+      this.speed=this.yawRate=0;
+      return;
     }
     this.speed = Math.hypot(this.x-x,this.z-z)/dt;
     this.yawRate = wrapPi(this.yaw-yaw)/dt;
@@ -470,17 +528,27 @@ export class Resident implements DormPosition {
 
 /** 一局游戏共用同一批住户。初次入楼前按真实路线错峰出发，以后进出楼栋沿用当时的状态。 */
 export class DormLife {
-  readonly people = NEIGHBOURS.map((id,i)=>new Resident(id,i));
-  constructor(private readonly world: EastDorm, hour: number) {
-    this.update(75,hour);
+  readonly people: Resident[];
+  private now: number;
+  constructor(private readonly world: EastDorm, hour: number, readonly routes?: ResidentRoutes, day=0) {
+    this.people=NEIGHBOURS.map((id,i)=>new Resident(id,i,routes));
+    const elapsed=routes ? Math.max(0,hour-6)/hours : 75;
+    this.now=day*24+hour-elapsed*hours;
+    this.update(elapsed,hour);
   }
-  update(dt: number, hour: number, player?: DormPosition) {
-    const steps = Math.ceil(dt*30);
-    for(let i=0;i<steps;i++) for(const r of this.people) r.step(dt/steps,hour,this.world,this.people,player);
+  update(dt: number, hour: number, player?: DormPosition, place: Place=EAST) {
+    const steps=Math.ceil(dt*(this.routes && dt>.5 ? 18 : 30));
+    const step=dt/steps;
+    for(let i=0;i<steps;i++) {
+      this.now+=step*hours;
+      for(const r of this.people) {
+        r.step(step,this.routes?this.now:hour,this.world,this.people,r.place===place ? player : undefined);
+      }
+    }
   }
-  collide(p: Point, y: number, r: number) {
+  collide(p: Point, y: number, r: number, place: Place=EAST) {
     for (const person of this.people) {
-      if (Math.abs(y-person.y) > 1.04 || person.behindDoor) continue;
+      if (person.place!==place || Math.abs(y-person.y) > 1.04 || person.behindDoor) continue;
       const dx=p.x-person.x, dz=p.z-person.z, d=dx*dx+dz*dz, gap=r+radius-.035;
       if (d >= gap*gap || d < 1e-8) continue;
       const k=gap/Math.sqrt(d)-1;

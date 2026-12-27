@@ -1,53 +1,97 @@
 import * as THREE from 'three';
-import { crowdLooks } from '../actors/crowd';
+import { crowdLooks, umbrella } from '../actors/crowd';
+import type { Body } from '../actors/avoid';
+import type { Campus, Space } from '../world/campus';
 import { B } from '../actors/figure';
 import { Footing } from '../actors/footing';
 import { Human } from '../actors/humanoid';
 import { damp, smooth } from '../util/math';
 import type { DormLife } from './dormLife';
 import type { Room } from './room';
+import { residentProps } from './residentProps';
+import { EAST, OUTSIDE, type Place } from './residentRoutes';
+
+type Stage = Room | {scene: THREE.Scene; campus: Campus};
 
 /** 每位住户固定一副骨骼。上下楼不换模型，门彻底关闭后才跳过房内骨骼和脚影。 */
-export function dressResidents(room: Room, life: DormLife, blob: THREE.Texture) {
-  const looks = crowdLooks(), probe = new Footing();
+export function dressResidents(initial: Stage, life: DormLife, blob: THREE.Texture) {
+  const looks = crowdLooks(), probe = new Footing(), props=residentProps();
+  let space: Space, place: Place | undefined;
+  const bodies: Body[]=[];
   const rigs = life.people.map(r => {
     const look = looks[r.look], h = new Human(look.g,look.h);
     h.attachShadow(look.shadow);
     h.resetMotion(r.speed);
-    room.scene.add(h.group);
-    return { h, r, look };
+    const shade=umbrella(r.look);
+    h.group.add(shade);
+    shade.visible=false;
+    const body: Body={x:0,y:0,z:0,yaw:0,mode:'walk',seed:r.id,hello:0,fixed:true,
+      cap:r.pace,v:0,speed:r.pace,shift:0,jam:0};
+    return {h,r,look,body,shade,items:props.attach(h),lag:0};
   });
   const shadows = new THREE.InstancedMesh(
     new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2),
-    new THREE.MeshBasicMaterial({ map:blob, transparent:true, depthWrite:false, opacity:.65 }), rigs.length*2);
+    new THREE.MeshBasicMaterial({ map:blob, color:0x100f18, transparent:true, depthWrite:false, opacity:.57 }), rigs.length*2);
   shadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   shadows.frustumCulled = false;
   shadows.renderOrder = 1;
-  room.scene.add(shadows);
+  function attach(stage: Stage) {
+    space='campus' in stage?stage.campus:stage;
+    place='campus' in stage?OUTSIDE:stage.access?EAST:stage.passage?.venue;
+    // 先把整副骨骼和道具移出旧场景，再让 Room 释放自己的网格。
+    for (const rig of rigs) {
+      rig.h.group.visible=false;
+      rig.lag=.28;
+      stage.scene.add(rig.h.group);
+    }
+    stage.scene.add(shadows);
+    shadows.count=0;
+    bodies.length=0;
+  }
   const matrix = new THREE.Matrix4(), foot = new THREE.Vector3(), size = new THREE.Vector3();
-  function pose(dt: number, viewer: THREE.Vector3) {
+  function pose(dt: number, viewer: THREE.Vector3, rain=false) {
     let count = 0;
-    for (const {h,r,look} of rigs) {
+    bodies.length=0;
+    if (!place) return;
+    for (const rig of rigs) {
+      const {h,r,look,body,items,shade}=rig;
       const g = h.group, scale = g.scale.y;
       g.position.set(r.x,r.y,r.z);
       g.rotation.y = r.yaw;
-      g.visible = !r.behindDoor;
-      if (!g.visible) continue;
+      g.visible = r.place===place && !r.behindDoor;
+      if (!g.visible) { rig.lag=.28; continue; }
+      const dist2=g.position.distanceToSquared(viewer);
+      const outside=place===OUTSIDE;
+      if (outside && dist2<132**2) {
+        body.x=r.x; body.y=r.y; body.z=r.z;
+        body.yaw=r.yaw; body.v=r.speed;
+        bodies.push(body);
+      }
+      rig.lag+=dt;
+      if (outside && dist2>46**2 && rig.lag<.13) continue;
+      const elapsed=Math.min(.32,rig.lag);
+      rig.lag=0;
       // 远处复用校道行人的简化网格，远近共用骨骼、衣着、步态相位和投影。
       const near = Math.abs(r.y-viewer.y)<2.74 &&
-        g.position.distanceToSquared(viewer) < (h.mesh.geometry===look.g ? 8.8**2 : 7.2**2);
+        dist2 < (h.mesh.geometry===look.g ? 8.8**2 : 7.2**2);
       h.mesh.geometry = near ? look.g : look.lod;
-      h.action = r.phone ? 'phone' : 'move';
+      const a=r.outing;
+      shade.visible=outside && rain && a?.phase==='road' && space.ceilingAt(r.x,r.z,r.y)===Infinity;
+      h.action = a?.seated ? (a.tray?'eat':'notes') : r.phone ? 'phone' : 'move';
+      h.hold=shade.visible ? 1 : a?.tray && !a.seated ? 3 : 0;
+      h.seatY=.46/scale;
       h.yawRate = r.yawRate;
       h.lookYaw = damp(h.lookYaw,r.lookYaw,8,dt);
       h.lookPitch = damp(h.lookPitch,.42*r.reach,12,dt);
       h.pullDoor = r.activity === 'pull';
       // 握把离地 0.992 米，身材高的住户少抬一点手。拉门时掌心朝向与推门相反。
       h.doorReach = r.reach*((h.pullDoor?.597:.662)-(scale-1)*2.3);
-      h.update(dt,r.speed,probe.sample(room,r,r.yaw,scale));
+      h.update(elapsed,r.speed,probe.sample(space,r,r.yaw,scale));
+      if (a) items(a);
+      if (outside && dist2>46**2) continue;
       for (const bone of [B.footL,B.footR]) {
         h.bones[bone].localToWorld(foot.set(0,-.07,.056));
-        const y = room.heightAt(foot.x,foot.z,r.y,true);
+        const y = space.heightAt(foot.x,foot.z,r.y,true);
         const contact = 1 - .74 * smooth(.01,.34,(foot.y-y)/scale);
         size.set(.58,1,.76).multiplyScalar(scale*contact);
         shadows.setMatrixAt(count++,matrix.makeRotationY(r.yaw).scale(size).setPosition(foot.x,y+.012,foot.z));
@@ -59,10 +103,16 @@ export function dressResidents(room: Room, life: DormLife, blob: THREE.Texture) 
   function dispose() {
     // 几何、衣物材质和手机由校园人群共享，不纳入房间的递归释放。
     for (const {h} of rigs) {
-      room.scene.remove(h.group);
+      h.group.removeFromParent();
       h.mesh.skeleton.dispose();
     }
+    props.dispose();
+    shadows.removeFromParent();
+    shadows.geometry.dispose();
+    shadows.material.dispose();
+    shadows.dispose();
   }
-  pose(.12,new THREE.Vector3().copy(room.access!.spawn));
-  return { life, pose, dispose };
+  attach(initial);
+  if (!('campus' in initial)) pose(.12,new THREE.Vector3().copy(initial.access?.spawn ?? new THREE.Vector3()));
+  return { life, bodies, attach, pose, dispose };
 }

@@ -1,6 +1,7 @@
 // 一节正在进行的课：老师讲课、写板书、巡视、点名；玩家听课、答题、从后门溜走，以及在外面被微信叫回来。
 // 课的进度（LessonState）存在存档里，按游戏时间推进，人不在教室时课也照常进行；老师的动作只在教室里有意义，不存档。
 import type { Game } from './game';
+import { doorPoint } from '../world/campus';
 import type { Room, Seat } from '../interior/room';
 import { Human } from '../actors/humanoid';
 import { COURSES, type QUESTIONS } from './data';
@@ -27,7 +28,7 @@ export class Lesson {
   private get now() { const d = this.g.s.d; return d.hour + (d.day - this.st!.day) * 24; }
   /** 点名倒计时剩余的现实秒数；没有在倒计时返回 0 */
   get left() { const st = this.st; return st?.due ? Math.max(0, ((st.due - this.now) * 3600) / TIME_SCALE) : 0; }
-  get goal() { const c = this.cls; if (!this.st?.due || !c) return null; if (!this.goalPos) { const p = this.g.player.pos; let bd = 1e9; for (const d of this.g.campus.building(c.place).doors) { const q = Math.hypot(d.x - p.x, d.z - p.z); if (q < bd) { bd = q; this.goalPos = [d.x + d.nx * 1.4, d.y, d.z + d.nz * 1.4]; } } } return this.goalPos ? { p: this.goalPos, name: `回教室答到 · ${c.place}` } : null; }
+  get goal() { const c = this.cls; if (!this.st?.due || !c) return null; if (!this.goalPos) { const p = this.g.player.pos; let bd = 1e9; for (const d of this.g.campus.building(c.place).doors) { const q = Math.hypot(d.x - p.x, d.z - p.z); if (q < bd) { bd = q; this.goalPos = doorPoint(d); } } } return this.goalPos ? { p: this.goalPos, name: `回教室答到 · ${c.place}` } : null; }
   holds(c: ClassNow) { const st = this.st; return !!st && st.day === c.day && st.slot === c.slot; }
   private get course() { return COURSES[this.cls!.id]; }
   private get english() { return this.cls!.id === 'english'; }

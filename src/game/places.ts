@@ -10,6 +10,7 @@ import { crowdLooks } from '../actors/crowd';
 import { ACHIEVEMENTS, CANTEENS, CATS, COURSES, GOODS, MAJORS, QUESTIONS, SLOTS, SPOTS, WEEKDAYS, type Food } from './data';
 import { DONE, QUESTS, enrolDesk, lookOf } from './quests';
 import { GameState, hhmm, weekOf, weekday, type ClassNow } from './state';
+import { LECTURES } from './lectures';
 import { el, esc } from '../ui/ui';
 import { clamp, dampAngle, makeRng, pick, shuffle, smooth } from '../util/math';
 
@@ -39,8 +40,34 @@ function staffLooks() { return (staffGeo ??= [0, 1, 2, 3, 4, 5].map((i) => { con
 export class Places {
   sitting: { seat: Seat; back: [number, number, number, number] } | null = null; private cls: ClassNow | null = null; private prof: Human | null = null; private tray: Food | null = null; private where = ''; private benchT = 0; private benching = false; private seedN = 1;
   constructor(private g: Game) {}
+  private lastPage?: string[];
+
+  /** 玩家有课时由 Lesson 接管。其他时间，住户按所在课节听讲、看板书。 */
+  private neighboursClass(room: Room, teacher: Human) {
+    const hour=this.g.s.d.hour, venue=room.passage!.venue;
+    const slot=SLOTS.find(s=>hour>=s.start && hour<s.end);
+    const active=slot && room.life?.people.some(r=>r.place===venue && r.outing?.phase==='class' && r.outing.lecture);
+    if (!active) {
+      teacher.action='list';
+      return;
+    }
+    const pages=venue==='教学四号楼'?LECTURES.math:LECTURES.linear;
+    const page=pages[Math.floor(pages.length*(hour-slot.start)/(slot.end-slot.start))];
+    if (page.board!==this.lastPage) {
+      this.lastPage=page.board;
+      room.board(page.board);
+    }
+    const beat=Math.sin(hour*112);
+    teacher.action=beat>.74?'point':'talk';
+    teacher.lookYaw=.41*Math.sin(hour*91);
+  }
+
   update(dt: number) {
     const g = this.g, access = g.room?.access;
+    const room=g.room;
+    if (room?.passage && room.kind==='class' && this.prof && !this.cls && !g.lesson.here) {
+      this.neighboursClass(room,this.prof);
+    }
     if (access) {
       const p = g.player, arrived = access.stepDoor(dt, p.pos), t = access.pushProgress;
       // 停步开门时转向门扇。贴门时缩短手臂行程，移动时立即交还朝向控制。
@@ -70,7 +97,7 @@ export class Places {
     if (n === '文化活动中心') return { label: '进文化活动中心参加社团', run: open(12, 22) ? async () => { const k = await g.ui.menu('文化活动中心', '今天有这些社团在活动', [{ name: '吉他社', note: '1.5 小时 · 心情 +16 社交 +5', right: '免费' }, { name: '机器人协会', note: '1.5 小时 · 学识 +7 社交 +4', right: '免费' }, { name: '街舞社', note: '1.5 小时 · 体能 +6 社交 +5 心情 +8', right: '免费' }, { name: '青年志愿者协会', note: '1.5 小时 · 社交 +10 心情 +6', right: '免费' }]); if (k < 0) return; await g.skipTo(s.hour + 1.5, 'normal', ['和弦按到手指疼', '小车终于能循迹了', '跟上节拍，五六七八', '在新生服务站帮了一下午忙'][k]); g.s.add('mood', [16, 3, 8, 6][k]); g.s.xp('social', [5, 4, 5, 10][k]); if (k === 1) g.s.xp('know', 7); if (k === 2) g.s.xp('fit', 6); } : closed(12, 22, '社团还没开始活动') };
     if (n === '大讲堂') return { label: '进大讲堂听讲座', run: open(18.5, 20.5) ? async () => { await g.skipTo(Math.max(s.hour + 1, 20.75), 'study', pick(['讲座：从珠三角的工厂里长出来的创新', '讲座：芯片是怎么造出来的', '讲座：一座大学城的二十年'])); g.s.xp('know', 9); g.s.add('mood', 5); g.ui.toast('听完一场讲座：学识 +9', 'good'); } : closed(18.5, 20.5, '今晚的讲座还没开始') };
     if (b.kind === 'apart') return null;
-    if (b.kind === 'teach' || b.kind === 'eng') { const L = g.lesson.st && g.lesson.cls?.place === n ? g.lesson.cls : null; if (L) return { label: g.lesson.left > 0 ? `冲回教室答到（${L.room}）` : `从后门溜回教室（${L.room}）`, run: () => this.rejoin(L, d) }; const c = g.s.classAt(n); if (c) return { label: `进教室上${COURSES[c.id].name}（${c.room}）`, run: () => this.lecture(c, d) }; const later = g.s.classesOn(s.day).find((q) => q.place === n && !g.s.marked(q) && h < q.start); return { label: later ? `${n}（${hhmm(later.start)} 有课，课前 25 分钟开门）` : `进${n}自习`, run: open(7, 22.3) ? () => { this.cls = null; return this.room(/大教室/.test(n) ? 'hall' : 'class', `${n} · 自习室`, d, n); } : closed(7, 22.3, '教学楼锁门了') }; }
+    if (b.kind === 'teach' || b.kind === 'eng') { const L = g.lesson.st && g.lesson.cls?.place === n ? g.lesson.cls : null; if (L) return { label: g.lesson.left > 0 ? `冲回教室答到（${L.room}）` : `从后门溜回教室（${L.room}）`, run: () => this.rejoin(L, d) }; const c = g.s.classAt(n); if (c) return { label: `进教室上${COURSES[c.id].name}（${c.room}）`, run: () => this.lecture(c, d) }; const later = g.s.classesOn(s.day).find((q) => q.place === n && !g.s.marked(q) && h < q.start); return { label: later ? `${n}（${hhmm(later.start)} 有课，课前 25 分钟开门）` : `进${n}自习`, run: open(7, 22.3) ? () => { this.cls = null; return this.room(/大教室/.test(n) ? 'hall' : 'class', `${n} · ${g.routes.passage(d)?'教室':'自习室'}`, d, n); } : closed(7, 22.3, '教学楼锁门了') }; }
     return null;
   }
 
@@ -85,20 +112,48 @@ export class Places {
         weekdays:[1,2,3,4,5].map(day=>g.s.classesOn(day).map(c=>({slot:c.slot,course:COURSES[c.id].name}))),
       } : undefined;
       const height={ library:4.4, canteen:4.2, hall:5.2, dorm:3.1, class:3.8 }[kind];
-      const r=new Room(kind,title,height,seed,card);
+      const passage=g.routes.passage(d);
+      const r=new Room(kind,title,height,seed,card,passage);
       g.enterRoom(r,d,viaBack && r.back ? r.back : r.spawn);
       const h = g.s.d.hour, busy = fill ?? { class: 0.22, hall: 0.12, library: 0.55,
         canteen: (h > 11.4 && h < 13.2) || (h > 17 && h < 19) ? 0.7 : 0.25, dorm: 0 }[kind];
-      const rng = makeRng(fill ? seed * 7 : this.seedN * 7 + Math.floor(h));
+      // 同一餐段或课节进出时，周围座位保持原来的同学。
+      const period=SLOTS.filter(s=>h>=s.end).length;
+      const rng = makeRng(fill ? seed * 7 : passage ? Math.round(d.x*51+d.z*17)+period+g.s.d.day*7 :
+        this.seedN * 7 + Math.floor(h));
       this.people(r,busy,rng,!!fill);
       after?.(r);
     });
   }
   private people(r: Room, busy: number, rng: () => number, teach = false) {
     this.prof = null;
+    this.lastPage=undefined;
     if (r.kind === 'dorm') return;
-    const g = this.g, L = crowdLooks(); r.seats.forEach((s) => { if (s === r.me) return; s.taken = false; if (rng() > busy) return; s.taken = true; const q = L[Math.floor(rng() * 22)], h = new Human(q.g, q.h); h.group.position.set(s.x, s.y, s.z); h.group.rotation.y = s.rot; h.seatY = s.h; h.action = rng() < (r.kind === 'canteen' ? 0.5 : 0.75) ? 'read' : 'sit'; if (teach && rng() < 0.05) h.action = 'nap'; r.scene.add(h.group); g.roomPeople.push(h); }); if (r.me) r.me.taken = false;
-    const S = staffLooks(), add = (x: number, y: number, z: number, rot: number, k: number, act: 'talk' | 'move') => { const h = new Human(S[k].g, S[k].h); h.group.position.set(x, y, z); h.group.rotation.y = rot; h.action = act; r.scene.add(h.group); g.roomPeople.push(h); return h; }; for (const s of r.staff) add(s.x, 0, s.z, s.rot, r.kind === 'library' ? 3 : 4 + Math.floor(rng() * 2), 'move'); if (r.teacher && teach) this.prof = add(r.teacher.x, r.teacher.y, r.teacher.z, r.teacher.rot, this.cls ? COURSES[this.cls.id].teacher.charCodeAt(0) % 4 : 0, 'talk');
+    const g=this.g, looks=crowdLooks();
+    const used=new Set<number>();
+    if (r.life) for (const index of r.reserved.values()) used.add(r.life.people[index].look);
+    // 不在同一间教室、饭堂再安排一名和来访住户完全同装束的同学。
+    const choices=looks.slice(0,22).filter((_,i)=>!used.has(i));
+    let previous=-1;
+    r.seats.forEach((s,i)=>{
+      if (s===r.me) return;
+      if (r.reserved.has(i)) { s.taken=true; return; }
+      s.taken=rng()<=busy;
+      if (!s.taken) return;
+      let index=Math.floor(rng()*choices.length);
+      if (index===previous) index=(index+1)%choices.length;
+      previous=index;
+      const q=choices[index], h=new Human(q.g,q.h);
+      h.group.position.set(s.x,s.y,s.z);
+      h.group.rotation.y=s.rot;
+      h.seatY=s.h;
+      h.action=rng()<(r.kind==='canteen'?.5:.75)?'read':'sit';
+      if (teach && rng()<.05) h.action='nap';
+      r.scene.add(h.group);
+      g.roomPeople.push(h);
+    });
+    if (r.me) r.me.taken=false;
+    const S = staffLooks(), add = (x: number, y: number, z: number, rot: number, k: number, act: 'talk' | 'move') => { const h = new Human(S[k].g, S[k].h); h.group.position.set(x, y, z); h.group.rotation.y = rot; h.action = act; r.scene.add(h.group); g.roomPeople.push(h); return h; }; for (const s of r.staff) add(s.x, 0, s.z, s.rot, r.kind === 'library' ? 3 : 4 + Math.floor(rng() * 2), 'move'); if (r.teacher && (teach || r.passage && weekday(g.s.d.day)>0 && weekday(g.s.d.day)<6)) this.prof = add(r.teacher.x, r.teacher.y, r.teacher.z, r.teacher.rot, this.cls ? COURSES[this.cls.id].teacher.charCodeAt(0) % 4 : 0, 'talk');
   }
   seatNear(x: number, z: number): Seat | null { const r = this.g.room; if (!r || r.kind === 'dorm' || this.sitting) return null; let b: Seat | null = null, bd = r.ends.length ? 1.95 : 1.05; for (const s of r.seats) { if (s.taken || (r.ends.length && Math.abs(s.z - z) > 0.7)) continue; const d = Math.hypot(s.x - x, s.z - z); if (d < bd) { bd = d; b = s; } } return b; }
   seatLabel() { return this.cls || (this.g.lesson.here && this.g.lesson.st) ? '坐下听课' : this.tray ? `坐下吃${this.tray.name}` : this.g.room?.kind === 'canteen' ? '坐一会儿' : '坐下自习'; }

@@ -21,7 +21,9 @@ export function keepBikeOffSteps(space: Space, p: { x: number; z: number }, y: n
     const x = p.x + sx * mid - d.x, z = p.z + sz * mid - d.z;
     const out = x * d.nx + z * d.nz, side = x * d.nz - z * d.nx;
     if (out < -.5) continue;
-    const forward = DOOR_STEP.front + r + half * Math.abs(sx * d.nx + sz * d.nz) - out;
+    // 双门门厅外还要给刚刚走出门的住户留一个身位。
+    const front = d.porch ? d.porch + 1.67 : DOOR_STEP.front;
+    const forward = front + r + half * Math.abs(sx * d.nx + sz * d.nz) - out;
     const across = DOOR_STEP.halfWidth + r + half * Math.abs(sx * d.nz - sz * d.nx) - Math.abs(side);
     if (forward <= 0 || across <= 0) continue;
     if (forward <= across) {

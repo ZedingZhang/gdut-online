@@ -324,27 +324,22 @@ function lobby(s:Storey) {
   for (const dir of [-1,1]) {
     s.box(plaster,cx+dir*2.725,z-.071,0,2.67,1.75,.142);
     s.box(trim,cx+dir*1.815,z+.035,0,2.67,.106,.096);
-    s.box(trim,cx+dir*1.134,z+.035,0,2.67,.071,.096);
+    s.box(trim,cx+dir*1.417,z+.035,0,2.67,.071,.096);
     s.box(plaster,cx+dir*2.24,z-1.361,-.21,2.77,.392,.392);
     s.box(skirting,cx+dir*2.24,z-1.361,-.21,.391,.411,.411);
   }
-  s.box(trim,cx,z+.035,0,2.67,.071,.096);
-  for (const [base,top] of [[0,.361],[2.152,2.236],[2.571,2.672]]) s.box(trim,cx,z+.035,base,top,3.724,.096);
+  s.box(trim,cx,z+.035,2.299,2.67,3.724,.096);
   s.box(plaster,cx,z-1.061,2.734,2.998,5.526,2.143);
   s.box(0xb4b2a8,cx,z-1.065,-.211,0,4.823,2.16);
   s.box(0x9e9f98,cx,z-2.304,-.211,-.101,4.838,.32);
   s.box(0xaead9f,cx,z-4.882,-.21,-.167,3.567,4.892);
-  s.glass.box(cx,z+.033,y+.349,y+2.597,3.587,.013);
+  // 中间留给可开合的磨砂门。仅两侧窄窗透光，门后的住户不会在切换时露出。
   for(const dir of [-1,1]) {
-    const x=cx+dir*.568;
-    for(const q of [x,cx+dir*1.47]) {
-      const w=q===x?1.07:.604;
-      s.box(enamel,q,z+.101,.988,1.082,w,.032);
-      s.box(red,q,z+.108,.975,1.009,w,.032);
-    }
-    const px=cx+dir*.175;
-    for(const v of [.853,1.381]) m.color(steel).rod([px,y+v,z+.098],[px,y+v,z+.197],.017);
-    m.color(0xc8b388).rod([px,y+.759,z+.196],[px,y+1.478,z+.196],.026);
+    const x=cx+dir*1.609;
+    s.glass.box(x,z+.033,y+.349,y+2.597,.359,.013);
+    s.box(trim,x,z+.035,0,.361,.359,.096);
+    s.box(enamel,x,z+.101,.988,1.082,.334,.032);
+    s.box(red,x,z+.108,.975,1.009,.334,.032);
   }
   s.box(0x444c4e,cx,z+.711,.002,.014,2.701,1.267);
   for(let j=-7;j<=7;j++) s.box(0x616866,cx,z+.711+.075*j,.014,.017,2.594,.043);

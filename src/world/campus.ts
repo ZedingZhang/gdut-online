@@ -7,7 +7,12 @@ import { dormPlan, entryApron, entryWall, FASCIA, type DormPlan } from './dormPl
 
 export type Ring = Float32Array; // x0,z0,x1,z1,...
 export type Poly = Ring[]; // [外环, 内环...]
-export interface Door { x: number; z: number; nx: number; nz: number; y: number }
+export interface Door { x: number; z: number; nx: number; nz: number; y: number; porch?: number }
+/** 无论普通入口还是双门门厅，导航都落在门外的平地上。 */
+export function doorPoint(d: Door): [number,number,number] {
+  const gap=(d.porch??0)+1.4;
+  return [d.x+d.nx*gap,d.y,d.z+d.nz*gap];
+}
 // 以门中心为原点，沿门外法线量距。台阶网格和单车碰撞共用尺寸。
 export const DOOR_STEP = { halfWidth: 1.91, front: 1.66, back: -0.06 };
 export interface Slab { y0: number; y1: number; polys: Poly[] }
@@ -295,6 +300,15 @@ export class Campus implements Space {
 
   /** 旧存档可能落在新花坡、校名石内或拓宽后的实心楼梯下。仅在改造区重新贴地。 */
   restorePosition(x: number, y: number, z: number) {
+    // 门厅加深前保存的位置可能在两扇门之间，沿外法线回到同一入口。
+    for (const b of this.buildings) for (const d of b.doors) {
+      if (!d.porch || Math.abs(y-d.y)>1.4) continue;
+      const dx=x-d.x,dz=z-d.z,along=dx*d.nx+dz*d.nz;
+      if (along>=0 && along<d.porch+.48 && Math.abs(dx*d.nz-dz*d.nx)<1.76) {
+        const [u,v,w]=doorPoint(d);
+        return {x:u,y:v,z:w};
+      }
+    }
     const gate = x>280 && x<383 && z>337 && z<441;
     const library = x>69 && x<198 && z>-60 && z<43;
     const crossing = onBridge(x,z) || grade(lower,x,z)!==0;

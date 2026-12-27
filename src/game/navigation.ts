@@ -1,4 +1,4 @@
-import { pointInPoly, Surf, type Building, type Campus } from '../world/campus';
+import { doorPoint, pointInPoly, Surf, type Building, type Campus } from '../world/campus';
 import { DECK, grade, onBridge, underBridge, upper } from '../world/crossing';
 
 type Position = { x: number; y: number; z: number };
@@ -43,7 +43,7 @@ export function mapPlaces(campus: Campus, dorm: string, courier: Point, track: P
   for (const b of campus.buildings) {
     if (!b.campus || !b.name || !b.doors.length) continue;
     const d = b.doors[0];
-    places.push({ name: b.name, p: [d.x + d.nx * 1.4, d.y, d.z + d.nz * 1.4], icon: iconFor(b, dorm), building: b });
+    places.push({ name: b.name, p: doorPoint(d), icon: iconFor(b, dorm), building: b });
   }
   const frequent = [dorm, '图书馆', dorm.startsWith('西') ? '广工西三食堂' : '第二饭堂', '菜鸟驿站', '校医院', '中心体育场跑道', 'A 区篮球场', '工大广场（正门）'];
   const priority = (p: MapPlace) => {

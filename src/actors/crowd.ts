@@ -27,9 +27,10 @@ export function crowdLooks() {
   }
   return geos;
 }
+const rodGeo = new THREE.CylinderGeometry(0.009, 0.009, 0.85, 6);
 let umbGeo: THREE.BufferGeometry | null = null; const umbMats = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.6, side: THREE.DoubleSide }));
 /** 举在右手上方的伞 */
-export function umbrella(i: number) { umbGeo ??= new THREE.ConeGeometry(0.58, 0.26, 8, 1, true).translate(0, 0.13, 0); const g = new THREE.Group(), top = new THREE.Mesh(umbGeo, umbMats[i % umbMats.length]), rod = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.85, 6), umbMats[2]); top.position.y = 0.85; rod.position.y = 0.55; top.castShadow = true; g.add(top, rod); g.position.set(-0.2, 1.05, 0.16); return g; }
+export function umbrella(i: number) { umbGeo ??= new THREE.ConeGeometry(0.58, 0.26, 8, 1, true).translate(0, 0.13, 0); const g = new THREE.Group(), top = new THREE.Mesh(umbGeo, umbMats[i % umbMats.length]), rod = new THREE.Mesh(rodGeo, umbMats[2]); top.position.y = 0.85; rod.position.y = 0.55; top.castShadow = true; g.add(top, rod); g.position.set(-0.2, 1.05, 0.16); return g; }
 
 const UMB = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a], BIKES = [0xffc725, 0xf2b632, 0x46b06a, 0xe8e8e8, 0x2f7fd6, 0xffce23, 0x23262a];
 
@@ -71,12 +72,31 @@ export class Crowd {
   private distantShadows: THREE.BufferGeometry[];
   group = new THREE.Group(); list: Walker[] = []; private hot: Record<Kind, number[]> = { dorm: [], teach: [], canteen: [], library: [] }; private rigs: Rig[] = []; private mesh: CrowdMesh; private cool = 0; private bindT = 0; private frustum = new THREE.Frustum(); private m4 = new THREE.Matrix4(); private n = 0; private rigN = 0; enabled = true; private frame = 0; private avoid: Avoid; private me: Body = { x: 0, y: 0, z: 0, yaw: 0, v: 0, speed: 0, mode: 'me', seed: -1, hello: 0, cap: 0, shift: 0, jam: 0, fixed: true };
   private bounds = new THREE.Sphere();
-  constructor(private c: Campus, private props: Props, max: number, rigMax: number) {
+  private readonly lanes: Float32Array;
+  visitors: Body[] = [];
+  constructor(private c: Campus, private props: Props, max: number, rigMax: number,
+      managedDoors: readonly Door[] = [], visitors=0) {
     this.rows = new ParkingRows(props.racks);
+    // 教四门前的校道路口和门厅重叠。把路过的车流、人流引到门垫外沿，
+    // 保留玩家导航和进楼住户使用的原始路网及节点编号。
+    this.lanes=managedDoors.length ? c.gn.slice() : c.gn;
+    for (const d of managedDoors) {
+      const edge=(d.porch ?? 0)+4.55;
+      for (let i=0;i<this.lanes.length;i+=3) {
+        if (Math.abs(this.lanes[i+1]-d.y)>1) continue;
+        const x=this.lanes[i]-d.x, z=this.lanes[i+2]-d.z;
+        const out=x*d.nx+z*d.nz;
+        if (out<0 || out>=edge || Math.abs(x*d.nz-z*d.nx)>4) continue;
+        this.lanes[i]+=d.nx*(edge-out);
+        this.lanes[i+2]+=d.nz*(edge-out);
+      }
+    }
     const L = crowdLooks(), kind = (k: string): Kind | null => (k === 'eng' || k === 'teach' ? 'teach' : k === 'dorm' || k === 'canteen' || k === 'library' ? k : null);
     for (const b of c.buildings) {
       const k = kind(b.kind); if (!k || !b.campus) continue;
       for (const d of b.doors) {
+        // 有常驻住户通行的门不能再作为临时人群的生成或回收点。
+        if (managedDoors.includes(d)) continue;
         const x = d.x + d.nx * 1.5, z = d.z + d.nz * 1.5, n = c.nearestNode(x, z, d.y, 30);
         if (n < 0) continue;
         this.doorNodes.set(n, d);
@@ -88,7 +108,7 @@ export class Crowd {
     }
     this.rigShadows = L.map(look => look.shadow);
     this.distantShadows = fars.map(shadowGeometry);
-    const caps = L.map(() => 0); this.avoid = new Avoid(max + 1);
+    const caps = L.map(() => 0); this.avoid = new Avoid(max + visitors + 1);
     for (let i = 0; i < max; i++) { const camo = i % 7 === 3, k = camo ? GEO + (Math.floor(i / 7) % CAMO) : (i * 7) % GEO; caps[k]++; this.list.push({ k, s: L[k].h * (0.97 + hash2(i, 5) * 0.06), rig: null, phase: hash2(i, 8) * 6.28, act: 'move', mode: 'off', trip: null, path: [], i: 0, x: 0, y: 0, z: 0, yaw: 0, speed: 1.4, v: 0, lat: 0.5, wide: 1, camo, seed: i, t: 0, hello: 0, spot: -1, d: 0, cap: 9, shift: 0, jam: 0 }); }
     for (let i = 0; i < rigMax; i++) {
       const h = new Human(L[i % GEO].g, 1);
@@ -134,7 +154,7 @@ export class Crowd {
   }
   /** 取一条从某栋楼到另一栋楼、且经过玩家附近的路线；没有就在附近随便走走 */
   private route(px: number, pz: number, first: boolean, fl: Flow[], bike: boolean, peak: number): { path: number[]; at: number } | null {
-    const g = this.c.gn, r = Math.random, by = r() < peak * 0.85 ? 26 : 999; let sum = 0; for (const f of fl) sum += f[2]; // 高峰时大多数人会从玩家身边经过
+    const g = this.lanes, r = Math.random, by = r() < peak * 0.85 ? 26 : 999; let sum = 0; for (const f of fl) sum += f[2]; // 高峰时大多数人会从玩家身边经过
     for (let t = 0; t < 16; t++) {
       let q = r() * sum, f = fl[0]; for (const e of fl) { f = e; if ((q -= e[2]) <= 0) break; }
       const A = this.hot[f[0]], C = this.hot[f[1]]; if (!A.length || !C.length) continue;
@@ -183,7 +203,7 @@ export class Crowd {
     if (bike) path.push(b);
     return { path, at: 0 };
   }
-  private seen(n: number) { const g = this.c.gn; return this.frustum.containsPoint(this.v.set(g[n * 3], g[n * 3 + 1] + 1, g[n * 3 + 2])); }
+  private seen(n: number) { const g = this.lanes; return this.frustum.containsPoint(this.v.set(g[n * 3], g[n * 3 + 1] + 1, g[n * 3 + 2])); }
   private v = new THREE.Vector3();
   private place(w: Walker, px: number, pz: number, first: boolean, hour: number, day: number, rain: boolean, foot = false): boolean {
     const r = Math.random, k = rush(hour, day), peak = Math.max(k.before, k.after); if (!rain && r() > peak * 0.8 && this.rest(w, px, pz, hour)) return true;
@@ -220,11 +240,11 @@ export class Crowd {
       if (from) { mode = 'walk'; speed = 1.25 + lat * .35; t = 0; }
     }
     w.act = mode === 'ride' ? 'ride' : 'move';
-    const g = this.c.gn, a = path[at], b = path[Math.min(at + 1, path.length - 1)]; w.mode = mode; w.path = path; w.i = at + 1; w.x = g[a * 3] + (g[b * 3] - g[a * 3]) * t; w.y = g[a * 3 + 1] + (g[b * 3 + 1] - g[a * 3 + 1]) * t; w.z = g[a * 3 + 2] + (g[b * 3 + 2] - g[a * 3 + 2]) * t; w.yaw = Math.atan2(g[b * 3] - g[a * 3], g[b * 3 + 2] - g[a * 3 + 2]); w.speed = w.v = speed; w.lat = lat; w.hello = w.shift = w.jam = 0; w.d = 99; this.measure(w);
+    const g = this.lanes, a = path[at], b = path[Math.min(at + 1, path.length - 1)]; w.mode = mode; w.path = path; w.i = at + 1; w.x = g[a * 3] + (g[b * 3] - g[a * 3]) * t; w.y = g[a * 3 + 1] + (g[b * 3 + 1] - g[a * 3 + 1]) * t; w.z = g[a * 3 + 2] + (g[b * 3 + 2] - g[a * 3 + 2]) * t; w.yaw = Math.atan2(g[b * 3] - g[a * 3], g[b * 3 + 2] - g[a * 3 + 2]); w.speed = w.v = speed; w.lat = lat; w.hello = w.shift = w.jam = 0; w.d = 99; this.measure(w);
     return true;
   }
   /** 走在车行道上可以散开，人行道和楼梯上靠拢 */
-  private measure(w: Walker) { const g = this.c.gn, a = w.path[w.i - 1], b = w.path[Math.min(w.i, w.path.length - 1)], y = Math.max(g[a * 3 + 1], g[b * 3 + 1]); w.wide = y < 0.8 && this.c.groundSurface((g[a * 3] + g[b * 3]) / 2, (g[a * 3 + 2] + g[b * 3 + 2]) / 2) === Surf.Road ? 2.3 : Math.abs(g[a * 3 + 1] - g[b * 3 + 1]) > 0.3 ? 1 : 1.9; }
+  private measure(w: Walker) { const g = this.lanes, a = w.path[w.i - 1], b = w.path[Math.min(w.i, w.path.length - 1)], y = Math.max(g[a * 3 + 1], g[b * 3 + 1]); w.wide = y < 0.8 && this.c.groundSurface((g[a * 3] + g[b * 3]) / 2, (g[a * 3 + 2] + g[b * 3 + 2]) / 2) === Surf.Road ? 2.3 : Math.abs(g[a * 3 + 1] - g[b * 3 + 1]) > 0.3 ? 1 : 1.9; }
   /** 离路中线多远（靠右为正）：单车走内侧，行人走外侧 */
   private offset(w: Walker) {
     const road = w.wide > 2, tight = w.wide < 1.2, o = w.mode === 'ride' ? (road ? 0.45 + w.lat * 1.35 : 0.4 + w.lat * 0.7) : tight ? w.lat : road ? 1.7 + w.lat : 1.05 + w.lat * 1.15;
@@ -254,6 +274,7 @@ export class Crowd {
     for (const w of this.list) if (w.mode === 'walk' || w.mode === 'ride') {
       this.moving.push(w);
     }
+    for (const v of this.visitors) this.moving.push(v);
     this.me.x = px; this.me.y = py; this.me.z = pz;
     this.moving.push(this.me);
     return this.moving;
@@ -263,7 +284,7 @@ export class Crowd {
   count() { let n = 0; for (const w of this.list) if (w.mode !== 'off') n++; return n; }
 
   private followPath(w: Walker, dt: number, dx: number, dz: number, ms: number, mc: number) {
-    const g = this.c.gn, m = this.me, py = m.y;
+    const g = this.lanes, m = this.me, py = m.y;
     // 沿路线走，靠右；避开玩家
     const door = w.i === w.path.length - 1 ? this.doorNodes.get(w.path[w.i]) : undefined;
     const a = w.path[w.i - 1] * 3, b = w.path[w.i] * 3, sx = g[b] - g[a], sz = g[b + 2] - g[a + 2];
@@ -341,7 +362,7 @@ export class Crowd {
       if (rig) rig.h.group.visible = visible;
       if (w.hello > 0 && rig) { w.v = damp(w.v, 0, 10, dt); w.yaw = dampAngle(w.yaw, Math.atan2(-dx, -dz), 7, dt); rig.h.action = 'wave'; rig.h.update(dt, 0); rig.h.group.position.set(w.x, w.y, w.z); rig.h.group.rotation.y = w.yaw; if (w.hello - dt <= 0) rig.h.action = w.act; continue; }
       const lastHeading = w.yaw;
-      if (!w.trip?.step(w, dt, this.c.gn) && !this.followPath(w, dt, dx, dz, ms, mc)) {
+      if (!w.trip?.step(w, dt, this.lanes) && !this.followPath(w, dt, dx, dz, ms, mc)) {
         this.off(w); on--; continue;
       }
       const um = visible && rain && w.mode === 'walk' && !w.fixed && w.seed % 5 !== 0 && this.c.ceilingAt(w.x, w.z, w.y) === Infinity; if (um) this.mesh.addUmbrella(w.x, w.y, w.z, w.yaw, w.s, UMB[w.seed % UMB.length]); if (rig) rig.h.hold = um ? 1 : 0;

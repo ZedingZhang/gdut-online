@@ -1,5 +1,6 @@
 // 任务与固定人物。任务进度存成一个数字：第几步；DONE 表示完成。
 import type { Game } from './game';
+import { doorPoint } from '../world/campus';
 import { CATS, SPOTS } from './data';
 import { hhmm } from './state';
 import { randomLook, type Look } from '../actors/humanoid';
@@ -9,7 +10,7 @@ export const DONE = 99;
 type V3 = [number, number, number];
 export interface Step { text: (g: Game) => string; at?: (g: Game) => V3 | null; /** 满足后自动进入下一步 */ when?: (g: Game) => boolean }
 export interface Quest { id: string; title: string; brief: string; steps: Step[]; done: (g: Game) => void }
-const door = (g: Game, name: string): V3 => { const d = g.campus.building(name).doors[0]; return [d.x + d.nx * 1.4, d.y, d.z + d.nz * 1.4]; };
+const door = (g: Game, name: string): V3 => doorPoint(g.campus.building(name).doors[0]);
 const npc = (id: string) => (g: Game): V3 | null => { const n = g.people.find((p) => p.def.id === id); return n ? [n.x, n.y, n.z] : null; };
 
 export const QUESTS: Quest[] = [

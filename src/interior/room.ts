@@ -8,9 +8,11 @@ import { makeRng, pick, type Rng } from '../util/math';
 import { buildDormRoom } from './dorm';
 import { ART_SIZE, dormArt, type DormCard } from './dormArt';
 import { dressDorm, dressLevels } from './dormView';
-import { EastDorm } from './eastDorm';
-import { DormLife } from './dormLife';
-import { dressResidents } from './dormResidents';
+import { EastDorm, NEIGHBOURS } from './eastDorm';
+import type { DormLife } from './dormLife';
+import { isDining, seatFor, type Passage } from './residentRoutes';
+import { classroom, diningHall } from './residentSchedule';
+import { dressPassage } from './passageView';
 import { drawSigns, SIGN_SIZE } from './dormSigns';
 import { ceilingUnits, courtyard, deskAndStool, textbook } from './classroom';
 import { classMural, hallMural, ledClock, notices, slide } from './classart';
@@ -66,8 +68,21 @@ export class Room implements Space {
   private steps: { z0: number; z1: number; y: number }[] = []; private sun = new THREE.DirectionalLight(0xfff0d8, 2.4); private hemi = new THREE.HemisphereLight(0xffffff, 0xd2cec6, 1.5); private lamps: THREE.MeshStandardMaterial; private windowMat: THREE.MeshBasicMaterial; private blobs: THREE.Matrix4[] = []; private fans: THREE.Object3D[] = []; private screen: THREE.Mesh | null = null; private r: Rng;
   maxCam = 4.2; /** 黑板宽度 */ boardW = 5.6; private clock: THREE.Mesh | null = null; private clockMin = -1; private slides: THREE.Mesh[] = []; private slideKey = ''; private dayMats: { m: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial; c: THREE.Color; night: number; day: number }[] = [];
 
-  constructor(readonly kind: RoomKind, readonly title: string, readonly H = 3.5, seed = 1, card?: DormCard) {
+  life?: DormLife;
+  /** 座位号对应东五住户的固定序号，建模和安排其他同学时共用。 */
+  readonly reserved = new Map<number,number>();
+  private slideDoor?: () => void;
+
+  constructor(readonly kind: RoomKind, readonly title: string, readonly H = 3.5, seed = 1, card?: DormCard,
+      readonly passage?: Passage) {
     if (kind==='dorm' && title.startsWith('东区五栋')) this.access=new EastDorm();
+    if (passage) {
+      this.slideDoor=dressPassage(this.scene,passage);
+      const venue=passage.venue, visit=isDining(venue)?diningHall:classroom;
+      NEIGHBOURS.forEach((_,i)=>{
+        if (visit(i)===venue) this.reserved.set(seatFor(venue,i).seat,i);
+      });
+    }
     this.collider=this.access ?? new Collider();
     this.kit=new Kit(this.collider);
     this.r = makeRng(seed); const s = this.scene; s.background = new THREE.Color(0x20242a); s.add(this.hemi, this.sun, this.sun.target);
@@ -85,7 +100,17 @@ export class Room implements Space {
   private shell(W: number, D: number, floor: { tex: T.Pbr; s: number; col: number }, wall: number, skirt: number, win: { y0: number; y1: number; n: number; frame?: number; blind?: number } | null, wallTop = wall) {
     const H = this.H, k = this.kit, hw = W / 2, hd = D / 2, f = new Mesher(); f.flat([Float32Array.of(-hw, -hd, hw, -hd, hw, hd, -hw, hd)], 0, floor.s); const fm = new THREE.Mesh(f.build(), new THREE.MeshStandardMaterial({ map: floor.tex.map, normalMap: floor.tex.normalMap, color: floor.col, roughness: 0.34 })); fm.receiveShadow = true; this.scene.add(fm);
     const panel = (a: number[], b: number[], n: number[], y0: number, y1: number, c: number) => k.quad([a[0], y0, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]], [a[0], y1, a[1]], n, c), side = (a: number[], b: number[], n: number[]) => { panel(a, b, n, 0, 1.1, skirt); panel(a, b, n, 1.1, H, wallTop); };
-    side([-hw, -hd], [hw, -hd], [0, 0, 1]); side([hw, -hd], [hw, hd], [-1, 0, 0]); side([hw, hd], [-hw, hd], [0, 0, -1]);
+    side([-hw, -hd], [hw, -hd], [0, 0, 1]);
+    // 开真实门洞，保留整圈碰撞供玩家按 E 进出，住户则由门厅驱动穿过。
+    const door=this.passage?.inner;
+    if (door?.nx) {
+      const a=[hw,door.z-.76], b=[hw,door.z+.76], n=[-1,0,0];
+      side([hw,-hd],a,n); side(b,[hw,hd],n); panel(a,b,n,2.18,H,wallTop);
+    } else side([hw,-hd],[hw,hd],[-1,0,0]);
+    if (door?.nz) {
+      const a=[door.x+.76,hd], b=[door.x-.76,hd], n=[0,0,-1];
+      side([hw,hd],a,n); side(b,[-hw,hd],n); panel(a,b,n,2.18,H,wallTop);
+    } else side([hw,hd],[-hw,hd],[0,0,-1]);
     if (!win) side([-hw, hd], [-hw, -hd], [1, 0, 0]);
     else { // 窗墙：下墙、上梁、窗间柱，外面是发光的天空面
       panel([-hw, hd], [-hw, -hd], [1, 0, 0], 0, win.y0, skirt); panel([-hw, hd], [-hw, -hd], [1, 0, 0], win.y1, H, wallTop); const w = D / win.n;
@@ -113,7 +138,11 @@ export class Room implements Space {
     const arm = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.3, 0.05), m); arm.position.set(x, y + 0.14, z); h.position.set(x, y, z); h.rotation.set(-2.05, 0, turn, 'YXZ'); this.scene.add(arm, h); this.fans.push(g);
   }
   private sign(tex: THREE.Texture, x: number, y: number, z: number, w: number, h: number, ry: number, glow = 0.35) { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: glow })); m.position.set(x, y, z); m.rotation.y = ry; this.scene.add(m); return m; }
-  private doorAt(x: number, z: number, axis: 'x' | 'z', inward: number, label = '离开', col = 0x7a4a2c) { const k = this.kit; if (axis === 'x') { k.box(x, z, 0, 2.2, 0.1, 1.3, col); k.box(x + inward * 0.06, z, 0.95, 1.05, 0.06, 0.14, 0xd0d3d6); } else { k.box(x, z, 0, 2.2, 1.3, 0.1, 0x7a4a2c); k.box(x + 0.4, z + inward * 0.06, 0.95, 1.05, 0.14, 0.06, 0xd0d3d6); } const px = axis === 'x' ? x + inward * 0.75 : x, pz = axis === 'z' ? z + inward * 0.75 : z; this.spots.push({ x: px, z: pz, r: 1.1, label, act: 'exit' }); this.spawn = { x: axis === 'x' ? x + inward * 2.5 : x, z: axis === 'z' ? z + inward * 2.5 : z, yaw: axis === 'x' ? (inward * Math.PI) / 2 : inward > 0 ? 0 : Math.PI }; }
+  private doorAt(x: number, z: number, axis: 'x' | 'z', inward: number, label = '离开', col = 0x7a4a2c) {
+    const k = this.kit;
+    if (!this.passage && axis === 'x') { k.box(x, z, 0, 2.2, 0.1, 1.3, col); k.box(x + inward * 0.06, z, 0.95, 1.05, 0.06, 0.14, 0xd0d3d6); }
+    else if (!this.passage) { k.box(x, z, 0, 2.2, 1.3, 0.1, 0x7a4a2c); k.box(x + 0.4, z + inward * 0.06, 0.95, 1.05, 0.14, 0.06, 0xd0d3d6); }
+    const px = axis === 'x' ? x + inward * 0.75 : x, pz = axis === 'z' ? z + inward * 0.75 : z; this.spots.push({ x: px, z: pz, r: 1.1, label, act: 'exit' }); this.spawn = { x: axis === 'x' ? x + inward * 2.5 : x, z: axis === 'z' ? z + inward * 2.5 : z, yaw: axis === 'x' ? (inward * Math.PI) / 2 : inward > 0 ? 0 : Math.PI }; }
   private chair(x: number, z: number, y: number, rot: number, col: number, h = 0.46) { const k = this.kit, s = Math.sin(rot), c = Math.cos(rot); k.box(x, z, y + h - 0.05, y + h, 0.42, 0.42, col, rot); k.box(x - s * 0.21, z - c * 0.21, y + h, y + h + 0.42, 0.42, 0.04, col, rot); for (const a of [-1, 1]) for (const b of [-1, 1]) k.box(x + c * a * 0.18 + s * b * 0.18, z - s * a * 0.18 + c * b * 0.18, y, y + h - 0.04, 0.03, 0.03, 0x4a4e54, rot); }
 
   // ---------------------------------------------------------------- 教室
@@ -154,7 +183,7 @@ export class Room implements Space {
         }
         k.solid(bx,z+.03,w,.4,y+.8,y);
         this.blob(bx,z-.25,w+.4,1,y);
-        for (let s = 0; s < n; s++) { const x = bx - w / 2 + (s + 0.5) * sw; this.seats.push({ x, y, z: z - 0.5, rot: 0, h: 0.46 }); if (this.r() < 0.3) textbook(k, x + 0.05, z, y + 0.755, pick([0xf5f2ea, 0xc7563f, 0x3d6fa5, 0xe0b84a], this.r), this.r() * 0.6 - 0.3); else if (this.r() < 0.12) { k.box(x + 0.18, z + 0.08, y + 0.755, y + 0.95, 0.06, 0.06, pick([0x8fb9d6, 0xe6e8ea, 0x4f8f6a], this.r)); k.box(x + 0.18, z + 0.08, y + 0.95, y + 0.98, 0.04, 0.04, 0x2d3136); } }
+        for (let s = 0; s < n; s++) { const x = bx - w / 2 + (s + 0.5) * sw; this.seats.push({ x, y, z: z - 0.5, rot: 0, h: 0.46 }); if (this.reserved.has(this.seats.length-1)) continue; if (this.r() < 0.3) textbook(k, x + 0.05, z, y + 0.755, pick([0xf5f2ea, 0xc7563f, 0x3d6fa5, 0xe0b84a], this.r), this.r() * 0.6 - 0.3); else if (this.r() < 0.12) { k.box(x + 0.18, z + 0.08, y + 0.755, y + 0.95, 0.06, 0.06, pick([0x8fb9d6, 0xe6e8ea, 0x4f8f6a], this.r)); k.box(x + 0.18, z + 0.08, y + 0.95, y + 0.98, 0.04, 0.04, 0x2d3136); } }
         k.solid(bx, z - 0.55, w - 0.1, 0.42, y + 0.85, y); } }
     if (tier) { const last = this.steps[this.steps.length - 1]; k.box(0, last.z0 - (last.z0 + D / 2) / 2, 0, last.y, W, last.z0 + D / 2, floor); this.steps.push({ z0: -D / 2, z1: last.z0, y: last.y }); }
     // 天花：白色横梁、平板灯、外露风管、风扇
@@ -166,9 +195,9 @@ export class Room implements Space {
     const last = tier ? this.heightAt(0, -D / 2 + 0.1) : 0, y0 = last + (tier ? 0 : 0.1), y1 = dy + (tier ? 0.05 : 0.2), mh = y1 - y0, tw = 2048, th = Math.round((tw * mh) / W); this.sign(canvasTex(tw, th, (g) => (tier ? hallMural : classMural)(g, tw, th, kind)), 0, (y0 + y1) / 2, -D / 2 + 0.012, W, mh, 0, 0.04);
     // 走廊一侧：高窗、门框
     const cy0 = tier ? 3.95 : 2.7, cy1 = tier ? 4.55 : 3.3, cm = new THREE.MeshBasicMaterial({ color: 0xffffff }); const cp = new THREE.Mesh(new THREE.PlaneGeometry(D - 1.2, cy1 - cy0).rotateY(-Math.PI / 2), cm); cp.position.set(W / 2 - 0.012, (cy0 + cy1) / 2, 0); this.scene.add(cp); this.dayMats.push({ m: cm, c: new THREE.Color(0xb9cbc6), night: 0.05, day: 0.75 }); for (const y of [cy0, cy1]) k.box(W / 2 - 0.02, 0, y - 0.03, y + 0.03, 0.05, D - 1.2, black); for (let z = -D / 2 + 0.6; z <= D / 2 - 0.55; z += (D - 1.2) / 10) k.box(W / 2 - 0.02, z, cy0, cy1, 0.05, 0.05, black);
-    const cream = 0xd6d3bf, bz = -D / 2 + (tier ? 0.85 : 0.7), by = tier ? this.heightAt(0, bz) : 0; for (const [z, y] of [[bz, by], [front - 3.1, 0]]) { for (const s of [-1, 1]) k.box(W / 2 - 0.04, z + s * 0.69, y, y + 2.27, 0.1, 0.08, 0x565b5e); k.box(W / 2 - 0.04, z, y + 2.2, y + 2.28, 0.1, 1.46, 0x565b5e); }
+    const cream = 0xd6d3bf, bz = -D / 2 + (tier ? 0.85 : 0.7), by = tier ? this.heightAt(0, bz) : 0; for (const [z, y] of [[bz, by], [front - 3.1, 0]]) { if (this.passage && z>0) continue; for (const s of [-1, 1]) k.box(W / 2 - 0.04, z + s * 0.69, y, y + 2.27, 0.1, 0.08, 0x565b5e); k.box(W / 2 - 0.04, z, y + 2.2, y + 2.28, 0.1, 1.46, 0x565b5e); }
     k.box(W / 2 - 0.05, bz, by, by + 2.2, 0.1, 1.3, cream); k.box(W / 2 - 0.11, bz + 0.42, by + 0.95, by + 1.05, 0.06, 0.14, 0xd0d3d6); k.box(W / 2 - 0.09, bz, by + 1.45, by + 1.85, 0.05, 0.3, 0xbfd6de); this.sign(canvasTex(128, 64, (g) => { g.fillStyle = '#22543d'; g.fillRect(0, 0, 128, 64); g.fillStyle = '#fff'; g.font = `bold 36px ${T.FONT}`; g.textAlign = 'center'; g.fillText('后门', 64, 45); }), W / 2 - 0.03, by + 2.44, bz, 0.5, 0.25, -Math.PI / 2, 0.6);
-    k.box(W / 2 - 0.02, front - 4.05, 1.25, 1.38, 0.03, 0.24, 0xf4f4f2); // 门边的灯控开关
+    k.box(W / 2 - 0.02, front - (this.passage?4.81:4.05), 1.25, 1.38, 0.03, 0.24, 0xf4f4f2); // 门边的灯控开关
     this.spots.push({ x: W / 2 - 0.8, z: bz, r: 1.15, label: '从后门离开', act: 'back' }); this.back = { x: W / 2 - 1.2, z: bz, yaw: -Math.PI / 2 }; this.aisle = tier ? [-3.18, 3.18] : [-0.98]; this.ends = blocks.flatMap(([bx, n]) => [bx - (n * sw) / 2 - 0.42, bx + (n * sw) / 2 + 0.42]);
     this.scene.add(wood.mesh(new THREE.MeshStandardMaterial({ vertexColors: true, map: grainTex(), roughness: 0.36 })));
     this.doorAt(W / 2 - 0.05, front - 3.1, 'x', -1, '离开', cream); const free = this.seats[Math.floor(this.seats.length * 0.3)]; free.taken = true; this.me = free; this.maxCam = tier ? 5 : 3.6;
@@ -207,22 +236,27 @@ export class Room implements Space {
       const gl = new THREE.Mesh(new THREE.BoxGeometry(L, 0.55, 0.02), new THREE.MeshStandardMaterial({ color: 0xcfe6ee, transparent: true, opacity: 0.25, roughness: 0.05 })); gl.position.set(x, 1.35, z + 0.3); this.scene.add(gl); k.box(x, z - 0.2, 2.55, 3.15, L + 0.2, 0.12, 0x9e1626);
       this.sign(canvasTex(512, 96, (g) => { g.fillStyle = '#9e1626'; g.fillRect(0, 0, 512, 96); g.fillStyle = '#ffe9c4'; g.font = `bold 56px ${T.FONT}`; g.textAlign = 'center'; g.fillText(names[i], 256, 68); }), x, 2.85, z - 0.13, 3.2, 0.58, 0, 0.7); this.staff.push({ x, z: z - 1, rot: 0 }); this.spots.push({ x, z: z + 1.1, r: 1.5, label: `看看${names[i]}有什么`, act: 'order' }); }
     k.box(0, -D / 2 + 0.2, 0, this.H, W, 0.1, 0xe9e2d4);
-    for (let i = 0; i < 5; i++) for (let j = 0; j < 4; j++) { const x = -9.8 + i * 4.7, zz = -2.8 + j * 2.9; k.box(x, zz, 0.7, 0.75, 1.9, 0.8, pick([0xf0a24a, 0x5fb0a8, 0xf0a24a], r)); k.box(x, zz, 0, 0.7, 0.1, 0.1, 0x6a7178); k.box(x, zz, 0.02, 0.07, 1.3, 0.5, 0x6a7178); k.solid(x, zz, 1.9, 0.8, 0.8); this.blob(x, zz, 2.8, 2.6); for (const s of [-1, 1]) for (const a of [-0.48, 0.48]) { const rot = s < 0 ? 0 : Math.PI; this.chair(x + a, zz + s * 0.72, 0, rot, 0xe7e3da); this.seats.push({ x: x + a, y: 0, z: zz + s * 0.72, rot, h: 0.46 }); if (r() < 0.25) { k.box(x + a, zz + s * 0.18, 0.75, 0.77, 0.38, 0.27, 0xc7ccd0); k.box(x + a, zz + s * 0.18, 0.77, 0.8, 0.16, 0.16, 0xf2ead8); } } }
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 4; j++) { const x = -9.8 + i * 4.7, zz = -2.8 + j * 2.9; k.box(x, zz, 0.7, 0.75, 1.9, 0.8, pick([0xf0a24a, 0x5fb0a8, 0xf0a24a], r)); k.box(x, zz, 0, 0.7, 0.1, 0.1, 0x6a7178); k.box(x, zz, 0.02, 0.07, 1.3, 0.5, 0x6a7178); k.solid(x, zz, 1.9, 0.8, 0.8); this.blob(x, zz, 2.8, 2.6); for (const s of [-1, 1]) for (const a of [-0.48, 0.48]) { const rot = s < 0 ? 0 : Math.PI; this.chair(x + a, zz + s * 0.72, 0, rot, 0xe7e3da); this.seats.push({ x: x + a, y: 0, z: zz + s * 0.72, rot, h: 0.46 }); if (this.reserved.has(this.seats.length-1)) continue; if (r() < 0.25) { k.box(x + a, zz + s * 0.18, 0.75, 0.77, 0.38, 0.27, 0xc7ccd0); k.box(x + a, zz + s * 0.18, 0.77, 0.8, 0.16, 0.16, 0xf2ead8); } } }
     for (let i = 0; i < 4; i++) for (const x of [-9, -3, 3, 9]) this.light(x, -6 + i * 4.4, 1.2, 0.3); for (const x of [-7, 0, 7]) this.fan(x, 1.5);
     this.sign(canvasTex(1024, 128, (g) => { g.fillStyle = '#f6f1e6'; g.fillRect(0, 0, 1024, 128); g.fillStyle = '#9e1626'; g.font = `bold 64px ${T.FONT}`; g.textAlign = 'center'; g.fillText('一粥一饭 当思来处不易', 512, 86); }), W / 2 - 0.04, 2.7, 0, 6, 0.75, -Math.PI / 2, 0.15);
-    k.box(W / 2 - 0.8, -4.5, 0, 1.3, 0.8, 2.2, 0x9aa4ab); k.solid(W / 2 - 0.8, -4.5, 0.8, 2.2, 1.3);
-    this.doorAt(4, D / 2 - 0.05, 'z', -1); this.me = this.seats[37]; this.me.taken = true; this.maxCam = 5.2;
+    k.box(12.2,-4.5,0,.94,.8,2.2,0x9aa4ab);
+    k.solid(12.2,-4.5,.8,2.2,1.3);
+    k.box(12.16,-4.5,.94,.99,.96,2.27,0xc6cecf);
+    k.box(12.56,-4.5,.99,1.37,.073,2.2,0x315f61);
+    for (let i=0;i<4;i++) k.box(12.07,-3.82,.99+i*.037,1.023+i*.037,.35,.48,0x85979c);
+    this.sign(canvasTex(512,96,g=>{
+      g.fillStyle='#285e5f'; g.fillRect(0,0,512,96); g.textAlign='center';
+      g.fillStyle='#fff'; g.font=`bold 59px ${T.FONT}`; g.fillText('餐 盘 回 收',256,68);
+    }),12.519,1.19,-4.5,1.52,.293,-Math.PI/2,.21);
+    this.doorAt(4,D/2-.05,'z',-1);
+    // 最后一排椅背在 z=6.62，进场时落在门内横向过道，避开取餐队伍和就坐者。
+    if (this.passage) this.spawn={x:5.68,z:7.44,yaw:Math.PI};
+    this.me = this.seats[37]; this.me.taken = true; this.maxCam = 5.2;
   }
 
   // ---------------------------------------------------------------- 宿舍（上床下桌）
   private dormView?: ReturnType<typeof dressDorm>;
   private levelView?: ReturnType<typeof dressLevels>;
-  neighbours?: ReturnType<typeof dressResidents>;
-  populateDorm(previous: DormLife | undefined, hour: number) {
-    const life = previous ?? new DormLife(this.access!,hour);
-    this.neighbours = dressResidents(this,life,blobTex());
-    return life;
-  }
   get residentsVisible() { return this.dormView?.bedroom.visible ?? true; }
   private dorm(card?: DormCard) {
     const room=buildDormRoom(this.kit,this.H,this.access,this.r,this.lightPanels);
@@ -276,7 +310,8 @@ export class Room implements Space {
     this.scene.environment = env; this.scene.environmentIntensity = 0.25; const day = 1 - night;
     this.windowMat.color.copy(sky).multiplyScalar(0.35 + day * 1.25); this.sun.intensity = day * 2.6 * (1 - overcast * 0.8); this.hemi.intensity = 1.15 + day * 0.65; this.lamps.emissiveIntensity = 1.2 + night * 0.9; for (const q of this.dayMats) { const v = q.night + (q.day - q.night) * day; if (q.m instanceof THREE.MeshStandardMaterial) q.m.emissive.copy(q.c).multiplyScalar(v); else q.m.color.copy(q.c).multiplyScalar(v); } for (const f of this.fans) f.rotation.y += dt * 9;
     this.dormView?.update(dt,hour,day,overcast,reflectFrom);
-    this.levelView?.(viewer,day,this.neighbours?.life);
+    this.slideDoor?.();
+    this.levelView?.(viewer,day,this.life);
     if (this.leaves) {
       // 在本地房间坐标里将日照方向转向窗墙，随课表时间移动斜影。阴天保留天光。
       const elevation = Math.max(0,Math.sin((hour-6)*Math.PI/12));
@@ -293,7 +328,6 @@ export class Room implements Space {
     }
   }
   dispose() {
-    this.neighbours?.dispose();
     this.dormView?.dispose();
     const materials = new Set<THREE.Material>();
     this.scene.traverse(o => {

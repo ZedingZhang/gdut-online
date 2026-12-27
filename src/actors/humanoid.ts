@@ -9,7 +9,7 @@ import { CRANK, HANDLE } from './bike';
 import { NEAR_SHADOW } from '../engine/layers';
 export { buildHumanGeometry, type Look } from './figure';
 
-export type Action = 'move' | 'sit' | 'type' | 'deskRead' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'holdBall' | 'shoot' | 'release' | 'read' | 'pet' | /* 课堂 */ 'raise' | 'nap' | 'write' | 'point' | 'list';
+export type Action = 'move' | 'sit' | 'type' | 'deskRead' | 'eat' | 'notes' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'holdBall' | 'shoot' | 'release' | 'read' | 'pet' | /* 课堂 */ 'raise' | 'nap' | 'write' | 'point' | 'list';
 // 对话框允许快进，角色按短句节奏开合嘴和做手势，标点和句尾留出停顿。
 export function speechAt(text: string, seconds: number) {
   const at = Math.floor(seconds * 6.5);
@@ -279,7 +279,7 @@ export class Human {
     this.leadLeft = true;
     this.groundedBlend = 0;
   }
-  group = new THREE.Group(); mesh: THREE.SkinnedMesh; bones: THREE.Bone[] = []; action: Action = 'move'; phase = 0; private t = Math.random() * 20; private cur = new Float32Array(17 * 3); private tgt = new Float32Array(17 * 3); private py = 0.93; private pz = 0; pedal = 0; steer = 0; lookYaw = 0; lookPitch = 0; /** 由剧情驱动的人物的行走速度 */ pace = 0; air = 0; seatY = 0.46; /** 1 撑伞 2 双手抱箱子 */ hold: 0 | 1 | 2 = 0; /** 眨眼倒计时、眼皮开合、马尾摆动 */ private blinkT = 1 + Math.random() * 4; private lid = 1;
+  group = new THREE.Group(); mesh: THREE.SkinnedMesh; bones: THREE.Bone[] = []; action: Action = 'move'; phase = 0; private t = Math.random() * 20; private cur = new Float32Array(17 * 3); private tgt = new Float32Array(17 * 3); private py = 0.93; private pz = 0; pedal = 0; steer = 0; lookYaw = 0; lookPitch = 0; /** 由剧情驱动的人物的行走速度 */ pace = 0; air = 0; seatY = 0.46; /** 1 撑伞 2 双手抱箱子 3 端餐盘 */ hold: 0 | 1 | 2 | 3 = 0; /** 眨眼倒计时、眼皮开合、马尾摆动 */ private blinkT = 1 + Math.random() * 4; private lid = 1;
   speech = 1;
   constructor(geo: THREE.BufferGeometry, height = 1) {
     sharedMat ??= humanMaterial();
@@ -450,10 +450,32 @@ export class Human {
         S(B.chest, breathe + .08 * lift, .065 * lift * side);
       }
       if (this.hold === 1) { S(B.armR, -0.02, 0, 0.1); S(B.foreR, -2.25); S(B.handR, 0.3); } else if (this.hold === 2) for (const b of [0, 1]) { S(b ? B.armR : B.armL, -0.55, 0, b ? -0.12 : 0.12); S(b ? B.foreR : B.foreL, -1.0, b ? 0.25 : -0.25); }
+      if (this.hold===3) {
+        // 端盘时压低肩膀的摆动，手掌从两侧托住盘沿。
+        for (const side of [-1,1]) {
+          S(side>0?B.armL:B.armR,-.386,.029*side,.033*side);
+          S(side>0?B.foreL:B.foreR,-1.026,-.082*side);
+          S(side>0?B.handL:B.handR,-.16,.052*side,.5*side);
+        }
+      }
       k = w > 0.05 ? 26 : 11;
-    } else if (this.action === 'sit' || this.action === 'type' || this.action === 'deskRead' || this.action === 'read' || this.action === 'raise' || this.action === 'nap') {
+    } else if (this.action === 'sit' || this.action === 'type' || this.action === 'deskRead' || this.action === 'eat' || this.action === 'notes' || this.action === 'read' || this.action === 'raise' || this.action === 'nap') {
       baseY = this.seatY + 0.1; pz = 0; S(B.root, -0.06); S(B.spine, 0.06 + breathe); S(B.chest, 0.04); S(B.legL, -1.5, 0.1, 0.05); S(B.shinL, 1.42); S(B.legR, -1.5, -0.1, -0.05); S(B.shinR, 1.42); S(B.footL, 0.06); S(B.footR, 0.06);
-      if (this.action === 'type' || this.action === 'deskRead') {
+      if (this.action==='eat' || this.action==='notes') {
+        const meal=this.action==='eat';
+        const beat=Math.sin(t*1.69+.29*Math.sin(t*.79));
+        const bite=meal ? smooth(-.37,.82,beat) : 0;
+        const glance=meal?0:smooth(.11,.85,Math.sin(t*.63));
+        const scribble=meal?0:(1-glance)*Math.sin(13*t);
+        const lift=(1/this.group.scale.y-1)*.63;
+        S(B.spine,.112+breathe+.073*bite-.065*glance);
+        S(B.head,.37-.243*glance-.16*bite+.024*beat,.046*Math.sin(.72*t)-.054*bite);
+        // 低位勺头在餐盘内，抬手时手肘内收、手腕转向嘴边。另一手留在桌沿。
+        S(B.armL,-.71-lift-(meal?.047+.135*bite:0),-.17,.05); S(B.foreL,-.84); S(B.handL,.08);
+        S(B.armR,-.67-lift+.071*bite,.32+.59*bite,-.086-.03*bite+.038*scribble);
+        S(B.foreR,-.933-1.505*bite+.021*scribble,-.07*bite);
+        S(B.handR,.02+.47*bite+.056*scribble,.087);
+      } else if (this.action === 'type' || this.action === 'deskRead') {
         // 宿舍桌面高 76 厘米。左右手落在同一副键盘或摊开的书上。
         const reading = this.action === 'deskRead';
         const lift = (1 / this.group.scale.y - 1) * .62 + breathe * .8;
@@ -559,7 +581,7 @@ export class Human {
     pack.position.y = REST[B.pack][2] + swing * 0.092 - drop * 0.009;
     pack.rotation.z = damp(pack.rotation.z, walking ? -0.034 * this.moving * Math.cos(this.phase) - 0.06 * this.turn : 0, 11, dt);
     // 四指共用两节关节，握把、跑动和挥手时连续收放。
-    const grip = this.action === 'ride' ? 1 : this.action === 'holdBall' || this.action === 'shoot' ? 0.35 : walking ? 0.1 + 0.75 * this.running : 0.08;
+    const grip = this.action==='eat' || this.action==='notes' ? .75 : this.action === 'ride' ? 1 : this.action === 'holdBall' || this.action === 'shoot' ? 0.35 : walking ? 0.1 + 0.75 * this.running : 0.08;
     this.curl = damp(this.curl, grip, 14, dt);
     const right = readingPhone || this.hold === 1 ? Math.max(0.8, this.curl) : this.curl;
     this.bones[B.knuckleL].rotation.z = -0.72 * this.curl;
