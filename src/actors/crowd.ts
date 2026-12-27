@@ -13,9 +13,20 @@ import type { Props } from '../world/props';
 import { SLOTS } from '../game/data';
 import { clamp, damp, dampAngle, hash2, makeRng, wrapPi } from '../util/math';
 
-const GEO = 22, CAMO = 6; let geos: { g: THREE.BufferGeometry; h: number }[] = [], lods: THREE.BufferGeometry[] = [], fars: THREE.BufferGeometry[] = [];
+const GEO = 22, CAMO = 6;
+type CrowdLook = { g: THREE.BufferGeometry; h: number; lod: THREE.BufferGeometry; shadow: THREE.BufferGeometry };
+const geos: CrowdLook[] = [], lods: THREE.BufferGeometry[] = [], fars: THREE.BufferGeometry[] = [];
 /** 路人几何体只做一批，大家共用 */
-export function crowdLooks() { if (!geos.length) for (let i = 0; i < GEO + CAMO; i++) { const l = randomLook(makeRng(i * 977 + 31), i >= GEO ? 1 : 0); geos.push({ g: buildHumanGeometry(l, 0, false), h: l.height }); lods.push(buildHumanGeometry(l, 1)); fars.push(buildHumanGeometry(l, 2)); } return geos; }
+export function crowdLooks() {
+  if (!geos.length) for (let i = 0; i < GEO + CAMO; i++) {
+    const l = randomLook(makeRng(i * 977 + 31), i >= GEO ? 1 : 0);
+    const g = buildHumanGeometry(l, 0, false), lod = buildHumanGeometry(l, 1);
+    geos.push({ g, h: l.height, lod, shadow: shadowGeometry(lod) });
+    lods.push(lod);
+    fars.push(buildHumanGeometry(l, 2));
+  }
+  return geos;
+}
 let umbGeo: THREE.BufferGeometry | null = null; const umbMats = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.6, side: THREE.DoubleSide }));
 /** 举在右手上方的伞 */
 export function umbrella(i: number) { umbGeo ??= new THREE.ConeGeometry(0.58, 0.26, 8, 1, true).translate(0, 0.13, 0); const g = new THREE.Group(), top = new THREE.Mesh(umbGeo, umbMats[i % umbMats.length]), rod = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.85, 6), umbMats[2]); top.position.y = 0.85; rod.position.y = 0.55; top.castShadow = true; g.add(top, rod); g.position.set(-0.2, 1.05, 0.16); return g; }
@@ -75,7 +86,7 @@ export class Crowd {
         for (let i = b.kind === 'teach' ? 2 : 1; i > 0; i--) this.hot[k].push(n);
       }
     }
-    this.rigShadows = lods.map(shadowGeometry);
+    this.rigShadows = L.map(look => look.shadow);
     this.distantShadows = fars.map(shadowGeometry);
     const caps = L.map(() => 0); this.avoid = new Avoid(max + 1);
     for (let i = 0; i < max; i++) { const camo = i % 7 === 3, k = camo ? GEO + (Math.floor(i / 7) % CAMO) : (i * 7) % GEO; caps[k]++; this.list.push({ k, s: L[k].h * (0.97 + hash2(i, 5) * 0.06), rig: null, phase: hash2(i, 8) * 6.28, act: 'move', mode: 'off', trip: null, path: [], i: 0, x: 0, y: 0, z: 0, yaw: 0, speed: 1.4, v: 0, lat: 0.5, wide: 1, camo, seed: i, t: 0, hello: 0, spot: -1, d: 0, cap: 9, shift: 0, jam: 0 }); }

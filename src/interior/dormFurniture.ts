@@ -242,6 +242,65 @@ function desktop(p: DormParts, seat: Seat, i: number) {
   else for (let j=0;j<3;j++) k.box(1.748*s,(1.05+j*.106)*e,1.105+j%2*.044,1.188+j%2*.044,.012,.083,[0xf9da75,0x98c5ba,0xf5df98][j]);
 }
 
+/** 东五 416 的窗边窄车、床尾挂袋和半拉开的格纹床帘。 */
+export function eastStorage(p: DormParts) {
+  const {k,steel,cloth}=p, white=0xe9ece6, dark=0x45484b;
+  // 放在桌侧板与窗台之间，抽屉和座椅前仍能通行。
+  const x=-.992,z=-2.339;
+  k.solid(x,z,.493,.287,1.24);
+  for(const a of [-.211,.211]) {
+    for(const b of [-.106,.106]) {
+      p.tube(dark,.034,[x+a-.014,.036,z+b],[x+a+.014,.036,z+b]);
+      k.box(x+a,z+b,.039,.103,.02,.022,trim);
+    }
+    p.tube(white,.012,[x+a,.071,z-.106],[x+a,.869,z-.106],[x+a,.901,z-.074],
+      [x+a,.901,z+.074],[x+a,.869,z+.106],[x+a,.071,z+.106]);
+  }
+  for (const y of [.091,.367,.65]) {
+    k.box(x,z,y,y+.016,.491,.286,white);
+    for (const d of [-1,1]) {
+      k.box(x,z+d*.137,y+.016,y+.095,.491,.013,white);
+      k.box(x+d*.237,z,y+.016,y+.095,.017,.26,white);
+    }
+  }
+  for (let i=0;i<3;i++) p.cushion(x-.066,.14+.056*i,z,.276,.055,.225,[0xb7c3d5,0xd0dbdb,0xe1c994][i]);
+  k.box(x-.044,z,.386,.49,.301,.222,0x87a69d);
+  k.box(x-.044,z,.49,.502,.306,.224,0xb9ccc8);
+  for(let i=0;i<4;i++) {
+    const a=x-.16+.101*i, b=z+(i%2?.043:-.052), y=.821+i%2*.067;
+    const color=[0xe5be88,0x8ebad4,0xeae5d9,0x89aca3][i];
+    p.tube(color,.041,[a,.667,b],[a,y,b]);
+    p.tube(white,.024,[a,y,b],[a,y+.033,b]);
+    steel.color(white).disc(a,b,.024,y+.033);
+    k.box(a,b+.04,.747,.806,.048,.006,white);
+  }
+
+  // 鞋架上方是有挂钩的横条，另一只帆布袋挂在靠门的床尾横梁上。
+  k.box(-1.182,2.866,1.167,1.217,.919,.039,trim);
+  for (const a of [-1.54,-1.306,-1.072,-.838])
+    p.tube(white,.009,[a,1.189,2.854],[a,1.163,2.804],[a,1.203,2.777]);
+  for (const [a,b,top,c] of [[-1.306,2.779,1.188,0x5a7076],[1.14,2.202,1.758,0xe4d2b2]]) {
+    if(a>0) p.tube(trim,.009,[a,1.721,2.098],[a,1.779,2.098],[a,1.765,b],[a,1.725,b]);
+    for (const side of [-1,1]) p.tube(c,.012,[a+side*.105,top-.24,b],[a+side*.091,top-.129,b],
+      [a+side*.027,top-.019,b],[a,top,b]);
+    p.cushion(a,top-.413,b,.342,.381,.105,c);
+    p.cushion(a,top-.44,b-.048,.236,.146,.034,a>0?0xb49872:0x74918e);
+    k.box(a,b-.069,top-.446,top-.418,.081,.006,white);
+  }
+
+  const point=(u:number,v:number)=>[.837+.018*Math.cos(11*Math.PI*u),1.826+.962*v-.018*Math.sin(Math.PI*u)*(1-v),-1.89+u*.865];
+  for(let i=0;i<20;i++) {
+    const u=i/20, u1=(i+1)/20;
+    const slope=(point(u1,0)[0]-point(u,0)[0])/.04325, len=Math.hypot(1,slope);
+    if(i%3===0) p.tube(white,.007,[.857,2.799,point(u,0)[2]],point(u,.98));
+    for(let j=0;j<16;j++) {
+      const v=j/16, v1=(j+1)/16;
+      const c=[0xc2ced2,0x9fadb7,0x748593][Number(j%4===0)+Number(i%4===0)];
+      cloth.color(c).quad(point(u,v),point(u1,v),point(u1,v1),point(u,v1),[-1/len,0,slope/len]);
+    }
+  }
+}
+
 export function loft(p:DormParts, side:number, end:number, index:number, blue:boolean) {
   const seat: Seat = { x:.905*side, z:1.364*end, y:0, rot:side*Math.PI/2, h:.46 };
   frameAndBedding(p,side,end,index);

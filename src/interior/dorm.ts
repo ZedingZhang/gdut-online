@@ -4,7 +4,7 @@ import { Mesher } from '../world/geo';
 import { PIPE, railRadius, RAIL_BARS } from '../world/dorms';
 import type { Rng } from '../util/math';
 import type { Kit, RoomSpot, Seat } from './room';
-import { DormParts, loft } from './dormFurniture';
+import { DormParts, eastStorage, loft } from './dormFurniture';
 import { atrium, westGallery } from './dormGallery';
 import { type EastDorm, LEAF, LOBBY } from './eastDorm';
 import { buildLevels } from './dormLevels';
@@ -30,8 +30,13 @@ function shell(p:DormParts, H:number) {
   }
   k.box(0,(entrance+edge)/2,H,H+.12,2*half+.22,entrance-edge,plaster);
   // 走廊侧整排高窗，灰白铁门和寝室值日表。
-  k.box(0,2.861,2.194,2.674,2.73,.076,black);
-  for(const x of [-.89,0,.89]) k.box(x,2.816,2.24,2.625,.823,.034,0xc4ccc9);
+  k.box(0,2.861,2.269,2.728,2.75,.076,black);
+  for(const x of [-.899,0,.899]) {
+    k.box(x,2.816,2.313,2.684,.849,.034,0xb8c6c5);
+    k.box(x,2.796,2.304,2.33,.857,.032,black);
+    k.box(x,2.763,2.291,2.372,.033,.042,steel);
+    for(const d of [-.352,.352]) k.box(x+d,2.802,2.679,2.704,.1,.049,steel);
+  }
   print(p.paper,'duty',.904,1.56,2.887,.478,.56,Math.PI);
   print(p.paper,'motto',-1.131,1.585,2.887,.42,.535,Math.PI);
   for (const x of [.603,.705]) {
@@ -269,6 +274,7 @@ export function buildDormRoom(k:Kit,H:number,access:EastDorm | undefined,rng:Rng
       k.col.addLine(Float32Array.of(back,.695*e,back,2.116*e,half*s,2.116*e),mine?1.352:0,2.81);
     }
   }
+  if (east) eastStorage(p);
   const me=seats[1]; me.taken=true;
   const bed:Seat={ x:-1.35, y:1.852, z:-1.08, rot:0, h:0 };
   const spawn=access?.spawn ?? { x:0,y:0,z:.172,yaw:Math.PI };

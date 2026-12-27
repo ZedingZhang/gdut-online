@@ -1,21 +1,22 @@
 // 东五靠近 416 的一翼。每层按材质合批，整层平台和半层平台与物理共用同一套尺寸。
 import { ColoredMesher, Mesher } from '../world/geo';
 import { BAY } from '../world/dormPlan';
-import { PIPE, railRadius, RAIL_BARS } from '../world/dorms';
+import { RAIL_BARS } from '../world/dorms';
 import type { Flight } from '../world/campus';
 import {
-  type EastDorm, END, floorFlights, floorY, HOME, LEAF, LEFT, LEVEL, LOBBY, RAIL, RIGHT, ROOF, STAIRS, TURN, WALL,
+  type EastDorm, END, floorFlights, floorY, HOME, LEAF, LEFT, LEVEL, LOBBY, NEIGHBOURS, RAIL, RIGHT, ROOF, STAIRS, TURN, WALL,
 } from './eastDorm';
 import { sign } from './dormSigns';
 
 const trim=0x465659, enamel=0xdce3db, jade=0x327067, plaster=0xece8dc, skirting=0x818b88;
-const steel=0x98a5a3, door=0x9bb1b5, brass=0xd29a4f, red=0xa13238;
+const beam=0xe4c78a, mint=0x84b7aa, hand=1.046, bars=[.312,.556,.8,hand];
+const steel=0xa5b4b5, door=0xa9babb, brass=0xd29a4f, red=0xa13238;
 const h=LEVEL-.2, width=RIGHT-LEFT, cx=LOBBY.x, pi=Math.PI;
 const {start,inner,mid}=STAIRS;
 
 class Storey {
   readonly m=new ColoredMesher();
-  readonly tiles=new Mesher();
+  readonly tiles=new ColoredMesher();
   readonly signs=new Mesher();
   readonly lights=new Mesher();
   readonly glass=new Mesher();
@@ -27,7 +28,22 @@ class Storey {
     this.m.color(color).box(x,z,this.y+a,this.y+b,w,d,yaw,1,true);
   }
   tile(x:number, z:number, a:number, b:number, w:number, d:number, scale=.34) {
-    this.tiles.box(x,z,this.y+a,this.y+b,w,d,0,scale,true);
+    this.tiles.color(0xffffff).box(x,z,this.y+a,this.y+b,w,d,0,scale,true);
+  }
+  // 墙根和栏板遮住两边的天光。按到边缘的距离烘入顶点色，格缝使用连续的世界坐标。
+  walkway() {
+    const m=this.tiles, y=this.y, z0=WALL-.14;
+    const bands=[[z0,0xaaaaaa],[WALL+.036,0xbfbfbf],[WALL+.175,0xe7e7e7],
+      [WALL+.513,0xfafafa],[RAIL-.46,0xffffff],[RAIL-.191,0xeeeeee],[RAIL,0xa1a1a1]];
+    for (const [z,color] of bands) {
+      const i=m.count;
+      for(const x of [LEFT,RIGHT]) m.color(color).v(x,y,z,0,1,0,(x-LEFT)/1.68,(RAIL-z)/1.68);
+      if(z>z0) m.idx.push(i,i+1,i-1,i,i-1,i-2);
+    }
+    const low=y-.2;
+    m.color(0xebebeb).quad([LEFT,low,z0],[RIGHT,low,z0],[RIGHT,low,RAIL],[LEFT,low,RAIL],
+      [0,-1,0],[0,0,width/1.68,(RAIL-z0)/1.68]);
+    this.box(plaster,RIGHT+.0175,(z0+RAIL)/2,-.2,0,.035,RAIL-z0);
   }
   lamp(x:number,z:number,base=h,yaw=0) {
     this.box(steel,x,z,base-.048,base,1.06,.18,yaw);
@@ -56,48 +72,65 @@ function flight(m:ColoredMesher, f:Flight) {
   const a=f.ax, b=end, l=z-Math.sign(dx)*f.half, r=z+Math.sign(dx)*f.half;
   const nx=f.rise/Math.hypot(f.dx,f.rise)*Math.sign(dx), ny=-Math.sqrt(1-nx*nx);
   m.color(0xc0bfb2).quad([a,lower,l],[b,upper,l],[b,upper,r],[a,lower,r],[nx,ny,0]);
-  // 中间双扶手在半层接成 U 形，靠墙一侧为连续的靠墙扶手。
+  // 两侧都能从天井看见。浅黄色斜梁与走廊边梁相接，中央留窄缝和双扶手。
   for (const side of [-1,1]) {
-    const rail=z+side*(f.half-.092), center=Math.abs(rail-mid)<.16;
-    const from=[a,f.start+1.014,rail],to=[b,f.start+f.rise+1.014,rail];
-    const face=z+side*f.half;
-    if(center) {
-      // 侧面封边连接连续的梯板底面与一级级踏步，避免从相邻一跑看到锯齿状空洞。
-      const edge=face+side*.002;
-      const strip=[[a,lower,edge],[b,upper,edge],[b,f.start+f.rise,edge],[a,f.start,edge]];
-      if(side*dx<0) strip.reverse();
-      m.color(0xb9b9ae).quad(strip[0],strip[1],strip[2],strip[3],[0,0,side]);
-    } else {
-      // 楼梯间的浅绿墙裙沿斜向延伸，与两端平台收口齐平。
-      const edge=face-side*.012;
-      for(const [base,height,color] of [[0,1.047,0xb1c8be],[1.043,1.087,jade]]) {
-        const band=[[a,f.start+base,edge],[b,f.start+f.rise+base,edge],
-          [b,f.start+f.rise+height,edge],[a,f.start+height,edge]];
-        if(side*dx>0) band.reverse();
-        m.color(color).quad(band[0],band[1],band[2],band[3],[0,0,-side]);
-      }
-      for(const [x,v] of [from,to]) m.color(steel).rod([x,v,rail],[x,v,face],.042,9);
+    const face=z+side*f.half, rail=face-side*.092, center=Math.abs(rail-mid)<.16;
+    const lip=center?0:.116, edge=face+side*.002;
+    const strip=[[a,lower-lip,edge],[b,upper-lip,edge],[b,f.start+f.rise,edge],[a,f.start,edge]];
+    if(side*dx<0) strip.reverse();
+    m.color(center?0xb9b9ae:beam).quad(strip[0],strip[1],strip[2],strip[3],[0,0,side]);
+    if (!center) {
+      const inset=edge-side*.122;
+      const band=[[a,lower-lip,inset],[b,upper-lip,inset],[b,upper,inset],[a,lower,inset]];
+      if(side*dx>0) band.reverse();
+      m.color(beam).quad(band[0],band[1],band[2],band[3],[0,0,-side]);
+      const bottom=[[a,lower-lip,edge],[b,upper-lip,edge],[b,upper-lip,inset],[a,lower-lip,inset]];
+      if(side*dx>0) bottom.reverse();
+      m.color(beam).quad(bottom[0],bottom[1],bottom[2],bottom[3],[nx,ny,0]);
     }
-    m.color(center?jade:steel).rod(from,to,.042,9);
-    if(center) m.color(steel).rod([a,f.start+.49,rail],[b,f.start+f.rise+.49,rail],.019,7);
-    for(let i=0;i<=f.steps;i+=center?2:5) {
-      const x=a+dx*i,y=f.start+rise*i;
-      m.color(trim).rod([x,y+1.012,rail],center?[x,y,rail]:[x,y+.946,rail+side*.099],center?.024:.018,7);
+    for(const v of bars) {
+      const cap=v===hand;
+      m.color(center&&cap?jade:steel).rod([a,f.start+v,rail],[b,f.start+f.rise+v,rail],cap?.038:.017,cap?8:6);
     }
+    for(let j=0;j<=4;j++) {
+      const x=a+f.dx*j/4,y=f.start+f.rise*j/4;
+      m.color(center?trim:steel).rod([x,y-.02,rail],[x,y+hand,rail],.024,7);
+    }
+  }
+}
+
+// 平台护栏沿边连续收口，栏杆外侧的方柱不挤占走路、错身的宽度。
+function balustrade(s:Storey, x:number,z:number,x1:number,z1:number,height:number) {
+  const y=s.y+height, m=s.m;
+  for (const v of bars) m.color(steel).rod([x,y+v,z],[x1,y+v,z1],v===hand?.038:.017,7);
+  const count=Math.ceil(Math.hypot(x1-x,z1-z)/1.19);
+  for(let i=0;i<=count;i++){
+    const a=x+(x1-x)*i/count, b=z+(z1-z)*i/count;
+    m.color(steel).rod([a,y,b],[a,y+hand,b],.023,7);
+    s.box(trim,a,b,height,height+.062,.082,.082);
   }
 }
 
 function stairs(s:Storey) {
   const {n,y,m,signs}=s, center=(END+LEFT)/2, length=LEFT-END, depth=RAIL-inner;
   const x0=(start+LEFT)/2, x1=(END+TURN)/2, half=LEVEL/2;
-  // 两边及尽头的墙围合楼梯井，整层平台只向本层外廊开口。
-  for(const z of [inner-.08,RAIL+.08]) {
-    s.box(plaster,center,z,0,LEVEL,length,.16);
-    s.box(0xb1c8be,x0,z+(z<mid?.087:-.087),0,1.047,LEFT-start,.018);
-    s.box(jade,x0,z+(z<mid?.087:-.087),1.043,1.087,LEFT-start,.021);
+  // 东区天井旁的开敞梯间。外围防护与镜头边界不随栏杆的镂空而改变。
+  const loZ=inner+.092, hiZ=RAIL-.092, endX=END+.092;
+  for(const z of [loZ,hiZ]) {
+    const edge=z===loZ?inner:RAIL;
+    for (const x of [END,LEFT]) s.box(plaster,x,edge,-.2,h,.364,.36);
+    s.box(beam,x0,edge,-.48,.017,LEFT-start,.213);
+    balustrade(s,start,z,LEFT,z,0);
+    if(n<ROOF) {
+      s.box(beam,x1,edge,half-.47,half+.016,TURN-END,.204);
+      balustrade(s,endX,z,TURN,z,half);
+    }
   }
-  s.box(plaster,END-.08,mid,0,LEVEL,.16,depth+.32);
   s.box(plaster,LEFT+.07,(inner+WALL)/2,0,h,.14,WALL-inner);
+  // 封住寝室侧山墙，面向楼梯的端部加雨水立管和管箍。
+  s.box(plaster,LEFT+.04,(inner+LOBBY.door)/2,-.2,h,.152,inner-LOBBY.door);
+  m.color(0xc4cbc5).rod([LEFT-.152,y-.2,.917],[LEFT-.152,y+h,.917],.084,10);
+  for (const a of [.58,2.73]) s.box(steel,LEFT-.131,.917,a,a+.04,.249,.192);
   s.tile(x0,mid,-.2,0,LEFT-start,depth,1.77);
   s.lamp(x0,mid,h,pi/2);
   if (n===1) {
@@ -106,40 +139,35 @@ function stairs(s:Storey) {
     c.addSeg(TURN,mid,start,mid,lo,hi);
     s.box(skirting,(END+start)/2,mid,-.2,0,start-END,depth);
   }
-  // 楼层编号在上完下半跑、沿梯向上看和走出走廊时均可见。
+  // 导向小牌固定在扶栏的双立杆上。
   sign(signs,n,LEFT-.004,y+1.988,(inner+WALL)/2,.66,.88,-pi/2);
-  if(n>1) sign(signs,'←  下楼',x0,y+1.637,inner+.014,.894,.306);
-  if(n<ROOF) sign(signs,'上楼  →',x0,y+1.637,RAIL-.014,.894,.306,pi);
+  for(const up of [false,true]) {
+    if(up?n===ROOF:n===1) continue;
+    const z=up?hiZ:loZ;
+    for (const d of [-.316,.316]) s.box(steel,x0+d,z,0,1.738,.036,.034);
+    s.box(trim,x0,z,1.46,1.814,.942,.061);
+    sign(signs,up?'上楼  →':'←  下楼',x0,y+1.637,z+(up?-.033:.033),.894,.306,up?pi:0);
+  }
   if(n===HOME) sign(signs,'413 – 418  →',LEFT-.005,y+1.347,(inner+WALL)/2,.978,.285,-pi/2);
   if(n===1) sign(signs,'出 口  ↓',LEFT-.005,y+1.347,(inner+WALL)/2,.812,.28,-pi/2);
   const za=(mid+RAIL)/2, zb=(mid+inner)/2;
   if(n<ROOF) {
-    const pair=floorFlights(n);
-    pair.forEach(f=>flight(m,f));
+    floorFlights(n).forEach(f=>flight(m,f));
     s.tile(x1,mid,half-.2,half,TURN-END,depth,1.77);
+    s.box(beam,END,mid,half-.47,half+.016,.213,depth);
     s.lamp(x1,mid,h+half,pi/2);
     if(n===ROOF-1) s.box(plaster,x1,mid,h+half,LEVEL+half,TURN-END,depth);
-    for(const z of [inner+.011,RAIL-.011]) {
-      s.box(0xb1c8be,x1,z,half,half+1.047,TURN-END,.022);
-      s.box(jade,x1,z,half+1.043,half+1.087,TURN-END,.024);
-    }
-    const y0=y+half+1.014;
-    m.color(jade).rod([TURN,y0,mid-.093],[TURN,y0,mid+.093],.043);
-    // 楼梯间尽头是带铝框和防护栏的磨砂采光窗。
-    s.box(trim,END+.034,mid,half+.743,half+2.687,.078,2.711);
-    for (const z of [mid-.865,mid,mid+.865]) {
-      s.box(0xc2dce0,END+.079,z,half+.818,half+2.613,.017,.8);
-      s.box(steel,END+.093,z,half+2.14,half+2.185,.025,.807);
-    }
-    s.box(enamel,END+.06,mid,half+.685,half+.752,.217,2.874);
-    for(const a of [.872,1.073]) m.color(trim).rod([END+.15,y+half+a,mid-1.36],[END+.15,y+half+a,mid+1.36],.021);
-    for(const d of [-1.315,0,1.315]) s.box(trim,END+.15,mid+d,half+.735,half+1.094,.033,.033);
-    // 半层平台同时标出两层，避免下楼时把折返点误认成整层。
-    sign(signs,n+.5,END+.107,y+half+1.68,mid,.756,.265,pi/2);
+    const y0=y+half+hand;
+    m.color(jade).rod([TURN,y0,mid-.093],[TURN,y0,mid+.093],.041);
+    balustrade(s,endX,loZ,endX,hiZ,half);
+    for(const d of [-.254,.254]) s.box(steel,endX,mid+d,half,half+1.747,.036,.039);
+    s.box(trim,endX,mid,half+1.525,half+1.834,.061,.804);
+    sign(signs,n+.5,endX+.033,y+half+1.68,mid,.756,.265,pi/2);
   } else {
     s.box(plaster,center,mid,h,LEVEL,length,depth);
+    for (const z of [inner,RAIL]) s.box(beam,center,z,h-.168,LEVEL,length+.354,.227);
   }
-  if(n>1 && n<ROOF) m.color(jade).rod([start,y+1.014,mid-.093],[start,y+1.014,mid+.093],.043);
+  if(n>1 && n<ROOF) m.color(jade).rod([start,y+hand,mid-.093],[start,y+hand,mid+.093],.043);
   // 一楼没有下行楼梯，最高层也不能继续往上爬。
   if(n===1 || n===ROOF) {
     const z=n===1?zb:za;
@@ -156,61 +184,102 @@ function stairs(s:Storey) {
   }
 }
 
-// 每层外廊。只在一楼门厅和四楼 416 切开墙体，其他门有实体门板。
+// 每层外廊。
 function corridor(s:Storey) {
   const {n,m,signs,y}=s;
-  const gap=n===1?LOBBY.half:n===HOME?.56:0;
-  const anchor=n===1?cx:0;
-  const sections=gap?[[LEFT,anchor-gap],[anchor+gap,RIGHT]]:[[LEFT,RIGHT]];
-  for(const [a,b] of sections) {
+  // 两侧铺小方砖，主动留出每扇能推开的门洞。门板后是可见的床位和过道。
+  function section(a: number, b: number) {
+    if (b <= a) return;
     s.tile((a+b)/2,WALL-.07,0,h,b-a,.14);
     s.box(skirting,(a+b)/2,WALL+.009,0,.107,b-a,.018);
-    if(n===HOME) {
-      // 门框外沿略作倒角，斜着进门时碰撞法线把角色引向门洞，不在直角处原地打滑。
-      const side=a===LEFT?-1:1;
-      s.wall(side*.754,WALL+.102,side*LEAF.width/2,LEAF.z,0,2.1);
-      s.wall(side*.754,WALL,side*.754,WALL+.102,0,2.1);
-      s.wall(side*.754,WALL,a===LEFT?a:b,WALL);
-      s.wall(side*LEAF.width/2,WALL,side*.754,WALL,2.1);
-    } else s.wall(a,WALL,b,WALL);
-    if(gap) s.wall(a,WALL-.14,b,WALL-.14);
+    s.wall(a,WALL,b,WALL);
+    s.wall(a,WALL-.14,b,WALL-.14);
   }
-  if(n===HOME) {
-    s.box(plaster,0,2.97,2.101,h,1.12,.14);
-    s.wall(-.56,LEAF.z,.56,LEAF.z,2.1);
-    s.box(steel,0,LEAF.z,0,.014,1.045,.141);
+  let edge=LEFT;
+  for (let i=-3;i<=2;i++) {
+    const x=i*BAY, id=n*100+i+16;
+    if (n===1 && i===-1) {
+      section(edge,cx-LOBBY.half);
+      edge=cx+LOBBY.half;
+      continue;
+    }
+    if (id!==416 && !NEIGHBOURS.includes(id)) continue;
+    section(edge,x-.56);
+    edge=x+.56;
+    // 门框倒角把斜向前进的角色引入门洞。
+    for (const side of [-1,1]) {
+      s.wall(x+side*.754,WALL+.102,x+side*LEAF.width/2,LEAF.z,0,2.1);
+      s.wall(x+side*.754,WALL,x+side*.754,WALL+.102,0,2.1);
+      s.wall(x+side*LEAF.width/2,WALL-.14,x+side*LEAF.width/2,LEAF.z,0,2.1);
+    }
+    s.tile(x,WALL-.07,2.101,h,1.12,.14);
+    s.wall(x-.56,LEAF.z,x+.56,LEAF.z,2.1);
+    s.box(steel,x,LEAF.z,0,.014,1.045,.141);
+    // 止口压住门缝。关紧时不会透过缝隙看见另一侧的室外背景。
+    for(const d of [-.5,.5]) s.box(trim,x+d,LEAF.z+.047,.01,2.08,.044,.029);
+    s.box(trim,x,LEAF.z+.047,2.047,2.091,1.046,.029);
   }
+  section(edge,RIGHT);
   // 同一块楼板既是本层地面也是下层的天花。
-  s.tile(cx,(WALL+RAIL)/2-.07,-.2,0,width,RAIL-WALL+.14,1.68);
-  s.box(0xd6b174,cx,RAIL-.027,-.341,-.016,width,.139);
+  s.walkway();
+  s.box(beam,cx,RAIL-.021,-.61,.014,width,.188);
+  s.box(0xc4a26d,cx,RAIL-.021,-.632,-.61,width,.179);
   if(n===ROOF) s.box(plaster,cx,4,h,LEVEL,width,2.23);
   s.box(plaster,cx,RAIL-.063,0,.104,width,.151);
   s.wall(LEFT,RAIL,RIGHT,RAIL);
-  for (const a of RAIL_BARS) m.color(PIPE).rod([LEFT,y+a,RAIL-.064],[RIGHT,y+a,RAIL-.064],railRadius(a));
+  for (const a of RAIL_BARS) {
+    const r=a>1?.041:.029;
+    m.color(mint).rod([LEFT,y+a,RAIL-.064],[RIGHT,y+a,RAIL-.064],r,8);
+    for(const x of [LEFT,RIGHT]) m.rod([x,y+a,RAIL-.064],[x,y+a,RAIL+.128],r,8);
+  }
   for (let i=-3;i<=2;i++) {
     const x=i*BAY, id=n*100+i+16;
     if(i%2===0) {
       s.box(plaster,x+BAY/2,RAIL-.106,0,h,.388,.416);
       s.barrier(x+BAY/2,RAIL-.106,.388,.416);
+      s.box(skirting,x+BAY/2,RAIL-.106,0,.151,.414,.44);
       s.lamp(x,4.021);
+    } else {
+      // 两根细立杆托住每跨中段的四道浅绿圆管。
+      for(const a of [-.072,.072]) {
+        const u=x+BAY/2+a;
+        m.color(mint).rod([u,y+.1,RAIL-.105],[u,y+1.123,RAIL-.105],.019,7);
+        s.box(steel,u,RAIL-.105,.103,.132,.073,.076);
+      }
     }
     if(n===1 && (i===-1 || i===0)) continue;
-    s.box(trim,x,3.061,2.289,2.752,2.8,.069);
-    for (const a of [-.91,0,.91]) s.box((n+i)%4===0?0x99a699:0x647881,x+a,3.094,2.332,2.707,.854,.038);
-    for (const d of [-.543,.543]) s.box(steel,x+d,2.972,0,2.117,.059,.201);
+    // 三格深色铝高窗，上沿铰链、下沿窗扣和浅窗台。
+    s.box(0x303c40,x,3.058,2.269,2.728,2.75,.059);
+    s.box(enamel,x,3.077,2.235,2.27,2.81,.126);
+    for (const a of [-.899,0,.899]) {
+      const open=(n+i)%4===0 && a<=0;
+      s.box(open?0xa7b5ad:0x677c83,x+a,3.089,2.313,2.684,.849,.025);
+      s.box(0x303c40,x+a,3.11,2.304,2.33,.857,.036);
+      s.box(steel,x+a,3.131,2.302,2.358,.081,.022);
+      for (const j of [-.352,.352]) s.box(steel,x+a+j,3.098,2.68,2.702,.1,.035);
+    }
+    for (const d of [-.543,.543]) {
+      s.box(steel,x+d,2.972,0,2.117,.059,.201);
+      s.box(0x6a7a7b,x+d,3.063,.005,2.08,.025,.03);
+    }
     s.box(steel,x,2.972,2.077,2.218,1.142,.202);
-    if(id!==416) {
+    if(id!==416 && !NEIGHBOURS.includes(id)) {
       s.box(0x525d60,x,3.061,0,2.096,1.065,.059);
       s.box((n+i)%3?door:0xacbcb8,x,3.101,.012,2.073,1.03,.047);
-      s.box(trim,x+.421,3.14,.932,1.067,.078,.042);
-      s.box(steel,x+.368,3.183,.977,1.013,.173,.057);
+      s.box(trim,x+.421,3.14,.899,1.067,.078,.042);
+      m.color(steel).rod([x+.421,y+.994,3.14],[x+.421,y+.994,3.221],.024,7);
+      m.rod([x+.423,y+.994,3.221],[x+.284,y+.994,3.221],.021,7);
       for(let j=0;j<6;j++) s.box(skirting,x,3.131,.168+.047*j,.193+.047*j,.699,.024);
-    } else {
+    } else if (id===416) {
       // 门牌和门套固定在墙上，开门时只旋转门扇。
       s.box(red,x+.704,3.068,1.266,1.444,.109,.061);
       s.box(enamel,x+.704,3.104,1.32,1.368,.061,.012);
       s.box(0x64625a,x,3.406,.001,.011,.953,.561);
       for(let j=0;j<7;j++) s.box(0x968568,x,3.181+j*.074,.011,.014,.889,.04);
+    }
+    if (id!==416 && (n+i)%3===0) {
+      s.box((n+i)%2?0x526c69:0x9a7256,x,3.352,.001,.009,.813,.49);
+      for (const d of [-.34,.34]) s.box(0xb7a586,x+d,3.352,.009,.012,.038,.47);
     }
     s.box(trim,x,3.09,2.055,2.233,.492,.049);
     sign(signs,id,x,y+2.144,3.117,.461,.159);
@@ -230,10 +299,10 @@ function corridor(s:Storey) {
   sign(signs,'公共卫生间',RIGHT-.133,y+1.674,4.066,.796,.271,-pi/2);
   // 面朝外廊的楼层标和引导牌。在四楼转身即可看见 416 所在的房号区间。
   const x=LEFT+.356;
-  s.box(trim,x,4.028,2.294,2.669,.052,1.33);
-  for (const z of [3.512,4.541]) s.box(steel,x,z,2.663,h,.017,.017);
-  sign(signs,'↑  楼梯',x+.029,y+2.481,4.028,1.302,.349,pi/2);
-  if(n===HOME || n===1) sign(signs,n===HOME?'↑  416':'←  出口',x-.029,y+2.481,4.028,1.302,.349,-pi/2);
+  s.box(trim,x,4.028,2.629,2.978,.052,1.33);
+  for (const z of [3.512,4.541]) s.box(steel,x,z,2.978,h,.017,.017);
+  sign(signs,'↑  楼梯',x+.029,y+2.803,4.028,1.302,.322,pi/2);
+  if(n===HOME || n===1) sign(signs,n===HOME?'↑  416':'←  出口',x-.029,y+2.803,4.028,1.302,.322,-pi/2);
 }
 
 function lobby(s:Storey) {

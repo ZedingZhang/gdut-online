@@ -18,6 +18,7 @@ import { Human, buildHumanGeometry, speechAt, type Look } from '../actors/humano
 import { Crowd, umbrella } from '../actors/crowd';
 import { Cat } from '../actors/cat';
 import type { Room } from '../interior/room';
+import type { DormLife } from '../interior/dormLife';
 import { ACHIEVEMENTS, CATS, CHATS, CHATS_CAMO, CHATS_NIGHT, CHATS_RAIN, MAJORS, SPOTS, WEEKDAYS, COURSES, type CatDef } from './data';
 import { GameState, TIME_SCALE, hhmm, weekOf, weekday, type SaveData } from './state';
 import { DONE, PEOPLE, QUESTS, lookOf, questOf, type PersonDef } from './quests';
@@ -43,6 +44,7 @@ export const loadSettings = (): Settings => {
 };
 
 export class Game {
+  private eastLife?: DormLife;
   private contact = new THREE.InstancedMesh(
     new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ map: glowTex(), color: 0x0b0b18, transparent: true, depthWrite: false }), 2);
@@ -80,7 +82,7 @@ export class Game {
   begin(d: SaveData, fresh: boolean) {
     this.locations = mapPlaces(this.campus, d.dorm, this.courier, this.play.start, this.play.field);
     this.ui.setMapPlaces(this.locations);
-    this.s = new GameState(d); this.setLook(d.look); this.leaveRoom(true); const [x, y, z, yaw] = d.pos;
+    this.s = new GameState(d); this.setLook(d.look); this.leaveRoom(true); this.eastLife = undefined; const [x, y, z, yaw] = d.pos;
     const at = this.campus.restorePosition(x,y,z), floor = at.y;
     this.player.place(at.x, floor, at.z, yaw); this.cam.pitch = fresh ? .045 : .16; this.cam.face(yaw, this.player); this.titleCam = false; this.running = true; this.world.sky.weather = d.weather; this.crowd.populate(at.x, at.z, d.hour, d.day, d.weather === 'rain'); this.route = []; this.nav = null; this.ui.showHud(true); this.refreshCarry(); this.lastBell = -1;
     if (fresh) { this.startQuest('enrol', false); setTimeout(() => this.ui.banner('报到日', '广东工业大学 · 大学城校区'), 500); } else this.ui.toast(`欢迎回来，${d.name}`);
@@ -94,7 +96,23 @@ export class Game {
       this.audio.step(s, run, !this.room && !this.sheltered && this.world.sky.wet.uWet.value > 0.4);
     };
     this.player.onLand = () => { if (this.outdoors) this.splashes.land(); this.audio.land(); };
-    this.player.extraCollide = (p, y, r) => { if (this.room) { this.lesson.collide(p, r); return; } this.crowd.collide(p, y, r, this.player.yaw, this.player.riding); this.world.traffic.collide(p, y, r); for (const q of this.people) if (q.h.group.visible && Math.abs(q.y - y) < 1.5) { const dx = p.x - q.x, dz = p.z - q.z, d = Math.hypot(dx, dz), R = r + 0.25; if (d < R && d > 1e-3) { p.x += (dx / d) * (R - d); p.z += (dz / d) * (R - d); } } }; }
+    this.player.extraCollide = (p, y, r) => {
+      if (this.room) {
+        this.room.neighbours?.life.collide(p, y, r);
+        this.lesson.collide(p, r);
+        return;
+      }
+      this.crowd.collide(p, y, r, this.player.yaw, this.player.riding);
+      this.world.traffic.collide(p, y, r);
+      for (const q of this.people) if (q.h.group.visible && Math.abs(q.y - y) < 1.5) {
+        const dx = p.x - q.x, dz = p.z - q.z, d = Math.hypot(dx, dz), R = r + 0.25;
+        if (d < R && d > 1e-3) {
+          p.x += (dx / d) * (R - d);
+          p.z += (dz / d) * (R - d);
+        }
+      }
+    };
+  }
   save(silent = true) { if (!this.s) return; const p = this.back ?? { x: this.player.pos.x, y: this.player.pos.y, z: this.player.pos.z, yaw: this.player.yaw }; this.s.d.pos = [p.x, p.y, p.z, p.yaw]; this.s.d.weather = this.world.sky.weather; const ok = this.s.save(); if (!silent || !ok) this.ui.toast(ok ? '进度已保存' : '浏览器存储空间不足，没能保存', ok ? 'good' : 'bad'); }
   applySettings(initial = false) {
     const s = this.settings, q = QUALITY[s.quality];
@@ -146,7 +164,10 @@ export class Game {
     this.player.setRiding(false);
     this.room = r;
     r.scene.add(this.player.human.group);
-    if (r.access) r.scene.add(this.contact);
+    if (r.access) {
+      r.scene.add(this.contact);
+      this.eastLife = r.populateDorm(this.eastLife, this.s.d.hour);
+    }
     this.player.space = r;
     this.umb.visible = false;
     this.player.human.hold = this.parcel.visible ? 2 : 0;
@@ -327,6 +348,11 @@ export class Game {
     p.energyFactor = s.energyFactor;
     this.conversation(dt);
     p.update(dt, i, this.cam.yaw, this.sheltered || this.room ? 0 : this.world.sky.wet.uWet.value);
+    // 离楼后只保留位置和行程，重新进楼时接着走，不重新随机刷人。
+    if (!this.ui.busy) {
+      this.eastLife?.update(dt, d.hour, this.room?.access ? p.pos : undefined);
+      this.room?.neighbours?.pose(dt, p.pos);
+    }
     const mv = Math.hypot(p.pos.x - px, p.pos.z - pz); if (mv < 3) { if (p.riding) { d.ridden += mv; if (d.ridden > 3000) this.achieve('rider'); } else { d.walked += mv; if (d.walked > 5000) this.achieve('walker'); } } if (Math.abs(p.speed) > 4.5 && !p.riding) s.xp('fit', dt * 0.012);
     this.play.update(dt); this.places.update(dt); this.lesson.update(dt);
     // 镜头

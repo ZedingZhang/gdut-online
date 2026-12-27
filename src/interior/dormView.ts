@@ -1,6 +1,7 @@
 // 四楼阳台外的树冠和对楼做成独立近、远层。远处的开间、管栏和衣物沿用外景尺寸。
 import * as THREE from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { foliageAtlas, tileTex } from '../engine/textures';
 import { ColoredMesher, type Mesher } from '../world/geo';
 import { treeGeo } from '../world/trees';
@@ -10,14 +11,20 @@ import { PIPE, RAIL_BARS } from '../world/dorms';
 import { lerp, makeRng, smooth } from '../util/math';
 import { MIRROR } from './dorm';
 import type { DormParts } from './dormFurniture';
-import { type EastDorm, END, floorNumber, floorY, HOME, LEAF, LEFT, LEVEL, LOBBY, ROOF, STAIRS, TURN } from './eastDorm';
+import { type EastDorm, END, floorNumber, floorY, HOME, LEAF, LEFT, LEVEL, LOBBY, NEIGHBOURS, ROOF, roomFloor, roomX, STAIRS, TURN } from './eastDorm';
 import { type buildLevels, roomDoor } from './dormLevels';
+import { neighbourRoom } from './neighbourRoom';
+import type { DormLife } from './dormLife';
 
 function outlook(scene: THREE.Group) {
   const rand=makeRng(416), wall=new ColoredMesher(), lit=new ColoredMesher();
   const z=-23, ground=-10.11, span=17*BAY;
-  wall.color(0x668056).box(0,-14,ground-.2,ground,200,50);
-  wall.color(0xa69f91).box(0,-14,ground,ground+.03,120,4.2);
+  const lawn=new ColoredMesher();
+  lawn.color(0x668056).box(0,0,ground-.2,ground,200,128);
+  lawn.color(0xa69f91).box(0,-14,ground,ground+.03,120,4.2);
+  lawn.color(0xb9b3a1).box(-27,9,ground,ground+.025,4.54,42);
+  for(const x of [-29.34,-24.66]) lawn.color(0xcbcab8).box(x,9,ground,ground+.089,.134,42);
+  lawn.color(0xc5bdab).box(-20.93,2.83,ground,ground+.08,7.631,2.54);
   wall.color(0x666d6a).box(0,z-2,ground,13,span,1);
   for (let i=-3;i<=3;i++) {
     const y=i*3.32;
@@ -47,7 +54,9 @@ function outlook(scene: THREE.Group) {
   wall.color(0xd4cab4).box(0,z-.597,12.908,13.22,span+.432,2.054);
   const building=new THREE.MeshBasicMaterial({vertexColors:true});
   const windows=new THREE.MeshBasicMaterial({vertexColors:true});
-  scene.add(new THREE.Mesh(wall.build(),building),new THREE.Mesh(lit.build(),windows));
+  const block=new THREE.Group();
+  block.add(new THREE.Mesh(wall.build(),building),new THREE.Mesh(lit.build(),windows));
+  scene.add(block,new THREE.Mesh(lawn.build(),building));
   const leaves=new THREE.MeshBasicMaterial({map:foliageAtlas(),alphaTest:.42,side:THREE.DoubleSide});
   leaves.alphaToCoverage=true;
   const trees=new THREE.InstancedMesh(treeGeo(0,1),leaves,9);
@@ -57,7 +66,7 @@ function outlook(scene: THREE.Group) {
       .scale(new THREE.Vector3(scale,scale,scale)).setPosition(i===4?.89:(i-4)*5.1-1.35,ground,i%2?-17.4:-10.5));
   }
   scene.add(trees);
-  return {building,windows,leaves,trees};
+  return {building,windows,leaves,trees,block};
 }
 
 function washstandMirror() {
@@ -109,7 +118,7 @@ export function dressDorm(scene:THREE.Scene, p:DormParts, floor:Mesher, wood:THR
   scene.background=sky;
   const exterior=new THREE.Group();
   scene.add(exterior);
-  const {building,windows,leaves,trees}=outlook(exterior);
+  const {building,windows,leaves,trees,block}=outlook(exterior);
   const courtyard=new THREE.MeshBasicMaterial({vertexColors:true});
   scene.add(new THREE.Mesh(p.atrium.build(),courtyard));
   const laundry=new THREE.Mesh(facadeTrim('shirts').translate(-1.38,-2.52,-.68),
@@ -160,50 +169,91 @@ export function dressDorm(scene:THREE.Scene, p:DormParts, floor:Mesher, wood:THR
     mirror.geometry.dispose();
     mirror.dispose();
   };
-  return { update, dispose, bedroom, exterior, trees, inside, fill, hemi };
+  return { update, dispose, bedroom, exterior, trees, block, inside, fill, hemi };
 }
 
 export function dressLevels(scene:THREE.Scene, access:EastDorm, levels:ReturnType<typeof buildLevels>,
     atlas:THREE.Texture, lamps:THREE.Material, sun:THREE.DirectionalLight, room:ReturnType<typeof dressDorm>) {
   const painted=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.71});
-  const tiles=new THREE.MeshStandardMaterial({...tileTex(),roughness:.45});
+  const tiles=new THREE.MeshStandardMaterial({...tileTex(),vertexColors:true,color:new THREE.Color(1.16,1.19,1.22),roughness:.45});
   const sign=new THREE.MeshBasicMaterial({map:atlas});
-  const floors=levels.map(({m,tiles:t,signs,lights,glass})=>{
-    const group=new THREE.Group();
-    for(const [parts,material] of [[m,painted],[t,tiles]] as const) {
-      const mesh=new THREE.Mesh(parts.build(),material);
-      mesh.castShadow=mesh.receiveShadow=true;
-      group.add(mesh);
-    }
-    group.add(new THREE.Mesh(signs.build(),sign), new THREE.Mesh(lights.build(),lamps));
-    if(glass.count) group.add(new THREE.Mesh(glass.build(),new THREE.MeshStandardMaterial({
-      color:0x7cacc0,roughness:.17,transparent:true,opacity:.31,depthWrite:false,
-    })));
-    scene.add(group);
-    return group;
-  });
+  // 开敞楼梯能跨层看见住户与建筑，静态构件按材质跨层合并，避免切层时露出空洞。
+  const batch = (kind:'m'|'tiles'|'signs'|'lights', material:THREE.Material, shade=false) => {
+    const mesh=new THREE.Mesh(mergeGeometries(levels.map(s=>s[kind].build())),material);
+    mesh.castShadow=mesh.receiveShadow=shade;
+    scene.add(mesh);
+  };
+  batch('m',painted,true);
+  batch('tiles',tiles,true);
+  batch('signs',sign);
+  batch('lights',lamps);
+  const glass=levels[0].glass;
+  if(glass.count) scene.add(new THREE.Mesh(glass.build(),new THREE.MeshStandardMaterial({
+    color:0x7cacc0,roughness:.17,transparent:true,opacity:.31,depthWrite:false,
+  })));
   const leaf=new THREE.Mesh(roomDoor().build(),painted);
   leaf.position.set(LEAF.x,0,LEAF.z);
   leaf.castShadow=leaf.receiveShadow=true;
   scene.add(leaf);
+  // 真实门洞和门轴位置来自同一份平面图。所有邻门共享一份门扇，开合只改实例矩阵。
+  const doors=new THREE.InstancedMesh(leaf.geometry,painted,NEIGHBOURS.length);
+  doors.castShadow=doors.receiveShadow=true;
+  doors.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  doors.frustumCulled=false;
+  scene.add(doors);
+  const enamel=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.73,emissive:0x393327});
+  const variants=[0,1,2].map(style=>{
+    const {m,lit}=neighbourRoom(style);
+    return { fitted:m.build(), tubes:lit.build() };
+  });
+  const flats=NEIGHBOURS.map((id,i)=>{
+    const group=new THREE.Group(), {fitted,tubes}=variants[i%variants.length];
+    group.position.set(roomX(id),floorY(roomFloor(id)),0);
+    // 416 的原有室内开间略宽，两边的邻室各收窄一点。
+    if(id===415 || id===417) group.scale.x=.905;
+    group.add(new THREE.Mesh(fitted,enamel),new THREE.Mesh(tubes,lamps));
+    group.visible=false;
+    scene.add(group);
+    return group;
+  });
+  const matrix=new THREE.Matrix4(), angles=new Float64Array(flats.length).fill(-1);
   const {bedroom,inside,fill,hemi,trees}=room;
-  // 天井内的树与窗外对楼共用几何和材质，只增加一次实例绘制。
-  const garden=new THREE.InstancedMesh(trees.geometry,trees.material,3);
+  // 从敞开梯间能看到楼间道、树冠和对面两翼。复用窗外宿舍的材质和几何。
+  for (const [x,z,yaw] of [[-17,6,Math.PI/2],[-10,15,Math.PI]]) {
+    const wing=room.block.clone();
+    wing.rotation.y=yaw;
+    wing.position.set(x,0,z);
+    room.exterior.add(wing);
+  }
+  const garden=new THREE.InstancedMesh(trees.geometry,trees.material,13);
   for (let i=0;i<3;i++) {
     const size=[.59,.68,.54][i];
     garden.setMatrixAt(i,new THREE.Matrix4().makeRotationY(i*2.13)
       .scale(new THREE.Vector3(size,size*1.12,size)).setPosition(LOBBY.x+(i-1)*7,-9.49,8.53));
   }
+  for (let i=0;i<10;i++) {
+    const size=[1.1,1.48,.93,1.19,1.27][i%5];
+    garden.setMatrixAt(i+3,matrix.makeRotationY(i*2.43)
+      .scale(new THREE.Vector3(size,size*1.095,size)).setPosition(i%2?-33.4:-24.24,-10.11,i*4.4-10.67));
+  }
   scene.add(garden);
   const stairsLight=new THREE.Vector3(), passageLight=new THREE.Vector3();
-  return (p:THREE.Vector3, day:number) => {
+  return (p:THREE.Vector3, day:number, life?:DormLife) => {
     const n=floorNumber(p.y);
-    for(let i=0;i<floors.length;i++) floors[i].visible=Math.abs(n-i-1)<=1;
+    let changed=false;
+    for(let i=0;i<flats.length;i++) {
+      const angle=life?.people[i].angle ?? 0;
+      if(angles[i]===angle) continue;
+      const {x,y}=flats[i].position;
+      flats[i].visible=angle>0;
+      doors.setMatrixAt(i,matrix.makeRotationY(angle).setPosition(x+LEAF.x,y,LEAF.z));
+      angles[i]=angle;
+      changed=true;
+    }
+    if(changed) doors.instanceMatrix.needsUpdate=true;
     leaf.rotation.y=access.angle;
-    leaf.visible=n===HOME;
-    // 门关闭时，墙后的床桌、阳台、对楼和室友都不需要提交绘制。
+    // 只剔除完全在关紧的门后的床桌、阳台和室友，开放外廊和梯段跨层可见。
     bedroom.visible=n===HOME && (access.angle>0 || access.inRoom(p));
-    room.exterior.visible=n===1 || bedroom.visible;
     sign.color.setScalar(.75+.25*day);
     // 复用卧室的两盏点光。半层转换在相距最远的平台完成，开门时平滑过渡到室内灯。
     const publicArea=1-smooth(0,Math.PI/2,access.angle)*(1-smooth(.65,LEAF.z+.46,p.z));

@@ -266,10 +266,12 @@ export class Human {
   verticalSpeed = 0;
   yawRate = 0;
   doorReach = 0;
+  pullDoor = false;
   land(speed: number) { this.impactTime = 0; this.impact = clamp(speed / 6); }
   resetMotion(speed = 0) {
     this.left.flight = this.right.flight = undefined;
     this.air = this.verticalSpeed = this.yawRate = this.doorReach = this.turn = this.moving = this.running = this.impact = 0;
+    this.pullDoor = false;
     this.impactTime = 1;
     this.gaitSpeed = speed;
     this.momentum = this.lateral = this.grade = 0;
@@ -368,7 +370,7 @@ export class Human {
       this.momentum = damp(this.momentum, clamp((speed - this.gaitSpeed) * 0.46, -1, 1), 15, dt);
       const scale = this.group.scale.y, stride = stepLength(this.gaitSpeed, scale, probe);
       // 帧中央的步幅积分，减小同一段加速在高低帧率下的步相偏差。
-      this.phase += speed * dt * cycle / (stepLength((lastSpeed + this.gaitSpeed) * 0.5, scale, probe) * scale);
+      this.phase += (this.pullDoor ? -speed : speed) * dt * cycle / (stepLength((lastSpeed + this.gaitSpeed) * 0.5, scale, probe) * scale);
       this.moving = damp(this.moving, smooth(0.045, probe?.flight ? .55 : 1.08, speed), 17, dt);
       this.running = damp(this.running, smooth(1.66, 4.62, speed), 10, dt);
       this.turn = damp(this.turn, clamp(this.yawRate / 5.5, -1, 1), 10, dt);
@@ -440,11 +442,12 @@ export class Human {
         S(B.handR, -0.08 + 0.032 * Math.sin(t * 3.2), 0.32);
         S(B.head, 0.39 + 0.023 * Math.sin(t * 2.1) - 0.29 * smooth(0.84, 1, Math.cos(t * 1.16)), -0.117);
       } else if (this.doorReach > 0 && !this.hold && !this.air) {
-        const lift = this.doorReach;
-        S(B.armR, .074 - 1.12 * lift, -.073, -.11);
-        S(B.foreR, -.19 - .58 * lift);
-        S(B.handR, -.046 + .22 * lift);
-        S(B.chest, breathe + .08 * lift, .065 * lift);
+        // 外推用右手，从室内拉门时左手握同一把手并后退。
+        const lift = this.doorReach, side = this.pullDoor ? -1 : 1;
+        S(this.pullDoor ? B.armL : B.armR, .074 - 1.12 * lift, -.073 * side, -.11 * side);
+        S(this.pullDoor ? B.foreL : B.foreR, -.19 - .58 * lift);
+        S(this.pullDoor ? B.handL : B.handR, -.046 + .22 * lift);
+        S(B.chest, breathe + .08 * lift, .065 * lift * side);
       }
       if (this.hold === 1) { S(B.armR, -0.02, 0, 0.1); S(B.foreR, -2.25); S(B.handR, 0.3); } else if (this.hold === 2) for (const b of [0, 1]) { S(b ? B.armR : B.armL, -0.55, 0, b ? -0.12 : 0.12); S(b ? B.foreR : B.foreL, -1.0, b ? 0.25 : -0.25); }
       k = w > 0.05 ? 26 : 11;

@@ -40,7 +40,7 @@ export function drawSigns(g: CanvasRenderingContext2D) {
   for (let n=1;n<=ROOF;n++) {
     for (let j=13;j<=18;j++) {
       const id=n*100+j;
-      panel(id,id===416?red:blue,String(id),48);
+      panel(id,id===416?red:jade,String(id),48);
     }
     if(n<ROOF) panel(n+.5,blue,n+'F – '+(n+1)+'F',37);
     const [x,y,w,h]=region(n);

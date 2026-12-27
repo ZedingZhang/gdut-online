@@ -9,6 +9,8 @@ import { buildDormRoom } from './dorm';
 import { ART_SIZE, dormArt, type DormCard } from './dormArt';
 import { dressDorm, dressLevels } from './dormView';
 import { EastDorm } from './eastDorm';
+import { DormLife } from './dormLife';
+import { dressResidents } from './dormResidents';
 import { drawSigns, SIGN_SIZE } from './dormSigns';
 import { ceilingUnits, courtyard, deskAndStool, textbook } from './classroom';
 import { classMural, hallMural, ledClock, notices, slide } from './classart';
@@ -215,6 +217,12 @@ export class Room implements Space {
   // ---------------------------------------------------------------- 宿舍（上床下桌）
   private dormView?: ReturnType<typeof dressDorm>;
   private levelView?: ReturnType<typeof dressLevels>;
+  neighbours?: ReturnType<typeof dressResidents>;
+  populateDorm(previous: DormLife | undefined, hour: number) {
+    const life = previous ?? new DormLife(this.access!,hour);
+    this.neighbours = dressResidents(this,life,blobTex());
+    return life;
+  }
   get residentsVisible() { return this.dormView?.bedroom.visible ?? true; }
   private dorm(card?: DormCard) {
     const room=buildDormRoom(this.kit,this.H,this.access,this.r,this.lightPanels);
@@ -268,7 +276,7 @@ export class Room implements Space {
     this.scene.environment = env; this.scene.environmentIntensity = 0.25; const day = 1 - night;
     this.windowMat.color.copy(sky).multiplyScalar(0.35 + day * 1.25); this.sun.intensity = day * 2.6 * (1 - overcast * 0.8); this.hemi.intensity = 1.15 + day * 0.65; this.lamps.emissiveIntensity = 1.2 + night * 0.9; for (const q of this.dayMats) { const v = q.night + (q.day - q.night) * day; if (q.m instanceof THREE.MeshStandardMaterial) q.m.emissive.copy(q.c).multiplyScalar(v); else q.m.color.copy(q.c).multiplyScalar(v); } for (const f of this.fans) f.rotation.y += dt * 9;
     this.dormView?.update(dt,hour,day,overcast,reflectFrom);
-    this.levelView?.(viewer,day);
+    this.levelView?.(viewer,day,this.neighbours?.life);
     if (this.leaves) {
       // 在本地房间坐标里将日照方向转向窗墙，随课表时间移动斜影。阴天保留天光。
       const elevation = Math.max(0,Math.sin((hour-6)*Math.PI/12));
@@ -285,6 +293,7 @@ export class Room implements Space {
     }
   }
   dispose() {
+    this.neighbours?.dispose();
     this.dormView?.dispose();
     const materials = new Set<THREE.Material>();
     this.scene.traverse(o => {

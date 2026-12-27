@@ -9,7 +9,7 @@ import { print } from './dormArt';
 
 const left=-3.5*BAY, right=2.5*BAY, width=right-left, cx=(left+right)/2;
 const inside=2.9, outside=3.04, rail=5.08, across=rail+6.91, height=3.3;
-const frame=0x333738, door=0xa9bac0, pale=0xe5dfd5, yellow=0xd7b472, grey=0xa6b1b5;
+const frame=0x333738, door=0xa9bac0, pale=0xe5dfd5, yellow=0xe4c78a, grey=0xa6b1b5;
 
 export function atrium(p: DormParts, east: boolean) {
   const m=p.atrium;
@@ -30,17 +30,51 @@ export function atrium(p: DormParts, east: boolean) {
     m.color(0xa8a9a1).box(x,east ? 9.56 : 9.11,-10,13.22,.18,east ? 8.77 : 9.67);
     for(const z of [5.08,8.52,11.93]) m.color(0xdbd8cc).box(x<0?left:right,z,-10,13.22,.335,.365);
   }
+  if (east) {
+    // 从五到七楼会看到对翼的檐底和连廊转角，补齐屋面，落水管沿两侧山墙下接排水沟。
+    m.color(pale).box(cx,across+1,12.94,13.2,width+4,2.14,0,1,true);
+    m.color(yellow).box(cx,across-.105,12.64,13.22,width,.164,0,1,true);
+    for (const x of [left-.98,right+.98]) {
+      m.color(pale).box(x,8.54,12.94,13.2,2.11,6.92,0,1,true);
+      const px=x-Math.sign(x)*.91;
+      m.color(0xc3c7bc).rod([px,-9.94,11.671],[px,13.02,11.671],.074,8);
+    }
+  }
   for(let i=-3;i<=3;i++) {
     const y=i*height;
     m.color(0xd8d8cd).box(cx,across+1,y-.32,y,width,2.11,0,1,true);
-    m.color(yellow).box(cx,across-.105,y-.399,y-.015,width,.164,0,1,true);
-    for(const h of RAIL_BARS) m.color(PIPE).box(cx,across,y+h-.042,y+h+.042,width,.096);
+    m.color(yellow).box(cx,across-.105,y-(east?.61:.399),y-.015,width,.164,0,1,true);
+    for(const h of RAIL_BARS) {
+      const r=east?(h>1?.04:.029):.042;
+      m.color(east?0x84b7aa:PIPE).box(cx,across,y+h-r,y+h+r,width,r*2);
+    }
+    if(east) {
+      m.color(0xb49360).box(cx,across-.105,y-.638,y-.61,width,.15,0,1,true);
+      m.color(0xaaa89e).box(cx,across+.044,y,y+.094,width,.162);
+      m.color(0x757e79).box(cx,across+1.948,y,y+.111,width,.062);
+    }
     for(let n=-3;n<=2;n++) {
       const x=n*BAY;
       m.color(0x696e6b).box(x,across+1.916,y,y+2.211,1.076,.112);
       m.color(0x92a3a6).box(x,across+1.838,y,y+2.137,.989,.056);
       m.color(0x4b5352).box(x-.345,across+1.788,y+.951,y+1.01,.164,.067);
-      m.color(0x414f57).box(x,across+1.821,y+2.141,y+2.219,.326,.061);
+      if(!east) m.color(0x414f57).box(x,across+1.821,y+2.141,y+2.219,.326,.061);
+      else {
+        m.color(0x275e51).box(x,across+1.821,y+2.125,y+2.258,.422,.061);
+        // 对面门上通风百叶、执手底板和高窗扣件只做朝向天井的一面。
+        const face=(c:number,dx:number,z:number,h:number,w:number,t:number)=>{
+          const l=x+dx-w/2, r=l+w, b=y+h;
+          m.color(c).quad([r,b,z],[l,b,z],[l,b+t,z],[r,b+t,z],[0,0,-1]);
+        };
+        face(0x4a5559,-.405,across+1.798,.869,.083,.227);
+        face(0x617271,0,across+1.803,.111,.702,.414);
+        for(let j=0;j<5;j++) face(0xaebfbb,0,across+1.796,.146+.074*j,.674,.044);
+        for(const a of [-.87,0,.87]) face(0xa4b0ad,a,across+1.846,2.372,.046,.091);
+        if(n%2===0) {
+          m.color(0x929c96).box(x,across+1,y+2.917,y+2.984,1.051,.201,0,1,true);
+          p.lights.box(x,across+1,y+2.897,y+2.918,.944,.132,0,1,true);
+        }
+      }
       if((n+3*i)%4===0) {
         m.color(0xb04635).box(x+1.204,across+1.854,y+.491,y+1.327,.611,.249);
         m.color(0xebd2a8).box(x+1.204,across+1.72,y+.924,y+.999,.306,.023);
@@ -49,13 +83,21 @@ export function atrium(p: DormParts, east: boolean) {
       for(const a of [-.87,0,.87]) m.color((i+n)%3 ? 0x51666d : 0xd6bb8c)
         .box(x+a,across+1.87,y+2.381,y+2.716,.797,.025);
       if(n%2===0) m.color(pale).box(x+.5*BAY,across,y,y+height,.383,.414);
+      else if(east) for(const a of [-.072,.072]) m.color(0x84b7aa).box(x+.5*BAY+a,across,y,y+1.123,.036,.06);
     }
     for (const x of [left-.98,right+.98]) {
       m.color(pale).box(x,8.54,y-.37,y,2,east ? 6.91 : 7.354,0,1,true);
-      m.color(yellow).box(x,8.54,y-.394,y-.018,2.112,6.92,0,1,true);
+      m.color(yellow).box(x,8.54,y-(east?.61:.394),y-.018,2.112,6.92,0,1,true);
       const sign=x>0?1:-1;
       m.color(0x858c89).box(x+.84*sign,8.531,y+.105,y+2.318,.193,2.058);
-      for(const h of RAIL_BARS) m.color(grey).box(x+(x<0?1:-1),8.54,y+h-.047,y+h+.047,.091,6.92);
+      if(east) {
+        m.color(0x818986).box(x-.91*sign,11.671,y+.79,y+.838,.16,.171);
+        m.color(0x818986).box(x-.91*sign,11.671,y+2.45,y+2.496,.16,.171);
+        for(const d of [-1.776,1.776]) for(const a of [-.072,.072])
+          m.color(0x84b7aa).box(x-sign,8.54+d+a,y,y+1.123,.06,.036);
+      }
+      const r=east?.036:.047;
+      for(const h of RAIL_BARS) m.color(east ? 0x84b7aa : grey).box(x-sign,8.54,y+h-r,y+h+r,2*r,6.92);
     }
     // 上、下层外廊的背墙也会在俯视、仰视时入镜。
     if(east || i===0) continue;
@@ -70,7 +112,7 @@ export function atrium(p: DormParts, east: boolean) {
     const shade=m.nor[3*i+1]<-.5?.57:1-(h-Math.floor(h))*.36;
     for(let j=0;j<3;j++) colors[3*i+j]*=shade;
   }
-  for (let i=-2;i<=2;i++) p.lights.box(i*BAY,across+1.05,2.885,2.973,.711,.124,0,1,true);
+  if(!east) for (let i=-2;i<=2;i++) p.lights.box(i*BAY,across+1.05,2.885,2.973,.711,.124,0,1,true);
 }
 
 function landing(p: DormParts, spots:RoomSpot[]) {

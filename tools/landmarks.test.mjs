@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { MeshStandardMaterial, PerspectiveCamera } from 'three';
+import { MeshStandardMaterial, PerspectiveCamera, Scene, Texture, Vector3 } from 'three';
 import { runnerImport } from 'vite';
 
 const load = async name => (await runnerImport('./src/world/'+name+'.ts')).module;
@@ -23,7 +23,10 @@ const { Game } = (await runnerImport('./src/game/game.ts')).module;
 const { Places } = (await runnerImport('./src/game/places.ts')).module;
 const { Kit, Room } = (await runnerImport('./src/interior/room.ts')).module;
 const { buildDormRoom } = (await runnerImport('./src/interior/dorm.ts')).module;
-const { EastDorm, LEAF, LOBBY, STAIRS, floorFlights, floorY } = (await runnerImport('./src/interior/eastDorm.ts')).module;
+const { EastDorm, LEAF, LOBBY, STAIRS, TURN, LEFT, floorFlights, floorY, NEIGHBOURS, roomX } = (await runnerImport('./src/interior/eastDorm.ts')).module;
+const { DormLife } = (await runnerImport('./src/interior/dormLife.ts')).module;
+const { dressResidents } = (await runnerImport('./src/interior/dormResidents.ts')).module;
+const { neighbourRoom } = (await runnerImport('./src/interior/neighbourRoom.ts')).module;
 const { dormRoute } = (await runnerImport('./src/ui/dormMap.ts')).module;
 const { roomDoor } = (await runnerImport('./src/interior/dormLevels.ts')).module;
 const { makeRng } = (await runnerImport('./src/util/math.ts')).module;
@@ -380,7 +383,8 @@ test('东五从外廊到生活阳台、长池及冲凉房双向通行，挡住�
 test('宿舍各批次的索引、法线、顶点色和贴图坐标有效', () => {
   const { p, floor, levels }=dormRoom();
   const shell=levels.flatMap(s=>[s.m,s.tiles,s.signs,s.lights]);
-  for (const m of [...shell,levels[0].glass,roomDoor(),p.k.m,p.steel,p.wood,p.cloth,p.lights,p.tubes,p.tiles,p.glass,p.atrium,p.paper,p.screens,floor]) {
+  const flats=[0,1,2].flatMap(i=>Object.values(neighbourRoom(i)));
+  for (const m of [...flats,...shell,levels[0].glass,roomDoor(),p.k.m,p.steel,p.wood,p.cloth,p.lights,p.tubes,p.tiles,p.glass,p.atrium,p.paper,p.screens,floor]) {
     const geo=m.build();
     validate(geo);
     geo.dispose();
@@ -397,6 +401,176 @@ function eastWalk() {
   player.place(x,y,z,yaw);
   return {r,player,input};
 }
+
+test('东五住户按实际梯段双向行走，只在自己的门完全打开后进出，关门后仍在屋内',()=>{
+  const {collider:col}=dormRoom(), life=new DormLife(col,10), people=life.people.slice();
+  assert.deepEqual(people.map(r=>r.id),NEIGHBOURS);
+  assert.equal(new Set(people.map(r=>r.look)).size,people.length);
+  assert.ok(!NEIGHBOURS.includes(416));
+  const up=new Set(), down=new Set(), entered=new Set(), exited=new Set(), pulled=new Set(), pushed=new Set();
+  const prev=people.map(r=>({x:r.x,y:r.y,z:r.z,leaf:r.leaf}));
+  const dt=1/30;
+  for(let i=0;i<420/dt;i++) {
+    life.update(dt,10);
+    for(let j=0;j<people.length;j++) {
+      const r=life.people[j], a=prev[j], door=roomX(r.id), y=floorY(r.floor);
+      assert.equal(r,people[j]);
+      assert.ok(Math.hypot(r.x-a.x,r.z-a.z)<2.3*dt && Math.abs(r.y-a.y)<.08);
+      assert.ok(Math.abs(r.leaf-a.leaf)<.09 && r.leaf>=0 && r.leaf<=1);
+      assert.ok(Math.abs(r.y-col.heightAt(r.x,r.z,a.y))<1e-6);
+      if(Math.abs(a.y-r.y)>1e-6){
+        assert.ok(Math.max(a.x,r.x)>TURN && Math.min(a.x,r.x)<STAIRS.start);
+        assert.ok((r.z-STAIRS.mid)*(a.z-STAIRS.mid)>0);
+        (r.y>a.y?up:down).add(r.id);
+      }
+      if(r.reach>.52) {
+        assert.ok(Math.abs(r.x-door)<.22 && Math.abs(r.z-LEAF.z)<1.41 && Math.abs(r.y-y)<.01);
+        (r.activity==='pull'?pulled:pushed).add(r.id);
+      }
+      if(r.x>LEFT && (r.z<LEAF.z)!==(a.z<LEAF.z)) {
+        // 一楼门厅有一整段敞口，不是宿舍门。
+        if(Math.abs(r.y-floorY(1))>.01 || Math.abs(r.x-LOBBY.x)>LOBBY.half) {
+          assert.equal(r.leaf,1);
+          assert.equal(a.leaf,1);
+          assert.ok(Math.abs(r.x-door)<.23 && Math.abs(r.y-y)<.01);
+          (r.z<LEAF.z?entered:exited).add(r.id);
+          assert.ok(col.resolve({x:door,z:LEAF.z+.1},y,.3),'邻居开门不授予玩家通行权');
+        }
+      }
+      if(r.behindDoor || r.leaf>0) {
+        assert.ok(Math.abs(r.x-door)<1.7 && Math.abs(r.y-y)<.01);
+        if(r.behindDoor) assert.ok(r.z<LEAF.z-.3 && !r.leaf);
+      }
+      a.x=r.x; a.y=r.y; a.z=r.z; a.leaf=r.leaf;
+    }
+  }
+  for(const seen of [up,down,entered,exited,pulled,pushed]) assert.deepEqual(seen,new Set(NEIGHBOURS));
+  assert.ok(people.every(r=>r.trip>=2));
+  assert.ok(!col.open && !col.returning);
+});
+
+test('住户在相机远处和其他楼层仍有同一副骨骼，只有在自己关紧的房门后才隐藏',()=>{
+  const {r}=eastWalk(), life=new DormLife(r.access,10), observer=new Vector3();
+  const attach=()=>{
+    r.scene=new Scene();
+    const view=dressResidents(r,life,new Texture());
+    const rigs=r.scene.children.filter(o=>o.isGroup);
+    assert.equal(rigs.length,life.people.length);
+    return {view,rigs};
+  };
+  const {view,rigs}=attach();
+  const skeletons=rigs.map(g=>g.children.find(o=>o.isSkinnedMesh).skeleton);
+  let otherFloor=0, movingDoor=0, closed=0;
+  for(let j=0;j<200;j++){
+    life.update(.25,10);
+    observer.set(0,floorY(j%2===0 ? 1 : 7),4);
+    view.pose(1/30,observer);
+    life.people.forEach((a,i)=>{
+      const g=rigs[i];
+      assert.equal(g.parent,r.scene);
+      assert.equal(g.children.find(o=>o.isSkinnedMesh).skeleton,skeletons[i]);
+      assert.ok(g.position.distanceTo(a)<1e-5);
+      if(!g.visible) {
+        closed++;
+        assert.equal(a.leaf,0);
+        assert.ok(a.z<LEAF.z && Math.abs(a.x-roomX(a.id))<.3 && a.y===floorY(a.floor));
+      } else {
+        if(Math.abs(a.y-observer.y)>4) otherFloor++;
+        if(a.leaf>0 && a.leaf<1) movingDoor++;
+      }
+    });
+  }
+  assert.ok(otherFloor && movingDoor && closed);
+  view.dispose();
+  assert.ok(rigs.every(g=>!g.parent));
+  life.update(17,10);
+  const positions=life.people.map(a=>[a.x,a.y,a.z]);
+  const resumed=attach();
+  assert.deepEqual(resumed.rigs.map(g=>g.position.toArray()),positions);
+  resumed.view.dispose();
+});
+
+test('主角在平台停留时住户会绕行，堵在房门前时先等候、让开后再走出门',()=>{
+  const {collider:col}=dormRoom();
+  for(const [x,y,z] of [[-13.93,0,2.9],[-18.42,-1.65,4.26],[-15.91,-.7645,2.62]]) {
+    const life=new DormLife(col,10), player={x,y,z};
+    life.update(320,10,player);
+    assert.ok(life.people.every(r=>r.trip>=1),'平台拥堵 '+[x,y,z]);
+  }
+  const life=new DormLife(col,10), r=life.people.find(a=>a.id===415);
+  const player={x:roomX(415),y:0,z:3.41};
+  for(let j=0;j<600 && r.leaf<1;j++) life.update(.1,10,player);
+  life.update(2,10,player);
+  assert.equal(r.leaf,1);
+  assert.ok(r.z<LEAF.z && !r.behindDoor);
+  assert.ok(Math.hypot(r.x-player.x,r.z-player.z)>.49);
+  const trip=r.trip;
+  life.update(425,10,player);
+  assert.equal(r.trip,trip,'没出门不算一趟行程');
+  assert.ok(r.behindDoor && r.z<LEAF.z-1);
+  assert.ok(life.people.every(a=>a===r || a.trip>=2),'堵住一扇门不影响其他住户上下楼');
+  life.update(276,10);
+  assert.ok(r.trip>trip);
+});
+
+test('主角占用值班窗或天井边的目标位置时，住户走到同一侧的空位',()=>{
+  const {collider:col}=dormRoom();
+  for(const id of [516,418]) {
+    const life=new DormLife(col,10), a=life.people.find(r=>r.id===id);
+    const {x,z,floor}=a.stop, p={x,y:floorY(floor),z};
+    for(let i=0;i<90*30 && a.activity!=='stay';i++) {
+      const last={x:a.x,y:a.y,z:a.z};
+      life.update(1/30,10,p);
+      assert.ok(Math.hypot(a.x-last.x,a.y-last.y,a.z-last.z)<.08);
+      assert.ok(Math.hypot(a.x-x,a.y-p.y,a.z-z)>.49);
+    }
+    assert.equal(a.activity,'stay');
+    near(a.y,p.y);
+    if (floor===1) near(a.x,p.x,.03);
+    else near(a.z,p.z,.03);
+    assert.ok(Math.hypot(a.x-x,a.z-z)>.6);
+  }
+});
+
+test('有住户迎面通行时主角仍能从门厅步行到七楼再返回',()=>{
+  const {r,player,input}=eastWalk(), p=player.pos, life=new DormLife(r.access,10);
+  let encounters=0;
+  player.extraCollide=(point,y,radius)=>life.collide(point,y,radius);
+  const tick=yaw=>{
+    const y=p.y;
+    player.update(1/30,input,yaw);
+    life.update(1/30,10,p);
+    assert.ok(player.grounded && Math.abs(p.y-y)<.12);
+    for(const a of life.people) {
+      if(Math.abs(a.y-p.y)>.91 || a.behindDoor) continue;
+      const d=Math.hypot(a.x-p.x,a.z-p.z);
+      assert.ok(d>.46,'穿过住户 '+a.id);
+      if(d<.74) encounters++;
+    }
+  };
+  const walk=(x,z)=>{
+    for(let i=0;i<330;i++){
+      if(Math.hypot(x-p.x,z-p.z)<.115) {
+        input.enabled=false; tick(0); input.enabled=true;
+        return;
+      }
+      tick(Math.atan2(x-p.x,z-p.z));
+    }
+    assert.fail('拥堵 '+p.toArray()+' → '+[x,z]);
+  };
+  walk(LOBBY.x,4.26); walk(-13.52,4.26);
+  for(let n=2;n<=7;n++) {
+    walk(-18.42,4.26); walk(-18.42,2.62); walk(-13.52,2.62); walk(-13.52,4.26);
+    near(p.y,floorY(n));
+  }
+  walk(0,4.1); walk(-13.52,4.26);
+  for(let n=6;n>=1;n--) {
+    walk(-13.52,2.62); walk(-18.42,2.62); walk(-18.42,4.26); walk(-13.52,4.26);
+    near(p.y,floorY(n));
+  }
+  walk(LOBBY.x,4.26); walk(LOBBY.x,LOBBY.door+.86);
+  assert.ok(encounters>0);
+});
 
 test('侧身停在 416 外时转身推门，开门动作结束后收手并留在原处', async () => {
   const {r,player}=eastWalk();

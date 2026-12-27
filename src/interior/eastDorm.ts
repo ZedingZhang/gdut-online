@@ -14,6 +14,10 @@ export const STAIRS = {
 };
 export const TURN = STAIRS.start - STAIRS.run, END = TURN - STAIRS.landing;
 export const LEAF = { x: -.504, z: 2.944, width: 1.008, height: 2.066 };
+// 住户、可动门、房间模型和碰撞共用房号。115 和 116 的位置是一楼门厅。
+export const NEIGHBOURS = [113, 214, 217, 315, 318, 414, 415, 417, 418, 513, 516, 614, 718];
+export const roomX = (id: number) => (id % 100 - 16) * BAY;
+export const roomFloor = (id: number) => Math.floor(id / 100);
 const HALF = LEVEL / 2, STEPS = stairCount(0, HALF);
 const flights: Flight[] = Array.from({length: (ROOF - 1) * 2}, (_, i) => {
   const back = i % 2 === 1;
@@ -41,6 +45,14 @@ const closedStop = doorStop(false), openStop = doorStop(true);
 
 export class EastDorm extends Collider {
   readonly spawn = { x: LOBBY.x, y: floorY(1), z: LOBBY.door + 2.68, yaw: 0 };
+  private readonly privateDoors = new Collider();
+  constructor() {
+    super();
+    for (const id of NEIGHBOURS) {
+      const x = roomX(id), y = floorY(roomFloor(id));
+      this.privateDoors.addSeg(x - .56, LEAF.z, x + .56, LEAF.z, y, y + 2.12);
+    }
+  }
   private phase = 0;
   private opening = false;
   private entered = false;
@@ -53,10 +65,25 @@ export class EastDorm extends Collider {
 
   override resolve(p: {x: number; z: number}, y: number, r: number) {
     const wall = super.resolve(p, y, r);
-    return this.stop.resolve(p, y, r) || wall;
+    return this.stop.resolve(p, y, r) || this.privateDoors.resolve(p, y, r) || wall;
   }
   override ray(ax: number, ay: number, az: number, bx: number, by: number, bz: number) {
-    return Math.min(super.ray(ax,ay,az,bx,by,bz), this.stop.ray(ax,ay,az,bx,by,bz));
+    return Math.min(super.ray(ax,ay,az,bx,by,bz), this.stop.ray(ax,ay,az,bx,by,bz),
+      this.privateDoors.ray(ax,ay,az,bx,by,bz));
+  }
+  /** 住户只能穿过自己的、已经全部打开的门。玩家和室友的 416 独立处理。 */
+  resolveResident(p: {x: number; z: number}, y: number, r: number, id: number, open: boolean) {
+    const hit = super.resolve(p, y, r);
+    if (p.z > WALL + r) return hit;
+    const x = roomX(id);
+    if (open && Math.abs(y - floorY(roomFloor(id))) < .01 && Math.abs(p.x - x) < .55) {
+      if (p.z < LEAF.z + r && p.x < x + LEAF.x + r + .04) {
+        p.x = x + LEAF.x + r + .04;
+        return true;
+      }
+      return hit;
+    }
+    return closedStop.resolve(p, y, r) || this.privateDoors.resolve(p, y, r) || hit;
   }
 
   canOpen(p: DormPosition) {
