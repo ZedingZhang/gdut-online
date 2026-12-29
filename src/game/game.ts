@@ -186,11 +186,12 @@ export class Game {
 
   // ---------------------------------------------------------------- 进出房间
   enterRoom(r: Room, door: Door, at: { x: number; y?: number; z: number; yaw: number } = r.spawn) {
+    // 先离开旧房间，再记录这次的出口，否则会被一并清掉
+    this.leaveRoom(false);
     const distance=r.passage?3.19:2;
     const bp = { x: door.x + door.nx*distance, z: door.z + door.nz*distance };
     this.campus.collider.resolve(bp, door.y, .35);
     this.back = { x: bp.x, y: door.y, z: bp.z, yaw: Math.atan2(door.nx, door.nz) };
-    this.leaveRoom(false);
     this.player.setRiding(false);
     this.room = r;
     r.scene.add(this.player.human.group);
@@ -213,6 +214,7 @@ export class Game {
     this.room = null;
     this.lesson.leave();
     this.places.sitting = null;
+    this.player.unpack(false);
     for (const h of this.roomPeople) {
       r.scene.remove(h.group);
       h.mesh.skeleton.dispose();

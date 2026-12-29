@@ -2,9 +2,9 @@
 import * as THREE from 'three';
 import { NEAR_SHADOW } from '../engine/layers';
 import { Collider, Surf, type Space } from '../world/campus';
-import { Mesher } from '../world/geo';
+import { ColoredMesher, Mesher } from '../world/geo';
 import * as T from '../engine/textures';
-import { makeRng, pick, type Rng } from '../util/math';
+import { makeRng, type Rng } from '../util/math';
 import { buildDormRoom } from './dorm';
 import { ART_SIZE, dormArt, type DormCard } from './dormArt';
 import { dressDorm, dressLevels } from './dormView';
@@ -14,7 +14,12 @@ import { isDining, seatFor, type Passage } from './residentRoutes';
 import { classroom, diningHall } from './residentSchedule';
 import { dressPassage } from './passageView';
 import { drawSigns, SIGN_SIZE } from './dormSigns';
-import { ceilingUnits, courtyard, deskAndStool, textbook } from './classroom';
+import { ceilingUnits, courtyard, deskAndStool } from './classroom';
+import { CANTEENS } from '../game/data';
+import { diningTables, serveStalls } from './canteenView';
+import { greenery, readingTable, serviceDesk, stacks, wallCase } from './libraryView';
+import { plasticChair, woodChair } from './furniture';
+import { ceilingPanel, menuBoard, poster, wallTile } from './roomart';
 import { classMural, hallMural, ledClock, notices, slide } from './classart';
 
 export interface Seat { x: number; y: number; z: number; rot: number; h: number; taken?: boolean }
@@ -69,6 +74,7 @@ export class Room implements Space {
   maxCam = 4.2; /** 黑板宽度 */ boardW = 5.6; private clock: THREE.Mesh | null = null; private clockMin = -1; private slides: THREE.Mesh[] = []; private slideKey = ''; private dayMats: { m: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial; c: THREE.Color; night: number; day: number }[] = [];
 
   life?: DormLife;
+  /** 收走就座同学的随身物品，这些造型由各个房间共用 */ clear?: () => void;
   /** 座位号对应东五住户的固定序号，建模和安排其他同学时共用。 */
   readonly reserved = new Map<number,number>();
   private slideDoor?: () => void;
@@ -117,8 +123,8 @@ export class Room implements Space {
       for (let i = 0; i <= win.n; i++) k.box(-hw - 0.08, -hd + i * w, win.y0, win.y1, 0.24, 0.42, wallTop); for (let i = 0; i < win.n; i++) { const z = -hd + (i + 0.5) * w; k.box(-hw - 0.1, z, win.y0, win.y1, 0.05, 0.05, win.frame ?? 0xd8dcdf); k.box(-hw - 0.1, z, (win.y0 + win.y1) * 0.62, (win.y0 + win.y1) * 0.62 + 0.05, 0.05, w, win.frame ?? 0xd8dcdf); k.box(-hw + 0.06, z, win.y0 - 0.05, win.y0, 0.3, w, 0xe8e6e0); }
       if (win.frame !== undefined) { const f = win.frame, h = win.y1 - win.y0; for (let i = 0; i < win.n; i++) { const z = -hd + (i + 0.5) * w; for (const q of [-0.25, 0.25]) k.box(-hw - 0.1, z + q * w, win.y0, win.y1, 0.05, 0.04, f); for (const y of [win.y0, win.y0 + h * 0.3, win.y1 - 0.06]) k.box(-hw - 0.1, z, y, y + 0.06, 0.06, w, f); } }
       if (win.blind !== undefined) { const b = new Kit(this.collider), m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide }); for (let i = 0; i < win.n; i++) for (const q of [-0.25, 0.25]) { const drop = (win.y1 - win.y0) * (0.16 + 0.5 * this.r() * this.r()), z = -hd + (i + 0.5 + q) * w; b.box(-hw - 0.02, z, win.y1 - drop, win.y1, 0.012, w / 2 - 0.24 * (w > 1.5 ? 1 : 0.6), win.blind); b.box(-hw - 0.02, z, win.y1 - drop - 0.03, win.y1 - drop, 0.03, w / 2 - 0.26, 0xf0f0ee); } const bm = b.mesh(m); this.scene.add(bm); this.dayMats.push({ m, c: new THREE.Color(win.blind), night: 0, day: 0.42 }); }
-      if (this.kind === 'class' || this.kind === 'hall') this.leaves = courtyard(this.scene,W,D,this.windowMat);
-      else { const sky = new THREE.Mesh(new THREE.PlaneGeometry(D + 4, win.y1 - win.y0 + 1).rotateY(Math.PI / 2), this.windowMat); sky.position.set(-hw - 0.5, (win.y0 + win.y1) / 2, 0); this.scene.add(sky); }
+      const view = courtyard(this.scene,W,D,this.windowMat);
+      this.leaves = view.leaves; this.outside = view.update;
     }
     k.quad([-hw, H, hd], [-hw, H, -hd], [hw, H, -hd], [hw, H, hd], [0, -1, 0], 0xf2f1ec);
     this.collider.addRing(Float32Array.of(-hw, -hd, hw, -hd, hw, hd, -hw, hd), -1, H + 2);
@@ -126,6 +132,7 @@ export class Room implements Space {
   }
   private lightPanels = new Mesher();
   private leaves?: THREE.MeshStandardMaterial;
+  private outside?: (day: number) => void;
   private light(x: number, z: number, sx: number, sz: number, y = this.H - 0.02) {
     this.lightPanels.box(x,z,y-.025,y+.025,sx,sz,0,1,true);
   }
@@ -137,13 +144,12 @@ export class Room implements Space {
     for (let i = 0; i < 3; i++) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.006, 0.12).translate(0.1, 0, 0), blade); b.rotation.set(0.25, (i * Math.PI * 2) / 3, 0, 'YXZ'); g.add(b); } g.position.y = 0.05; h.add(g); const motor = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.16, 12), m); motor.position.y = -0.09; h.add(motor);
     const arm = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.3, 0.05), m); arm.position.set(x, y + 0.14, z); h.position.set(x, y, z); h.rotation.set(-2.05, 0, turn, 'YXZ'); this.scene.add(arm, h); this.fans.push(g);
   }
-  private sign(tex: THREE.Texture, x: number, y: number, z: number, w: number, h: number, ry: number, glow = 0.35) { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: glow })); m.position.set(x, y, z); m.rotation.y = ry; this.scene.add(m); return m; }
+  private sign(tex: THREE.Texture, x: number, y: number, z: number, w: number, h: number, ry: number, glow = 0.35) { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: glow })); m.position.set(x, y, z); m.rotation.y = ry; m.receiveShadow = true; this.scene.add(m); return m; }
   private doorAt(x: number, z: number, axis: 'x' | 'z', inward: number, label = '离开', col = 0x7a4a2c) {
     const k = this.kit;
     if (!this.passage && axis === 'x') { k.box(x, z, 0, 2.2, 0.1, 1.3, col); k.box(x + inward * 0.06, z, 0.95, 1.05, 0.06, 0.14, 0xd0d3d6); }
     else if (!this.passage) { k.box(x, z, 0, 2.2, 1.3, 0.1, 0x7a4a2c); k.box(x + 0.4, z + inward * 0.06, 0.95, 1.05, 0.14, 0.06, 0xd0d3d6); }
     const px = axis === 'x' ? x + inward * 0.75 : x, pz = axis === 'z' ? z + inward * 0.75 : z; this.spots.push({ x: px, z: pz, r: 1.1, label, act: 'exit' }); this.spawn = { x: axis === 'x' ? x + inward * 2.5 : x, z: axis === 'z' ? z + inward * 2.5 : z, yaw: axis === 'x' ? (inward * Math.PI) / 2 : inward > 0 ? 0 : Math.PI }; }
-  private chair(x: number, z: number, y: number, rot: number, col: number, h = 0.46) { const k = this.kit, s = Math.sin(rot), c = Math.cos(rot); k.box(x, z, y + h - 0.05, y + h, 0.42, 0.42, col, rot); k.box(x - s * 0.21, z - c * 0.21, y + h, y + h + 0.42, 0.42, 0.04, col, rot); for (const a of [-1, 1]) for (const b of [-1, 1]) k.box(x + c * a * 0.18 + s * b * 0.18, z - s * a * 0.18 + c * b * 0.18, y, y + h - 0.04, 0.03, 0.03, 0x4a4e54, rot); }
 
   // ---------------------------------------------------------------- 教室
   private classroom(tier: boolean) {
@@ -183,7 +189,7 @@ export class Room implements Space {
         }
         k.solid(bx,z+.03,w,.4,y+.8,y);
         this.blob(bx,z-.25,w+.4,1,y);
-        for (let s = 0; s < n; s++) { const x = bx - w / 2 + (s + 0.5) * sw; this.seats.push({ x, y, z: z - 0.5, rot: 0, h: 0.46 }); if (this.reserved.has(this.seats.length-1)) continue; if (this.r() < 0.3) textbook(k, x + 0.05, z, y + 0.755, pick([0xf5f2ea, 0xc7563f, 0x3d6fa5, 0xe0b84a], this.r), this.r() * 0.6 - 0.3); else if (this.r() < 0.12) { k.box(x + 0.18, z + 0.08, y + 0.755, y + 0.95, 0.06, 0.06, pick([0x8fb9d6, 0xe6e8ea, 0x4f8f6a], this.r)); k.box(x + 0.18, z + 0.08, y + 0.95, y + 0.98, 0.04, 0.04, 0x2d3136); } }
+        for (let s = 0; s < n; s++) { const x = bx - w / 2 + (s + 0.5) * sw; this.seats.push({ x, y, z: z - 0.5, rot: 0, h: 0.46 }); }
         k.solid(bx, z - 0.55, w - 0.1, 0.42, y + 0.85, y); } }
     if (tier) { const last = this.steps[this.steps.length - 1]; k.box(0, last.z0 - (last.z0 + D / 2) / 2, 0, last.y, W, last.z0 + D / 2, floor); this.steps.push({ z0: -D / 2, z1: last.z0, y: last.y }); }
     // 天花：白色横梁、平板灯、外露风管、风扇
@@ -213,32 +219,106 @@ export class Room implements Space {
     const draw = (g: CanvasRenderingContext2D) => { g.drawImage(bg, 0, 0); g.fillStyle = 'rgba(245,248,240,.94)'; g.textAlign = 'left'; let n = shown; lines.forEach((l, i) => { g.font = `${i ? '54px' : '600 92px'} "KaiTi","STKaiti",${T.FONT}`; const x = 768 - g.measureText(l).width / 2; if (n > 0) g.fillText(l.slice(0, n), x, i ? 222 + (i - 1) * 78 : 128); n -= l.length; }); };
     if (m.map) { draw((m.map.image as HTMLCanvasElement).getContext('2d')!); m.map.needsUpdate = true; } else { m.map = canvasTex(1536, 360, draw); m.color.set(0xffffff); m.needsUpdate = true; } }
 
+  // ---------------------------------------------------------------- 图书馆与饭堂共用
+  private add(g: THREE.BufferGeometry, m: THREE.Material, cast = true) { const q = new THREE.Mesh(g, m); q.castShadow = cast; q.receiveShadow = true; this.scene.add(q); return q; }
+  private surfaces() {
+    const std = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial({ vertexColors: true, ...o });
+    return { wood: std({ map: grainTex(.62), roughness: .46 }), paint: std({ roughness: .62 }), steel: std({ roughness: .36, metalness: .32 }),
+      glass: std({ transparent: true, opacity: .15, roughness: .06, depthWrite: false }) };
+  }
+  /** 每个座位一把椅子，按座位的位置和朝向摆 */
+  private chairs(g: THREE.BufferGeometry, m: THREE.Material, tint?: number[]) {
+    const im = new THREE.InstancedMesh(g, m, this.seats.length), q = new THREE.Matrix4(), c = new THREE.Color();
+    this.seats.forEach((s, i) => { im.setMatrixAt(i, q.makeRotationY(s.rot).setPosition(s.x, s.y, s.z)); if (tint) im.setColorAt(i, c.setHex(tint[Math.floor(i / 4) % tint.length])); });
+    im.castShadow = im.receiveShadow = true; this.scene.add(im);
+  }
+  /** 60 厘米见方的吊顶板，龙骨压出细缝；空调出风口嵌在其中 */
+  private panelCeiling(W: number, D: number, vents: [number, number][]) {
+    const m = new Mesher(), y = this.H - .004, t = canvasTex(256, 256, g => ceilingPanel(g, 256)); t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    m.quad([-W / 2, y, D / 2], [-W / 2, y, -D / 2], [W / 2, y, -D / 2], [W / 2, y, D / 2], [0, -1, 0], [0, 0, D / .6, W / .6]);
+    this.add(m.build(), new THREE.MeshStandardMaterial({ map: t, roughness: .95 }), false);
+    for (const [x, z] of vents) {
+      const k = this.kit, h = this.H; k.box(x, z, h - .035, h, .96, .96, 0xe9e9e4); k.box(x, z, h - .04, h - .034, .5, .5, 0xc9cac5);
+      for (let i = -3; i <= 3; i++) k.box(x + i * .066, z, h - .046, h - .039, .03, .48, 0x8f938f);
+      for (const s of [-1, 1]) { k.box(x + s * .36, z, h - .042, h - .034, .06, .72, 0x3a3e40); k.box(x, z + s * .36, h - .042, h - .034, .72, .06, 0x3a3e40); }
+    }
+  }
+  /** 带细边框的海报。ry 为 π 时挂在 +z 墙，-π/2 时挂在 +x 墙 */
+  private posters(at: [number, number, number, boolean?][], y: number) {
+    for (const [x, z, k, side] of at) {
+      const w = .84, h = 1.16;
+      if (side) this.kit.box(x - .012, z, y - h / 2 - .03, y + h / 2 + .03, .024, w + .06, 0x4a4540); else this.kit.box(x, z - .012, y - h / 2 - .03, y + h / 2 + .03, w + .06, .024, 0x4a4540);
+      this.sign(canvasTex(420, 580, g => poster(g, 420, 580, k)), side ? x - .026 : x, y, side ? z : z - .026, w, h, side ? -Math.PI / 2 : Math.PI, 0);
+    }
+  }
+
   // ---------------------------------------------------------------- 图书馆
   private library() {
-    const W = 24, D = 20, k = this.kit, r = this.r; this.shell(W, D, { tex: T.tileTex(), s: 3.2, col: 0xd9c9b2 }, 0xf2efe8, 0xd8c4a4, { y0: 0.4, y1: this.H - 0.5, n: 7 });
-    const book = [0x9c2b2f, 0x2f5a88, 0x3e7a57, 0xd6a441, 0x6b4a7c, 0xc9c1ae, 0x2b2f36, 0xb5643a, 0x5d8aa8];
-    for (let i = 0; i < 6; i++) { const z = -D / 2 + 1.8 + i * 2.15, x = 6.6, L = 8; k.box(x, z, 0, 0.12, L, 0.62, 0x6d5238); k.box(x, z, 2.18, 2.24, L, 0.62, 0x8a6847); for (let s = 0; s <= 4; s++) k.box(x - L / 2 + (s * L) / 4, z, 0, 2.2, 0.05, 0.62, 0x8a6847); k.box(x, z, 0.1, 2.2, L, 0.03, 0x7a5c3f); this.collider.addRing(Float32Array.of(x - L / 2, z - 0.33, x + L / 2, z - 0.33, x + L / 2, z + 0.33, x - L / 2, z + 0.33), 0, 2.2); this.blob(x, z, L + 0.8, 1.6);
-      for (let lv = 0; lv < 5; lv++) { const y = 0.14 + lv * 0.41; k.box(x, z, y - 0.03, y, L, 0.58, 0x8a6847); for (const side of [-1, 1]) for (let q = -L / 2 + 0.08; q < L / 2 - 0.1;) { const w = 0.05 + r() * 0.09, h = 0.22 + r() * 0.12; if (r() < 0.93) k.box(x + q + w / 2, z + side * 0.15, y, y + h, w * 0.94, 0.22, pick(book, r)); q += w; } }
-      this.sign(canvasTex(256, 96, (g) => { g.fillStyle = '#22324a'; g.fillRect(0, 0, 256, 96); g.fillStyle = '#fff'; g.font = `bold 40px ${T.FONT}`; g.textAlign = 'center'; g.fillText(['TP 计算机', 'TH 机械', 'TM 电工', 'O 数理', 'I 文学', 'K 历史'][i], 128, 62); }), x - L / 2 - 0.04, 1.75, z, 0.62, 0.23, -Math.PI / 2, 0.2); }
+    const W = 24, D = 20, k = this.kit, r = this.r, M = this.surfaces();
+    this.shell(W, D, { tex: T.tileTex(), s: 3.2, col: 0xd9c9b2 }, 0xf2efe8, 0xd9c6a8, { y0: .5, y1: this.H - .5, n: 7, frame: 0x4b5054, blind: 0xe2dccd });
+    const at = Array.from({ length: 6 }, (_, i) => ({ x: 6.6, z: -D / 2 + 1.8 + i * 2.15, L: 8 })), { wood, vol, steel } = stacks(at, r), glass = new ColoredMesher();
+    at.forEach(({ x, z, L }, i) => {
+      this.collider.addRing(Float32Array.of(x - L / 2, z - 0.33, x + L / 2, z - 0.33, x + L / 2, z + 0.33, x - L / 2, z + 0.33), 0, 2.2); this.blob(x, z, L + 0.8, 1.6);
+      this.sign(canvasTex(256, 96, (g) => { g.fillStyle = '#22324a'; g.fillRect(0, 0, 256, 96); g.fillStyle = '#fff'; g.font = `bold 40px ${T.FONT}`; g.textAlign = 'center'; g.fillText(['TP 计算机', 'TH 机械', 'TM 电工', 'O 数理', 'I 文学', 'K 历史'][i], 128, 62); }), x - L / 2 - .006, 1.75, z, .56, .21, -Math.PI / 2, .04);
+    });
+    wallCase(wood, vol, -11.6, 1.2, -D / 2, 2.6, r); k.solid(-5.2, -D / 2 + .18, 12.8, .36, 2.6); this.blob(-5.2, -D / 2 + .3, 13.6, 1.1);
     this.spots.push({ x: 2, z: -3.6, r: 1.9, label: '在书架上找一本书', act: 'book' });
-    for (const [tx, tz] of [[-8.6, -6.6], [-8.6, -2.6], [-8.6, 1.4], [-3.4, -6.6], [-3.4, -2.6], [-3.4, 1.4]]) { k.box(tx, tz, 0.71, 0.76, 3.2, 1.3, 0xc99b63); for (const a of [-1, 1]) k.box(tx + a * 1.35, tz, 0, 0.71, 0.08, 1.0, 0x3f444a); k.box(tx, tz, 0.76, 1.12, 3.1, 0.025, 0x9fb3bd); k.solid(tx, tz, 3.2, 1.3, 0.8); this.blob(tx, tz, 4.2, 3); for (const a of [-1, 1]) { k.box(tx + a * 0.8, tz, 1.12, 1.15, 0.7, 0.1, 0x2a2e33); const l = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.015, 0.07), this.lamps); l.position.set(tx + a * 0.8, 1.11, tz); this.scene.add(l); }
-      for (const a of [-1, 0, 1]) for (const s of [-1, 1]) { const rot = s < 0 ? 0 : Math.PI, x = tx + a * 1.0, z = tz + s * 0.95; this.chair(x, z, 0, rot, 0x8d5a34); this.seats.push({ x, y: 0, z, rot, h: 0.46 }); if (r() < 0.4) k.box(x, z - s * 0.5, 0.76, 0.8, 0.2, 0.27, pick(book, r), r() * 0.5); } }
-    k.box(6.8, 7.2, 0, 1.05, 5, 0.7, 0xa87b4c); k.box(6.8, 7.2, 1.05, 1.1, 5.2, 0.85, 0xefe9dc); k.box(6.2, 7.3, 1.1, 1.45, 0.5, 0.04, 0x23262b); k.solid(6.8, 7.2, 5.2, 0.85, 1.2); this.blob(6.8, 7.2, 6, 1.8); this.staff.push({ x: 6.8, z: 8.2, rot: Math.PI }); this.spots.push({ x: 6.8, z: 6.2, r: 1.4, label: '和图书管理员说话', act: 'librarian' });
+    for (const [tx, tz] of [[-8.6, -6.6], [-8.6, -2.6], [-8.6, 1.4], [-3.4, -6.6], [-3.4, -2.6], [-3.4, 1.4]]) {
+      readingTable(wood, steel, glass, tx, tz); k.solid(tx, tz, 3.2, 1.3, 0.8); this.blob(tx, tz, 4.2, 3);
+      for (const a of [-1, 1]) this.lightPanels.box(tx + a * .8, tz, 1.108, 1.121, .72, .062, 0, 1, true);
+      for (const a of [-1, 0, 1]) for (const s of [-1, 1]) this.seats.push({ x: tx + a * 1.0, y: 0, z: tz + s * 0.95, rot: s < 0 ? 0 : Math.PI, h: 0.46 });
+    }
+    this.chairs(woodChair(), M.wood);
+    serviceDesk(wood, steel, vol, 6.8, 7.2, r); k.solid(6.8, 7.2, 5.2, 0.85, 1.2); this.blob(6.8, 7.2, 6, 1.8); this.staff.push({ x: 6.8, z: 8.2, rot: Math.PI }); this.spots.push({ x: 6.8, z: 6.2, r: 1.4, label: '和图书管理员说话', act: 'librarian' });
+    const green: [number, number, number][] = [[-11.35, 9.3, 1.25], [1.7, 9.35, 1.05], [11.4, 5.1, 1.15]]; greenery(vol, green, r); for (const [x, z] of green) { k.solid(x, z, .4, .4, .9); this.blob(x, z, .9, .9); }
     for (let i = 0; i < 4; i++) for (const x of [-8.5, -3.2, 3, 8.5]) this.light(x, -7.5 + i * 5, 0.3, 2.6);
-    this.sign(canvasTex(1024, 160, (g) => { g.fillStyle = '#16202e'; g.fillRect(0, 0, 1024, 160); g.fillStyle = '#f3efe6'; g.font = `bold 72px ${T.FONT}`; g.textAlign = 'center'; g.fillText('图 书 馆 · 三 楼 阅 览 区', 512, 104); }), 6.8, 2.9, D / 2 - 0.04, 5.4, 0.85, Math.PI, 0.35);
+    this.panelCeiling(W, D, [[-5.85, -5], [-5.85, 3], [5.8, -5], [5.8, 3]]);
+    this.add(wood.build(), M.wood); this.add(vol.build(), M.paint); this.add(steel.build(), M.steel); this.add(glass.build(), M.glass, false);
+    // 走道一侧的踢脚线和木压条
+    k.box(0, D / 2 - .01, 1.08, 1.12, W, .02, 0xb08a5c); k.box(W / 2 - .01, 0, 1.08, 1.12, .02, D, 0xb08a5c); k.box(W / 2 - .008, 0, 0, .1, .016, D, 0x7d6a52); k.box(0, D / 2 - .008, 0, .1, W, .016, 0x7d6a52);
+    this.posters([[-9.4, D / 2, 4], [-7.9, D / 2, 5], [-6.4, D / 2, 7], [W / 2, 3.4, 6, true]], 1.95);
+    this.sign(canvasTex(1024, 160, (g) => { g.fillStyle = '#16202e'; g.fillRect(0, 0, 1024, 160); g.fillStyle = '#f3efe6'; g.font = `bold 72px ${T.FONT}`; g.textAlign = 'center'; g.fillText('图 书 馆 · 三 楼 阅 览 区', 512, 104); }), 6.8, 2.9, D / 2 - 0.04, 5.4, 0.85, Math.PI, 0.12);
+    this.wallClock(-2, 2.72, D / 2);
+    this.sign(canvasTex(1536, 160, (g) => { g.fillStyle = '#f2efe8'; g.fillRect(0, 0, 1536, 160); g.fillStyle = '#7a5636'; g.font = `600 104px "KaiTi","STKaiti",${T.FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; ['博 学', '审 问', '慎 思', '明 辨', '笃 行'].forEach((s, i) => g.fillText(s, 160 + i * 304, 84)); }), -5.2, 3.35, -D / 2 + .012, 7.2, .75, 0, 0);
     this.doorAt(-2, D / 2 - 0.05, 'z', -1); this.me = this.seats[26]; this.me.taken = true; this.maxCam = 5;
   }
+  /** 门上方的电子钟 */
+  private wallClock(x: number, y: number, z: number) { this.kit.box(x, z - .025, y - .14, y + .14, .7, .05, 0x101012); this.clock = this.sign(canvasTex(384, 144, () => {}), x, y, z - .054, .66, .25, Math.PI, .75); }
 
   // ---------------------------------------------------------------- 饭堂
   private canteen() {
-    const W = 26, D = 18, k = this.kit, r = this.r; this.shell(W, D, { tex: T.tileTex(), s: 2.4, col: 0xf0e4d2 }, 0xf6f1e6, 0xd98f4e, { y0: 0.9, y1: this.H - 0.6, n: 6 });
-    const names = ['粉面档', '烧腊档', '盖饭档', '风味档'], z = -D / 2 + 2; for (let i = 0; i < 4; i++) { const x = -9 + i * 5.6, L = 5; k.box(x, z, 0, 0.92, L, 0.8, 0xd9dde0); k.box(x, z + 0.42, 0.1, 0.86, L, 0.03, pick([0xc3392f, 0xd67a2a, 0x2f8f6a, 0x2f6fa8], r)); k.box(x, z, 0.92, 0.97, L, 0.95, 0xeef1f2); for (let t = 0; t < 6; t++) { k.box(x - 2 + t * 0.8, z - 0.08, 0.97, 1.0, 0.62, 0.46, 0xb9bfc4); k.box(x - 2 + t * 0.8, z - 0.08, 1.0, 1.03, 0.54, 0.38, pick([0xb5472a, 0xd9a441, 0x5b8f3a, 0xe8dcc0, 0x7a3b22, 0xd8703a], r)); } k.solid(x, z, L, 0.95, 1.1);
-      const gl = new THREE.Mesh(new THREE.BoxGeometry(L, 0.55, 0.02), new THREE.MeshStandardMaterial({ color: 0xcfe6ee, transparent: true, opacity: 0.25, roughness: 0.05 })); gl.position.set(x, 1.35, z + 0.3); this.scene.add(gl); k.box(x, z - 0.2, 2.55, 3.15, L + 0.2, 0.12, 0x9e1626);
-      this.sign(canvasTex(512, 96, (g) => { g.fillStyle = '#9e1626'; g.fillRect(0, 0, 512, 96); g.fillStyle = '#ffe9c4'; g.font = `bold 56px ${T.FONT}`; g.textAlign = 'center'; g.fillText(names[i], 256, 68); }), x, 2.85, z - 0.13, 3.2, 0.58, 0, 0.7); this.staff.push({ x, z: z - 1, rot: 0 }); this.spots.push({ x, z: z + 1.1, r: 1.5, label: `看看${names[i]}有什么`, act: 'order' }); }
-    k.box(0, -D / 2 + 0.2, 0, this.H, W, 0.1, 0xe9e2d4);
-    for (let i = 0; i < 5; i++) for (let j = 0; j < 4; j++) { const x = -9.8 + i * 4.7, zz = -2.8 + j * 2.9; k.box(x, zz, 0.7, 0.75, 1.9, 0.8, pick([0xf0a24a, 0x5fb0a8, 0xf0a24a], r)); k.box(x, zz, 0, 0.7, 0.1, 0.1, 0x6a7178); k.box(x, zz, 0.02, 0.07, 1.3, 0.5, 0x6a7178); k.solid(x, zz, 1.9, 0.8, 0.8); this.blob(x, zz, 2.8, 2.6); for (const s of [-1, 1]) for (const a of [-0.48, 0.48]) { const rot = s < 0 ? 0 : Math.PI; this.chair(x + a, zz + s * 0.72, 0, rot, 0xe7e3da); this.seats.push({ x: x + a, y: 0, z: zz + s * 0.72, rot, h: 0.46 }); if (this.reserved.has(this.seats.length-1)) continue; if (r() < 0.25) { k.box(x + a, zz + s * 0.18, 0.75, 0.77, 0.38, 0.27, 0xc7ccd0); k.box(x + a, zz + s * 0.18, 0.77, 0.8, 0.16, 0.16, 0xf2ead8); } } }
+    const W = 26, D = 18, H = this.H, k = this.kit, M = this.surfaces(), back = -D / 2 + .25, z = -D / 2 + 2, accents = [0xb8402f, 0xc67a2e, 0x3c7a62, 0x38638a];
+    this.shell(W, D, { tex: T.tileTex(), s: 2.4, col: 0xeadfce }, 0xf4efe4, 0xe3dccd, { y0: 0.9, y1: H - 0.6, n: 6, frame: 0x54595c });
+    const stalls = accents.map((accent, i) => ({ x: -9 + i * 5.6, z, L: 5, accent })), names = ['粉面档', '烧腊档', '盖饭档', '风味档'], foods = (CANTEENS[this.title] ?? CANTEENS['第一饭堂']).main;
+    const kitchen = serveStalls(stalls, H, back); this.add(kitchen.body, M.paint); this.add(kitchen.steel, M.steel); this.add(kitchen.glass, M.glass, false);
+    stalls.forEach(({ x, L, accent }, i) => {
+      k.solid(x, z, L, 0.95, 1.1); this.blob(x, z + .3, L + .5, 1.5); const css = `#${accent.toString(16).padStart(6, '0')}`;
+      k.box(x, z - 0.2, 2.55, 3.15, L + 0.34, 0.12, accent);
+      this.sign(canvasTex(1024, 120, (g) => { g.fillStyle = css; g.fillRect(0, 0, 1024, 120); g.fillStyle = '#fff3dc'; g.font = `bold 72px ${T.FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(names[i].split('').join(' '), 512, 63); g.fillStyle = 'rgba(255,243,220,.5)'; g.fillRect(40, 58, 240, 3); g.fillRect(744, 58, 240, 3); }), x, 2.85, z - 0.138, L + .3, .59, 0, .22);
+      this.sign(canvasTex(1536, 258, (g) => menuBoard(g, 1536, 258, foods.map((_, q) => foods[(q + i) % foods.length]), css, i)), x, 2.12, back + .045, 4.3, .72, 0, .42); k.box(x, back + .02, 1.73, 2.51, 4.4, .04, 0x2a2826);
+      this.staff.push({ x, z: z - 1, rot: 0 }); this.spots.push({ x, z: z + 1.1, r: 1.5, label: `看看${names[i]}有什么`, act: 'order' });
+    });
+    // 后厨墙、招牌上方的吊墙和两端封墙
+    k.box(0, -D / 2 + 0.2, 0, H, W, 0.1, 0xe9e2d4); k.box(-.6, z - .2, 3.15, H, 22.7, .1, 0xeae5d8);
+    for (const [a, b] of [[-W / 2, -11.95], [10.75, W / 2]]) k.box((a + b) / 2, z - .12, 0, H, b - a, .1, 0xeae5d8);
+    k.box(11.9, z - .06, 0, 2.1, .95, .03, 0xb9bfc2); k.box(11.55, z - .035, .98, 1.06, .1, .03, 0x5e6468); k.solid(0, (z - D / 2) / 2 - .05, W, D / 2 + z - .1, 3);
+    // 墙面釉面砖：后厨整面，餐厅到腰线
+    const tiles = new Mesher(), tt = canvasTex(256, 256, g => wallTile(g, 256)); tt.wrapS = tt.wrapT = THREE.RepeatWrapping;
+    const face = (a: number[], b: number[], n: number[], y1: number) => tiles.quad([a[0], 0, a[1]], [b[0], 0, b[1]], [b[0], y1, b[1]], [a[0], y1, a[1]], n, [0, 0, Math.hypot(b[0] - a[0], b[1] - a[1]) / .8, y1 / .8]);
+    face([-W / 2, back + .006], [W / 2, back + .006], [0, 0, 1], 3.2); face([W / 2 - .008, z], [W / 2 - .008, D / 2], [-1, 0, 0], 1.1); face([-W / 2 + .008, D / 2], [-W / 2 + .008, z], [1, 0, 0], .86);
+    for (const [a, b] of this.passage ? [[W / 2, 4.76], [3.24, -W / 2]] : [[W / 2, -W / 2]]) { face([a, D / 2 - .008], [b, D / 2 - .008], [0, 0, -1], 1.1); k.box((a + b) / 2, D / 2 - .012, 1.1, 1.145, a - b, .024, 0xc27a45); }
+    k.box(W / 2 - .012, 1, 1.1, 1.145, .024, 16, 0xc27a45); this.add(tiles.build(), new THREE.MeshStandardMaterial({ map: tt, color: 0xf2e9d8, roughness: .24 }), false);
+    const spots: [number, number][] = [];
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 4; j++) {
+      const x = -9.8 + i * 4.7, zz = -2.8 + j * 2.9; spots.push([x, zz]); k.solid(x, zz, 1.9, 0.8, 0.8); this.blob(x, zz, 2.8, 2.6);
+      for (const s of [-1, 1]) for (const a of [-0.48, 0.48]) this.seats.push({ x: x + a, y: 0, z: zz + s * 0.72, rot: s < 0 ? 0 : Math.PI, h: 0.46 });
+    }
+    const set = diningTables(spots, [0xdcb98a, 0xd3ad7c]), chair = plasticChair(); this.add(set.wood, M.wood); this.add(set.steel, M.steel); this.add(set.bits, M.paint);
+    this.chairs(chair.shell, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .42 }), [0xc9743c, 0xd9d3c4, 0x5d8f8a, 0xd9d3c4]); this.chairs(chair.frame, M.steel);
     for (let i = 0; i < 4; i++) for (const x of [-9, -3, 3, 9]) this.light(x, -6 + i * 4.4, 1.2, 0.3); for (const x of [-7, 0, 7]) this.fan(x, 1.5);
-    this.sign(canvasTex(1024, 128, (g) => { g.fillStyle = '#f6f1e6'; g.fillRect(0, 0, 1024, 128); g.fillStyle = '#9e1626'; g.font = `bold 64px ${T.FONT}`; g.textAlign = 'center'; g.fillText('一粥一饭 当思来处不易', 512, 86); }), W / 2 - 0.04, 2.7, 0, 6, 0.75, -Math.PI / 2, 0.15);
+    this.panelCeiling(W, D, [[-5.7, -1.6], [6.3, -1.6], [-5.7, 5.2], [6.3, 5.2]]);
+    this.posters([[-9.6, D / 2, 0], [-8.1, D / 2, 1], [-1.4, D / 2, 2], [8.2, D / 2, 3], [9.7, D / 2, 0]], 1.98); this.wallClock(4, 2.62, D / 2);
+    this.sign(canvasTex(1024, 128, (g) => { g.fillStyle = '#f4efe4'; g.fillRect(0, 0, 1024, 128); g.fillStyle = '#9e3a2c'; g.font = `bold 64px ${T.FONT}`; g.textAlign = 'center'; g.fillText('一粥一饭 当思来处不易', 512, 86); }), W / 2 - 0.02, 2.7, 1.5, 6, 0.75, -Math.PI / 2, 0);
     k.box(12.2,-4.5,0,.94,.8,2.2,0x9aa4ab);
     k.solid(12.2,-4.5,.8,2.2,1.3);
     k.box(12.16,-4.5,.94,.99,.96,2.27,0xc6cecf);
@@ -247,7 +327,7 @@ export class Room implements Space {
     this.sign(canvasTex(512,96,g=>{
       g.fillStyle='#285e5f'; g.fillRect(0,0,512,96); g.textAlign='center';
       g.fillStyle='#fff'; g.font=`bold 59px ${T.FONT}`; g.fillText('餐 盘 回 收',256,68);
-    }),12.519,1.19,-4.5,1.52,.293,-Math.PI/2,.21);
+    }),12.519,1.19,-4.5,1.52,.293,-Math.PI/2,.08);
     this.doorAt(4,D/2-.05,'z',-1);
     // 最后一排椅背在 z=6.62，进场时落在门内横向过道，避开取餐队伍和就坐者。
     if (this.passage) this.spawn={x:5.68,z:7.44,yaw:Math.PI};
@@ -320,14 +400,18 @@ export class Room implements Space {
       this.sun.position.set(-15,3.4+10.8*elevation,Math.cos((hour-6)*Math.PI/12)*10);
       this.sun.color.setRGB(1,.97-warmth*.38,.87-warmth*.54);
       this.sun.intensity = clear*(3.36+warmth*1.64);
-      this.hemi.intensity = 1.28+.2*day-.65*warmth;
+      // 图书馆和饭堂进深大，靠成排的顶灯补光
+      const deep = this.kind==='library' || this.kind==='canteen' ? .62 : 0;
+      this.hemi.intensity = 1.28+deep+.2*day-.65*warmth;
       this.scene.environmentIntensity = .16;
       // 逆光树叶透光只随白天和晴朗度变化，熄灯后窗外保持暗色。
+      this.outside?.(day);
       this.leaves.emissiveIntensity = .19*day+.43*warmth;
       this.lamps.emissiveIntensity = 1.64-clear*1.22;
     }
   }
   dispose() {
+    this.clear?.();
     this.dormView?.dispose();
     const materials = new Set<THREE.Material>();
     this.scene.traverse(o => {

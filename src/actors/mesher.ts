@@ -20,6 +20,7 @@ interface SweepOpt { seg?: number; closed?: boolean; /** 发束末端疏开的�
 export class Mesher {
   pos: number[] = []; col: number[] = []; si: number[] = []; sw: number[] = []; idx: number[] = []; kinds: number[] = []; strands: number[] = [];
   /** 后续顶点的材质种类 */ kind: number = K.cloth;
+  /** 背包的面片从这里开始，坐下时可以单独卸下 */ bagStart?: number;
   /** 发丝坐标：横跨发束的距离（米），以及从发根 0 到发梢 1 的位置。发梢按发丝逐根收尖 */ strand: [number, number] = [0, 0];
   private c = new THREE.Color(); private welds: { a: [number, number]; b: [number, number]; r: number }[] = [];
   constructor(readonly lod: Lod, readonly closeUp = lod === 0, readonly shadowOnly = false) {}
@@ -77,6 +78,7 @@ export class Mesher {
     g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4));
     g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4));
     g.setIndex(this.idx);
+    if (this.bagStart !== undefined) g.userData.bagStart = this.bagStart;
     if (this.shadowOnly) return g;
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
     g.setAttribute('kind', new THREE.Float32BufferAttribute(this.kinds, 1));

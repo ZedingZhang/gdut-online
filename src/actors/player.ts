@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { Human, buildHumanGeometry, type Look } from './humanoid';
 import { Footing } from './footing';
-import { buildHumanShadow } from './figure';
+import { buildHumanShadow, looseBag, withoutBag } from './figure';
 import { AXLES, FENDER_RADIUS, keepBikeOffSteps, RideBike, WHEELBASE } from './bike';
 import { Surf, type Space } from '../world/campus';
 import type { Input } from '../engine/input';
@@ -31,10 +31,31 @@ export class Player {
   }
 
   setLook(look: Look) {
+    this.unpack(false);
     const body = buildHumanGeometry(look), shadow = buildHumanShadow(look);
     this.human.mesh.geometry.dispose(); this.shadow.geometry.dispose();
     this.human.mesh.geometry = body; this.shadow.geometry = shadow;
     this.human.group.scale.setScalar(look.height);
+  }
+
+  private packed?: { worn: THREE.BufferGeometry; bare: THREE.BufferGeometry; bag: THREE.Mesh | null };
+  /** 坐下时卸下书包。hang 为真时挂在椅背上，否则塞进桌肚 */
+  unpack(off: boolean, hang = false) {
+    const h = this.human, was = this.packed;
+    if (was) {
+      h.mesh.geometry = was.worn; was.bare.dispose();
+      was.bag?.removeFromParent(); was.bag?.geometry.dispose();
+      this.packed = undefined;
+    }
+    const worn = h.mesh.geometry, loose = off ? looseBag(worn) : null;
+    if (!loose) return;
+    const bare = h.mesh.geometry = withoutBag(worn), scale = h.group.scale.y;
+    let bag: THREE.Mesh | null = null;
+    if (hang) {
+      bag = new THREE.Mesh(loose, h.mesh.material);
+      bag.scale.setScalar(1 / scale); bag.position.z = -.135 / scale; bag.castShadow = true; h.group.add(bag);
+    }
+    this.packed = { worn, bare, bag };
   }
 
   place(x: number, y: number, z: number, yaw = this.yaw) {

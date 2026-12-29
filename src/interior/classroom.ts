@@ -37,8 +37,24 @@ export function courtyard(scene: THREE.Scene, width: number, depth: number, sky:
     wall.color(0x3d5453).box(x+.29,j*3.8,-6.8,6.56,.11,.14);
     if (!(j%2)) wall.color(0xe0d8bf).box(x+1.33,j*3.8,-6.8,6.56,.49,.53);
   }
-  scene.add(new THREE.Mesh(wall.build(),new THREE.MeshStandardMaterial({vertexColors:true,roughness:.73})));
-  return leaves;
+  const facade = new THREE.MeshStandardMaterial({vertexColors:true,roughness:.73});
+  scene.add(new THREE.Mesh(wall.build(),facade));
+  // 入夜后对面楼零散亮着灯
+  const panes = new ColoredMesher();
+  for (let i=-1;i<=2;i++) for (let j=-12;j<12;j++) if (r()<.42) {
+    const y = i*4.2-1.1, z = j*3.8;
+    panes.color([0xffe2ae,0xfff0cf,0xdfeaf0][Math.floor(r()*3)]).quad([x+.24,y,z+3.6],[x+.24,y,z+.2],[x+.24,y+2.9,z+.2],[x+.24,y+2.9,z+3.6],[1,0,0]);
+  }
+  const lit = new THREE.MeshBasicMaterial({vertexColors:true,color:0});
+  const windows = new THREE.Mesh(panes.build(),lit);
+  scene.add(windows);
+  const green = leaves.color.clone();
+  return { leaves, update(day: number) {
+    leaves.color.copy(green).multiplyScalar(.12+.88*day);
+    facade.color.setScalar(.09+.91*day);
+    windows.visible = day<.6;
+    lit.color.setScalar(.85*Math.max(0,1-day*1.6));
+  } };
 }
 
 /** 封面、书脊和略微内收的纸芯，都并入桌椅的同一个几何体。 */

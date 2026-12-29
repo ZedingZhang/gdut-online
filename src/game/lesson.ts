@@ -125,7 +125,7 @@ export class Lesson {
 
   // ---------------------------------------------------------------- 同学
   private students() { return this.g.roomPeople.filter((h) => h !== this.prof); }
-  private classmates(dt: number) { this.fidget -= dt; if (this.fidget > 0) return; this.fidget = 0.7; const L = this.students(); if (!L.length) return; const h = pick(L); if (h.action !== 'raise' && h.action !== 'nap') h.action = this.mode === 'write' || Math.random() < 0.5 ? 'read' : 'sit'; }
+  private classmates(dt: number) { this.fidget -= dt; if (this.fidget > 0) return; this.fidget = 0.7; const L = this.students(); if (!L.length) return; const h = pick(L); if (h.action !== 'raise' && h.action !== 'nap') h.action = this.mode === 'write' || Math.random() < 0.6 ? 'notes' : 'sit'; }
 
   // ---------------------------------------------------------------- 点名（人在教室）
   private beginRoll() { const g = this.g, L = this.students().sort(() => Math.random() - 0.5), n = 3 + Math.floor(Math.random() * 3); this.calls = L.slice(0, n).map((who) => ({ name: rosterName(), me: false, who })); this.calls.splice(1 + Math.floor(Math.random() * this.calls.length), 0, { name: g.s.d.name, me: true, who: null }); this.asked = 0; this.setMode('roll'); this.callT = 3; this.callStage = 0; g.audio.open(); g.ui.caption(this.course.teacher, this.english ? 'Let me call the roll.' : this.st!.called > 1 ? '人好像少了，我们再点一次名。' : '先停一下，我们点个名。', 3.2); }

@@ -1,6 +1,7 @@
 // 路人：按课表和饭点在宿舍、教学楼、饭堂之间流动；上下课时人和单车最多。也会坐长椅、打球。
 // 离得近的用完整骨骼模型，其余交给 CrowdMesh 批量画。
 import * as THREE from 'three';
+import { looseBag, withoutBag } from './figure';
 import { Human, buildHumanGeometry, randomLook, strideOf, type Action } from './humanoid';
 import { Footing } from './footing';
 import { CLIP, CrowdMesh, shadowGeometry } from './crowdmesh';
@@ -14,7 +15,7 @@ import { SLOTS } from '../game/data';
 import { clamp, damp, dampAngle, hash2, makeRng, wrapPi } from '../util/math';
 
 const GEO = 22, CAMO = 6;
-type CrowdLook = { g: THREE.BufferGeometry; h: number; lod: THREE.BufferGeometry; shadow: THREE.BufferGeometry };
+type CrowdLook = { g: THREE.BufferGeometry; h: number; lod: THREE.BufferGeometry; shadow: THREE.BufferGeometry; seated?: { g: THREE.BufferGeometry; lod: THREE.BufferGeometry; bag: THREE.BufferGeometry | null } };
 const geos: CrowdLook[] = [], lods: THREE.BufferGeometry[] = [], fars: THREE.BufferGeometry[] = [];
 /** 路人几何体只做一批，大家共用 */
 export function crowdLooks() {
@@ -27,6 +28,8 @@ export function crowdLooks() {
   }
   return geos;
 }
+/** 坐下的同学不背包。网格按需拆一次，全场共用。 */
+export const seatedLook = (q: CrowdLook) => (q.seated ??= { g: withoutBag(q.g), lod: withoutBag(q.lod), bag: looseBag(q.g) });
 const rodGeo = new THREE.CylinderGeometry(0.009, 0.009, 0.85, 6);
 let umbGeo: THREE.BufferGeometry | null = null; const umbMats = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.6, side: THREE.DoubleSide }));
 /** 举在右手上方的伞 */

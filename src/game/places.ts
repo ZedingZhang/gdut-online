@@ -6,7 +6,9 @@ import { Room, type RoomKind, type Seat } from '../interior/room';
 import { LEAF } from '../interior/eastDorm';
 import { Human, buildHumanGeometry, randomLook } from '../actors/humanoid';
 import { buildHumanShadow } from '../actors/figure';
-import { crowdLooks } from '../actors/crowd';
+import { crowdLooks, seatedLook } from '../actors/crowd';
+import { layTables, pastime, type Guest } from '../interior/seatProps';
+import { residentProps } from '../interior/residentProps';
 import { ACHIEVEMENTS, CANTEENS, CATS, COURSES, GOODS, MAJORS, QUESTIONS, SLOTS, SPOTS, WEEKDAYS, type Food } from './data';
 import { DONE, QUESTS, enrolDesk, lookOf } from './quests';
 import { GameState, hhmm, weekOf, weekday, type ClassNow } from './state';
@@ -35,11 +37,24 @@ function roommate(m: Mate) {
 
 /** 老师与饭堂师傅：不背书包，着装固定，几何体只建一次 */
 let staffGeo: { g: ReturnType<typeof buildHumanGeometry>; h: number }[] | null = null;
-function staffLooks() { return (staffGeo ??= [0, 1, 2, 3, 4, 5].map((i) => { const rng = makeRng(900 + i * 17), L = { ...randomLook(rng, 0), bag: null }, w = i % 2 === 1; if (i < 4) Object.assign(L, { top: 'shirt', topCol: [0xe9edf2, 0xd8c7c9, 0x8fa9c4, 0xf2ead8][i], bottom: 'pants', botCol: 0x2a2d35, glasses: i !== 1, hairStyle: w ? 2 : 1, hair: i === 2 ? 0x55534f : 0x17130f, height: w ? 0.95 : 1.02, slim: w ? 0.94 : 1 }); else Object.assign(L, { top: 'tee', topCol: 0xf4f4f0, bottom: 'pants', botCol: 0x3a3f45, hairStyle: w ? 4 : 1 }); return { g: buildHumanGeometry(L), h: L.height }; })); }
+function staffLooks() { return (staffGeo ??= [0, 1, 2, 3, 4, 5].map((i) => { const rng = makeRng(900 + i * 17), L = { ...randomLook(rng, 0), bag: null }, w = i % 2 === 1; if (i < 4) Object.assign(L, { top: 'shirt', topCol: [0xe9edf2, 0xd8c7c9, 0x8fa9c4, 0xf2ead8][i], bottom: 'pants', botCol: 0x2a2d35, glasses: i !== 1, hairStyle: w ? 2 : 1, hair: i === 2 ? 0x55534f : 0x17130f, height: w ? 0.95 : 1.02, slim: w ? 0.94 : 1 }); else Object.assign(L, { top: 'shirt', topCol: 0xe6e8e6, topCol2: w ? 0x6f3438 : 0x35505a, bottom: 'pants', botCol: 0x33373c, hairStyle: 1, kitchen: true, height: w ? 0.94 : 1.01, slim: w ? 0.96 : 1.03 }); return { g: buildHumanGeometry(L), h: L.height }; })); }
 
 export class Places {
   sitting: { seat: Seat; back: [number, number, number, number] } | null = null; private cls: ClassNow | null = null; private prof: Human | null = null; private tray: Food | null = null; private where = ''; private benchT = 0; private benching = false; private seedN = 1;
   constructor(private g: Game) {}
+  private carry?: ReturnType<ReturnType<typeof residentProps>['attach']>;
+  /** 玩家点好餐后端着餐盘走，坐下时放到桌上；自习时面前摊开笔记本 */
+  equip() {
+    const h=this.g.player.human;
+    if (this.carry) return;
+    this.carry=residentProps().attach(h);
+    h.dress=() => {
+      const meal=!!this.tray && this.g.room?.kind==='canteen', parcel=h.hold===2;
+      if (meal && !this.sitting && !parcel) h.hold=3;
+      else if (h.hold===3) h.hold=0;
+      this.carry!({tray:meal && (!!this.sitting || h.hold===3),phase:'eat',desk:this.sitting?1:0,counter:0});
+    };
+  }
   private lastPage?: string[];
 
   /** 玩家有课时由 Lesson 接管。其他时间，住户按所在课节听讲、看板书。 */
@@ -128,6 +143,7 @@ export class Places {
   private people(r: Room, busy: number, rng: () => number, teach = false) {
     this.prof = null;
     this.lastPage=undefined;
+    this.equip();
     if (r.kind === 'dorm') return;
     const g=this.g, looks=crowdLooks();
     const used=new Set<number>();
@@ -135,6 +151,7 @@ export class Places {
     // 不在同一间教室、饭堂再安排一名和来访住户完全同装束的同学。
     const choices=looks.slice(0,22).filter((_,i)=>!used.has(i));
     let previous=-1;
+    const guests: Guest[]=[];
     r.seats.forEach((s,i)=>{
       if (s===r.me) return;
       if (r.reserved.has(i)) { s.taken=true; return; }
@@ -143,15 +160,17 @@ export class Places {
       let index=Math.floor(rng()*choices.length);
       if (index===previous) index=(index+1)%choices.length;
       previous=index;
-      const q=choices[index], h=new Human(q.g,q.h);
+      const q=choices[index], look=seatedLook(q), h=new Human(look.g,q.h);
       h.group.position.set(s.x,s.y,s.z);
       h.group.rotation.y=s.rot;
-      h.seatY=s.h;
-      h.action=rng()<(r.kind==='canteen'?.5:.75)?'read':'sit';
+      h.seatY=s.h/q.h;
+      h.action=pastime(r.kind,rng);
       if (teach && rng()<.05) h.action='nap';
       r.scene.add(h.group);
       g.roomPeople.push(h);
+      guests.push({h,seat:s,look});
     });
+    r.clear=layTables(r,guests,rng);
     if (r.me) r.me.taken=false;
     const S = staffLooks(), add = (x: number, y: number, z: number, rot: number, k: number, act: 'talk' | 'move') => { const h = new Human(S[k].g, S[k].h); h.group.position.set(x, y, z); h.group.rotation.y = rot; h.action = act; r.scene.add(h.group); g.roomPeople.push(h); return h; }; for (const s of r.staff) add(s.x, 0, s.z, s.rot, r.kind === 'library' ? 3 : 4 + Math.floor(rng() * 2), 'move'); if (r.teacher && (teach || r.passage && weekday(g.s.d.day)>0 && weekday(g.s.d.day)<6)) this.prof = add(r.teacher.x, r.teacher.y, r.teacher.z, r.teacher.rot, this.cls ? COURSES[this.cls.id].teacher.charCodeAt(0) % 4 : 0, 'talk');
   }
@@ -161,20 +180,21 @@ export class Places {
     const p = this.g.player, dorm = this.g.room?.kind === 'dorm';
     this.sitting = { seat, back: [p.pos.x, p.pos.y, p.pos.z, p.yaw] };
     p.place(seat.x, seat.y, seat.z, seat.rot);
-    p.human.seatY = dorm ? seat.h / p.human.group.scale.y : seat.h;
+    p.human.seatY = seat.h / p.human.group.scale.y;
     p.human.action = dorm ? 'type' : 'sit';
+    p.unpack(!!this.g.room, this.g.room?.kind==='library' || this.g.room?.kind==='canteen');
     p.frozen = true;
     this.g.cam.yaw = seat.rot + (this.cls ? .1 : .5);
     this.g.cam.dist = Math.min(this.g.cam.dist, 3.4);
   }
-  stand() { const s = this.sitting, p = this.g.player; if (!s) return; this.sitting = null; this.benching = false; p.human.action = 'move'; const r = this.g.room, x = r?.ends.length ? [...r.ends].sort((a, b) => Math.abs(a - s.seat.x) - Math.abs(b - s.seat.x))[0] : null; if (r && x !== null) p.place(x, r.heightAt(x, s.seat.z), s.seat.z, s.seat.rot); else p.place(s.back[0], s.back[1], s.back[2], s.back[3]); p.frozen = false; }
+  stand() { const s = this.sitting, p = this.g.player; if (!s) return; this.sitting = null; this.benching = false; p.unpack(false); p.human.action = 'move'; const r = this.g.room, x = r?.ends.length ? [...r.ends].sort((a, b) => Math.abs(a - s.seat.x) - Math.abs(b - s.seat.x))[0] : null; if (r && x !== null) p.place(x, r.heightAt(x, s.seat.z), s.seat.z, s.seat.rot); else p.place(s.back[0], s.back[1], s.back[2], s.back[3]); p.frozen = false; }
   async sit(seat: Seat) {
     const g = this.g; this.sitAt(seat); await g.ui.wait(350);
     if (this.cls || (g.lesson.here && g.lesson.st)) { await this.attend(); return; } if (this.tray) { await this.eat(this.tray); this.stand(); return; }
     if (g.room?.kind === 'canteen') { await g.skipTo(g.s.d.hour + 0.25, 'rest', '吹着风扇歇了一会儿'); this.stand(); return; } await this.study(g.room?.kind === 'library' ? 1.3 : 1); this.stand();
   }
   private async study(rate: number) {
-    const g = this.g, s = g.s; g.player.human.action = 'read'; const k = await g.ui.talk('', [`要学点什么？${rate > 1 ? '（图书馆氛围加成 ×1.3）' : ''}`], [{ text: '自习一小时', note: '学识 +' }, { text: '自习两小时', note: '学识 ++' }, { text: '趴着眯半小时', note: '精力 +' }, { text: '不学了' }]); if (k === 3) return; if (k === 2) { await g.skipTo(s.d.hour + 0.5, 'rest', 'Zzz……'); s.add('energy', 9); return; }
+    const g = this.g, s = g.s; g.player.human.action = 'notes'; const k = await g.ui.talk('', [`要学点什么？${rate > 1 ? '（图书馆氛围加成 ×1.3）' : ''}`], [{ text: '自习一小时', note: '学识 +' }, { text: '自习两小时', note: '学识 ++' }, { text: '趴着眯半小时', note: '精力 +' }, { text: '不学了' }]); if (k === 3) return; if (k === 2) { g.player.human.action = 'nap'; await g.skipTo(s.d.hour + 0.5, 'rest', 'Zzz……'); s.add('energy', 9); return; }
     const h = k + 1; if (s.d.energy < 12) { g.ui.toast('太困了，一个字也看不进去', 'bad'); return; } const f = clamp(0.4 + Math.min(s.d.energy, s.d.sat, s.d.mood) / 80, 0.4, 1.2), gain = Math.round(5 * h * f * rate * 10) / 10; await g.skipTo(s.d.hour + h, 'study', '沙沙沙，沙沙沙'); s.xp('know', gain); g.ui.toast(`自习 ${h} 小时：学识 +${gain}${f < 0.75 ? '（状态不佳，效率打折）' : ''}`, 'good');
   }
   async roomAct(act: string) {
@@ -207,7 +227,7 @@ export class Places {
   private async order() {
     const g = this.g, h = g.s.d.hour, m = CANTEENS[this.where], kind = h < 10 ? 'breakfast' : h >= 20.5 ? 'late' : 'main'; if (this.tray) { g.ui.toast('先把手上这份吃完吧'); return; } const list = m[kind], k = await g.ui.menu(this.where, `${{ breakfast: '早餐', main: '正餐', late: '夜宵' }[kind]} · 校园卡余额 ¥${g.s.d.money.toFixed(1)}`, list.map((f) => ({ name: f.name, note: `${f.note}　饱食 +${f.sat} 心情 +${f.mood}`, right: `¥${f.price}`, off: f.price > g.s.d.money }))); if (k < 0) return; if (!g.pay(list[k].price, list[k].name)) return; this.tray = list[k]; g.ui.toast('端好餐盘，找个空位坐下');
   }
-  private async eat(f: Food) { const g = this.g, s = g.s; g.player.human.action = 'read'; await g.ui.wait(1500); await g.skipTo(s.d.hour + 0.35, 'rest', pick(['真香', '光盘了', '下次还点这个'])); s.add('sat', f.sat); s.add('mood', f.mood); s.add('energy', f.energy ?? 0); this.tray = null; g.ui.toast(`吃完${f.name}：饱食 +${f.sat}`, 'good'); if (!s.d.canteens.includes(this.where)) { s.d.canteens.push(this.where); if (s.d.canteens.length >= 4) g.achieve('foodie'); } if (g.questStep('enrol') === 3) g.advance('enrol'); }
+  private async eat(f: Food) { const g = this.g, s = g.s; g.player.human.action = 'eat'; await g.ui.wait(1500); await g.skipTo(s.d.hour + 0.35, 'rest', pick(['真香', '光盘了', '下次还点这个'])); s.add('sat', f.sat); s.add('mood', f.mood); s.add('energy', f.energy ?? 0); this.tray = null; g.ui.toast(`吃完${f.name}：饱食 +${f.sat}`, 'good'); if (!s.d.canteens.includes(this.where)) { s.d.canteens.push(this.where); if (s.d.canteens.length >= 4) g.achieve('foodie'); } if (g.questStep('enrol') === 3) g.advance('enrol'); }
   private async shop() { const g = this.g; for (;;) { const b = g.s.d.bag, k = await g.ui.menu('东区服务中心', `校园卡余额 ¥${g.s.d.money.toFixed(1)}`, GOODS.map((q) => ({ name: q.name, note: q.note + (q.keep && b[q.id] ? `（已有 ${b[q.id]}）` : ''), right: `¥${q.price}`, off: q.price > g.s.d.money || (q.id === 'umbrella' && !!b.umbrella) }))); if (k < 0) return; const q = GOODS[k]; if (!g.pay(q.price, q.name)) continue; if (q.keep) b[q.id] = (b[q.id] ?? 0) + 1; else { g.s.add('sat', q.sat ?? 0); g.s.add('energy', q.energy ?? 0); g.s.add('mood', q.mood ?? 0); } } }
 
   // ---------------------------------------------------------------- 宿舍

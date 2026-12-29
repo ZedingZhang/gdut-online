@@ -7,6 +7,8 @@ export interface Look {
   skin: number; hair: number; hairStyle: 0 | 1 | 2 | 3 | 4; // 0 短碎 1 寸头 2 中长 3 马尾 4 丸子
   top: 'tee' | 'hoodie' | 'shirt' | 'camo'; topCol: number; topCol2: number;
   bottom: 'pants' | 'shorts' | 'skirt' | 'camo'; botCol: number; shoe: number; bag: number | null; glasses: boolean; height: number; slim: number;
+  /** 0~1，决定五官的宽窄高低；缺省为标准脸 */ face?: number;
+  /** 食堂工作服：白帽、口罩和围裙 */ kitchen?: boolean;
 }
 /** 前 17 根参与动作并烘焙给远处人群，其后仅用于近景表情、头发和背包。 */
 export const B = { root: 0, spine: 1, chest: 2, neck: 3, head: 4, armL: 5, foreL: 6, handL: 7, armR: 8, foreR: 9, handR: 10, legL: 11, shinL: 12, footL: 13, legR: 14, shinR: 15, footR: 16, eye: 17, lash: 18, tail: 19, iris: 20, mouth: 21, pack: 22,
@@ -37,15 +39,23 @@ const SKULL = [ // y, 半宽, 前, 后
 ], N = 2.12;
 /** 下颌收窄的程度，每次建模前按体型设定 */
 let jaw = 0;
+/** 五官的个体差异。同一个种子总得到同一张脸 */
+const PLAIN = { nose: 1, wing: 1, eye: 1, brow: 1, browY: 0, mouth: 1, cheek: 0, jaw: 0, lip: 1 };
+let F = PLAIN;
+export function faceOf(seed?: number) {
+  if (seed === undefined) return PLAIN;
+  const q = (k: number) => { const s = Math.sin(seed * 127.1 + k * 311.7) * 43758.5453; return (s - Math.floor(s)) * 2 - 1; };
+  return { nose: 1 + .2 * q(1), wing: 1 + .13 * q(2), eye: 1 + .13 * q(3), brow: 1 + .24 * q(4), browY: .0014 * q(5), mouth: 1 + .09 * q(6), cheek: .5 * q(7), jaw: .055 * q(8), lip: 1 + .2 * q(9) };
+}
 const skull = (y: number) => { const hw = table(SKULL, y, 1, true) * (1 - jaw * smooth(0.085, 0, y)), f = table(SKULL, y, 2, true), k = table(SKULL, y, 3, true), zc = f - (f - k) * 0.55; return { hw, zc, f: f - zc, k: zc - k }; };
 const bump = (x: number, s: number) => Math.exp(-(x / s) * (x / s));
 /** 脸部起伏：眉弓、眼窝、鼻、颧、唇、下巴 */
 function relief(x: number, y: number) {
   const ax = Math.abs(x), t = clamp((0.127 - y) / 0.046);
-  const nose = (0.0032 + 0.0118 * t ** 1.35) * smooth(0.151, 0.117, y) * smooth(0.063, 0.0805, y);
+  const nose = (0.0032 + 0.0118 * F.nose * t ** 1.35) * smooth(0.151, 0.117, y) * smooth(0.063, 0.0805, y);
   // 法令纹从鼻翼斜向嘴角，泪沟贴着下眼睑，都只有不到一毫米深
   const smile = bump(ax - 0.0165 - (0.078 - y) * 0.52, 0.0036) * smooth(0.049, 0.06, y) * smooth(0.083, 0.074, y);
-  return nose * bump(x, lerp(0.0074, 0.0096, t)) + 0.0047 * bump(ax - 0.0118, 0.0043) * bump(y - 0.0755, 0.0052)
+  return nose * bump(x, lerp(0.0074, 0.0096, t)) + 0.0047 * bump(ax - 0.0118 * F.wing, 0.0043) * bump(y - 0.0755, 0.0052)
     + 0.0021 * bump(x, 0.0068) * bump(y - 0.0805, 0.0055) - 0.0013 * bump(x, 0.003) * bump(y - 0.064, 0.0045)
     - 0.0056 * bump(ax - 0.031, 0.0185) * bump(y - EYE - 0.002, 0.0145)
     + 0.0042 * bump(ax - 0.034, 0.0122) * bump(y - EYE, 0.0078)
@@ -53,7 +63,7 @@ function relief(x: number, y: number) {
     - 0.0008 * bump(ax - 0.03, 0.013) * bump(y - EYE + 0.0125, 0.0026)
     + 0.0027 * bump(ax - 0.033, 0.021) * bump(y - 0.1385, 0.0075)
     - 0.0011 * smile - 0.0019 * bump(ax - 0.052, 0.014) * bump(y - 0.058, 0.016)
-    + 0.0035 * bump(ax - 0.048, 0.02) * bump(y - 0.09, 0.015) + bump(x, 0.0185) * (0.0026 * bump(y - 0.0565, 0.0042) + 0.0034 * bump(y - 0.0475, 0.0045) - 0.0014 * bump(y - 0.052, 0.0016) - 0.0018 * bump(y - 0.039, 0.005)) + 0.0026 * bump(x, 0.021) * bump(y - 0.018, 0.012);
+    + 0.0035 * (1 + F.cheek) * bump(ax - 0.048, 0.02) * bump(y - 0.09, 0.015) + bump(x, 0.0185) * (0.0026 * bump(y - 0.0565, 0.0042) + 0.0034 * bump(y - 0.0475, 0.0045) - 0.0014 * bump(y - 0.052, 0.0016) - 0.0018 * bump(y - 0.039, 0.005)) + 0.0026 * bump(x, 0.021) * bump(y - 0.018, 0.012);
 }
 /** 脸的正面：给定 x、y 求 z */
 const faceZ = (x: number, y: number) => { const s = skull(y); return s.zc + s.f * Math.max(0, 1 - Math.min(1, Math.abs(x) / s.hw) ** N) ** (1 / N) + relief(x, y); };
@@ -81,7 +91,7 @@ const outward = (p: V3): V3 => { const v = new THREE.Vector3(p[0], p[1] - CHIN -
 function buildHead(b: Mesher, L: Look, fem: boolean) {
   const lod = b.lod, H: W = [B.head, B.head], base = new THREE.Color(L.skin), warm = new THREE.Color(L.skin).multiply(new THREE.Color(1.08, 0.64, 0.62)), c = new THREE.Color(); b.kind = K.skin;
   const ys = b.closeUp ? [-0.005, 0, 0.007, 0.015, 0.024, 0.033, 0.04, 0.0445, 0.0482, 0.0515, 0.0555, 0.0595, 0.064, 0.068, 0.071, 0.074, 0.077, 0.08, 0.083, 0.0865, 0.091, 0.096, 0.101, 0.105, 0.109, 0.113, 0.117, 0.121, 0.125, 0.129, 0.134, 0.139, 0.145, 0.153, 0.165, 0.182, 0.2, 0.22, 0.24, 0.25] : lod === 0 ? [-0.005, 0, 0.007, 0.015, 0.024, 0.033, 0.04, 0.0445, 0.0482, 0.052, 0.0555, 0.0595, 0.064, 0.0685, 0.071, 0.0745, 0.078, 0.081, 0.084, 0.088, 0.095, 0.102, 0.107, 0.111, 0.116, 0.12, 0.125, 0.131, 0.14, 0.151, 0.165, 0.182, 0.2, 0.22, 0.24, 0.25] : lod === 1 ? [-0.005, 0.01, 0.045, 0.08, 0.12, 0.17, 0.215, 0.25] : [-0.005, 0.03, 0.1, 0.18, 0.25], nu = b.closeUp ? 58 : lod === 0 ? 48 : lod === 1 ? 12 : 8;
-  b.grid(nu, ys.length - 1, (u, v) => { // 正面的经线更密，五官才立得住
+  const head = b.grid(nu, ys.length - 1, (u, v) => { // 正面的经线更密，五官才立得住
     const q = u * 2 - 1, a = Math.PI * (lod ? q : 0.36 * q + 0.64 * q ** 3), y = ys[Math.round(v * (ys.length - 1))], s = skull(y), sa = Math.sin(a), ca = Math.cos(a), x = Math.sign(sa) * Math.abs(sa) ** (2 / N) * s.hw, z = s.zc + Math.sign(ca) * Math.abs(ca) ** (2 / N) * (ca > 0 ? s.f : s.k); return [x, CHIN + y, z + (ca > 0 && !lod ? relief(x, y) * smooth(0, 0.3, ca) : 0)];
   }, H, (u, v) => { const q = u * 2 - 1, a = Math.PI * (lod ? q : 0.36 * q + 0.64 * q ** 3), y = ys[Math.round(v * (ys.length - 1))], x = Math.sin(a) * 0.085; if (Math.cos(a) < 0) return base;
     const cheek = bump(Math.abs(x) - 0.047, 0.024) * bump(y - 0.091, 0.013);
@@ -95,18 +105,24 @@ function buildHead(b: Mesher, L: Look, fem: boolean) {
     return c.copy(base).lerp(warm, flush * (fem ? 1 : 0.79)).multiplyScalar(ao);
   });
   // 脖子
-  const nk = fem ? 0.9 : 1, dn = shade(L.skin, 0.64); // 胸锁乳突肌从耳后斜向锁骨窝，男生多一处喉结
+  const nk = fem ? 0.9 : 1, dn = L.skin; // 胸锁乳突肌从耳后斜向锁骨窝，男生多一处喉结
   const throat = (a: number, y: number) => {
     const f = Math.abs(Math.atan2(Math.cos(a), Math.sin(a))), t = clamp((y - 1.44) / 0.12);
     return 0.0034 * bump(f - lerp(0.42, 1.45, t), 0.24) - 0.0022 * bump(f, 0.3) * smooth(1.49, 1.45, y)
       + (fem ? 0 : 0.0036 * bump(f, 0.2) * bump(y - 1.503, 0.012));
   };
-  b.loft([{ c: [0, 1.43, -0.012], rx: 0.058 * nk, rz: 0.056, w: [2, 3, 0.4], col: L.skin, lod: 1 }, { c: [0, 1.475, -0.006], rx: 0.053 * nk, rz: 0.052, w: [2, 3, 0.7], col: L.skin }, { c: [0, 1.49, -0.004], rx: 0.0525 * nk, rz: 0.0515, w: [2, 3, 0.8], col: shade(L.skin, 0.92), lod: 0 }, { c: [0, 1.504, -0.002], rx: 0.052 * nk, rz: 0.051, w: [2, 3, 0.9], col: shade(L.skin, 0.8), lod: 0 }, { c: [0, 1.52, 0], rx: 0.051 * nk, rz: 0.05, w: [3, 3], col: dn, lod: 1 }, { c: [0, 1.555, 0.004], rx: 0.052 * nk, rz: 0.052, w: [3, 4, 0.6], col: dn }, { c: [0, 1.6, 0], rx: 0.056 * nk, rz: 0.055, w: [4, 4], col: dn, lod: 1 }], b.closeUp ? 26 : 14, { disp: throat });
+  const nape = b.loft([{ c: [0, 1.43, -0.012], rx: 0.058 * nk, rz: 0.056, w: [2, 3, 0.4], col: L.skin, lod: 1 }, { c: [0, 1.475, -0.006], rx: 0.053 * nk, rz: 0.052, w: [2, 3, 0.7], col: L.skin }, { c: [0, 1.49, -0.004], rx: 0.0525 * nk, rz: 0.0515, w: [2, 3, 0.8], col: L.skin, lod: 0 }, { c: [0, 1.504, -0.002], rx: 0.052 * nk, rz: 0.051, w: [2, 3, 0.9], col: L.skin, lod: 0 }, { c: [0, 1.52, 0], rx: 0.051 * nk, rz: 0.05, w: [3, 3], col: dn, lod: 1 }, { c: [0, 1.555, 0.004], rx: 0.052 * nk, rz: 0.052, w: [3, 4, 0.6], col: dn }, { c: [0, 1.6, 0], rx: 0.056 * nk, rz: 0.055, w: [4, 4], col: dn, lod: 1 }], b.closeUp ? 26 : 14, { disp: throat });
+  // 下巴的遮挡只落在颈前，颈后与发际线下的皮肤连成一片
+  for (let i = nape[0]; i < nape[1]; i++) {
+    const y = b.pos[i * 3 + 1], z = b.pos[i * 3 + 2], k = 1 - 0.36 * smooth(1.478, 1.524, y) * smooth(-0.036, 0.03, z);
+    for (let j = 0; j < 3; j++) b.col[i * 3 + j] *= k;
+  }
+  b.weld(head, nape, 0.026);
   if (lod === 2) return;
   const on = (off: number) => (x: number, y: number): V3 => [x, CHIN + y, faceZ(x, y) + off + (lod ? 0.005 : 0)], ex = 0.0335, hc = lum(L.hair) > 0.12 ? shade(L.hair, 0.6) : L.hair, brow = mix(hc, L.skin, fem ? 0.22 : 0.08);
   if (lod === 1) { b.kind = K.hard; for (const s of [-1, 1]) { b.patch([[1, 0], [0, 1], [-1, 0], [0, -1]].map(([x, y]) => [s * ex + x * 0.0135, EYE + 0.001 + y * 0.0072]), [s * ex, EYE], on(0.001), H, 0x2a1c16); b.patch([[0.018, 0], [0, 0.004], [-0.018, 0], [0, -0.003]].map(([x, y]) => [s * 0.035 + x, 0.14 + y]), [s * 0.035, 0.14], on(0.001), H, brow); } return; }
   // 眼睛：杏仁形眼白、虹膜、瞳孔和高光，上睫毛单独一根骨骼以便眨眼
-  const E: W = [B.eye, B.eye], A: W = [B.lash, B.lash], ew = fem ? 0.0168 : 0.0162, hu = fem ? 0.0077 : 0.0064, hl = fem ? 0.0054 : 0.0047, up = (t: number) => hu * Math.max(0, 1 - Math.abs(t) ** 2.3) ** 0.8, low = (t: number) => -hl * Math.max(0, 1 - Math.abs(t) ** 2.2) ** 0.85;
+  const E: W = [B.eye, B.eye], A: W = [B.lash, B.lash], ew = (fem ? 0.0168 : 0.0162) * (0.6 + 0.4 * F.eye), hu = (fem ? 0.0077 : 0.0064) * F.eye, hl = (fem ? 0.0054 : 0.0047) * F.eye, up = (t: number) => hu * Math.max(0, 1 - Math.abs(t) ** 2.3) ** 0.8, low = (t: number) => -hl * Math.max(0, 1 - Math.abs(t) ** 2.2) ** 0.85;
   for (const s of [-1, 1]) {
     const Y = (t: number, y: number) => EYE + y + t * 0.0012;
     // 杏仁形眼球表面沿着眼窝起伏，眼角和眼睑下方留一点暖灰色。
@@ -157,8 +173,8 @@ function buildHead(b: Mesher, L: Look, fem: boolean) {
     }, 0.00085, H, shade(L.skin, 1.13));
     b.kind = K.hair;
     band(14, (q) => [
-      lerp(0.0145, 0.0525, q), 0.1345 + 0.0052 * Math.sin(q * 2.58) - q * q * 0.0021,
-      (fem ? 0.0056 : 0.0078) * (1 - q ** 2.2) ** 0.85 * lerp(0.42, 1, smooth(-0.05, 0.25, q)) + 0.00025,
+      lerp(0.0145, 0.0525, q), 0.1345 + F.browY + 0.0052 * Math.sin(q * 2.58) - q * q * 0.0021,
+      (fem ? 0.0056 : 0.0078) * F.brow * (1 - q ** 2.2) ** 0.85 * lerp(0.42, 1, smooth(-0.05, 0.25, q)) + 0.00025,
     ], 0.0013, H, brow);
     // 耳朵
     b.kind = K.skin; const ear = new THREE.SphereGeometry(1, 12, 10), p = ear.attributes.position; for (let i = 0; i < p.count; i++) { const x = p.getX(i) * s, y = p.getY(i), z = p.getZ(i), r = Math.hypot(y, z), rim = smooth(0.45, 0.8, r); p.setXYZ(i, s * (x > 0 ? x * (0.35 + 0.65 * rim) : x), y * (y < 0 ? 0.92 : 1), z * (y < 0 ? 0.72 : 1)); } ear.computeVertexNormals();
@@ -177,9 +193,9 @@ function buildHead(b: Mesher, L: Look, fem: boolean) {
       Array<V3>(4).fill([s, 0, .4]), [.001, .004, .003, .001], [.001, .0016, .0013, .001], H, mix(L.skin, 0x9c4432, .54), { seg: 5 });
   }
   // 嘴唇
-  b.kind = K.skin; const lip = mix(L.skin, 0xb04a45, fem ? 0.5 : 0.36), mw = fem ? 0.0205 : 0.0228, line = (t: number) => 0.0514 + 0.0026 * t * t + 0.00045 * Math.sin(t * 4.1), lipBand = (f: (t: number) => [number, number], col: number, off: number, jaw = false) => b.grid(14, 2, (u, v) => { const t = u * 2 - 1, [lo, hi] = f(t); return on(off + 0.0016 * Math.sin(v * Math.PI) * edge(t))(t * mw, lerp(lo, hi, v)); }, (u) => [B.head, B.mouth, jaw ? edge(u * 2 - 1) : 0], col), edge = (t: number) => Math.max(0, 1 - Math.abs(t) ** 2.4);
-  lipBand((t) => [line(t), line(t) + edge(t) * (0.0052 - 0.0014 * bump(t, 0.16))], lip, 0.001);
-  lipBand((t) => [line(t) - edge(t) * 0.0064, line(t)], mix(lip, 0xffb0a0, 0.19), 0.001, true);
+  b.kind = K.skin; const lip = mix(L.skin, 0xb04a45, fem ? 0.5 : 0.36), mw = (fem ? 0.0205 : 0.0228) * F.mouth, line = (t: number) => 0.0514 + 0.0026 * t * t + 0.00045 * Math.sin(t * 4.1), lipBand = (f: (t: number) => [number, number], col: number, off: number, jaw = false) => b.grid(14, 2, (u, v) => { const t = u * 2 - 1, [lo, hi] = f(t); return on(off + 0.0016 * Math.sin(v * Math.PI) * edge(t))(t * mw, lerp(lo, hi, v)); }, (u) => [B.head, B.mouth, jaw ? edge(u * 2 - 1) : 0], col), edge = (t: number) => Math.max(0, 1 - Math.abs(t) ** 2.4);
+  lipBand((t) => [line(t), line(t) + edge(t) * F.lip * (0.0052 - 0.0014 * bump(t, 0.16))], lip, 0.001);
+  lipBand((t) => [line(t) - edge(t) * 0.0064 * F.lip, line(t)], mix(lip, 0xffb0a0, 0.19), 0.001, true);
   b.grid(14, 1, (u, v) => {
     const t = u * 2 - 1;
     return on(0.0016)(t * mw, line(t) + (v - 0.5) * (0.0014 * edge(t) + 0.0002));
@@ -198,10 +214,12 @@ const LINE = { // 发际线：方位 → 高度
   long: [[0, 0.204], [0.45, 0.2], [0.8, 0.186], [1.02, 0.155], [1.2, 0.132], [1.42, 0.137], [1.75, 0.137], [1.95, 0.108], [2.3, 0.07], [2.7, 0.048], [3.1416, 0.042]],
 };
 function buildHair(b: Mesher, L: Look) {
-  const lod = b.lod, H: W = [B.head, B.head], hc = mix(L.hair, 0x453444, 0.14), r = makeRng(L.hairStyle * 7 + 3), st = L.top === 'camo' ? 1 : L.hairStyle, line = st < 2 ? LINE.crop : LINE.long; b.kind = K.hair;
-  const vol = st === 1 ? [0.008, 0.0045] : st === 0 ? [0.023, 0.009] : st === 2 ? [0.019, 0.015] : [0.014, 0.0085], thick = (th: number) => lerp(vol[1], vol[0], smooth(1.45, 0.55, th)); // 顶部、两侧的厚度
+  const lod = b.lod, H: W = [B.head, B.head], hc = mix(L.hair, 0x453444, 0.14), r = makeRng(L.hairStyle * 7 + 3), st = L.top === 'camo' || L.kitchen ? 1 : L.hairStyle, line = st < 2 ? LINE.crop : LINE.long; b.kind = K.hair;
+  const vol = st === 1 ? [0.0072, 0.0026] : st === 0 ? [0.023, 0.009] : st === 2 ? [0.019, 0.015] : [0.014, 0.0085], thick = (th: number) => lerp(vol[1], vol[0], smooth(1.45, 0.55, th)); // 顶部、两侧的厚度
   const nu = lod === 0 ? 40 : lod === 1 ? 14 : 8, nv = lod === 0 ? 10 : lod === 1 ? 5 : 3, ends: number[] = []; for (let i = 0; i <= nu; i++) ends.push(angleAt(((i / nu) * 2 - 1) * Math.PI, table(line, Math.abs((i / nu) * 2 - 1) * Math.PI, 1) + (lod ? 0 : 0.0032 * Math.sin((i % nu) * 2.4) * Math.sin((i % nu) * 0.93 + 1)) - (lod === 2 && st !== 1 ? 0.018 * smooth(1, 0.5, Math.abs((i / nu) * 2 - 1) * Math.PI) : 0)));
-  b.grid(nu, nv, (u, v) => { const a = (u * 2 - 1) * Math.PI, end = ends[Math.round(u * nu)], th = end * (1 - v), e = 1 - v, clump = st === 1 || lod ? 0 : 0.0022 * Math.sin(a * 13 + Math.sin(th * 4) * 1.6) * Math.sin(Math.min(1, e * 1.3) * Math.PI); return scalp(th, a, e > 0.999 ? (lod ? 0.003 : -0.001) : thick(th) * Math.min(1, ((1 - e) / 0.16) ** 0.5) + clump); }, H, (u, v) => (v < 0.01 ? shade(hc, 0.85) : hc), false, (u, v) => [(u * 2 - 1) * 0.27, v < 0.01 ? 0.98 : v < 0.11 ? 0.42 : 0]);
+  /** 寸头从发际往上逐渐变密，鬓角和后颈推得更高 */
+  const fade = (u: number, v: number) => { const side = smooth(0.7, 1.25, Math.abs(u * 2 - 1) * Math.PI); return smooth(0.13 + 0.3 * side, 0, v); };
+  b.grid(nu, nv, (u, v) => { const a = (u * 2 - 1) * Math.PI, end = ends[Math.round(u * nu)], th = end * (1 - v), e = 1 - v, clump = st === 1 || lod ? 0 : 0.0022 * Math.sin(a * 13 + Math.sin(th * 4) * 1.6) * Math.sin(Math.min(1, e * 1.3) * Math.PI); return scalp(th, a, e > 0.999 ? (lod ? 0.003 : -0.001) : thick(th) * Math.min(1, ((1 - e) / 0.16) ** 0.5) + clump); }, H, (u, v) => st === 1 && !lod ? mix(hc, L.skin, 0.4 * fade(u, v)) : v < 0.01 ? shade(hc, 0.85) : hc, false, (u, v) => st === 1 ? [-1, fade(u, v)] : [(u * 2 - 1) * 0.27, v < 0.01 ? 0.98 : v < 0.11 ? 0.42 : 0]);
   if (st === 1) return;
   /** 贴着头皮的一缕：从 (a0,th0) 到 (a1,th1)，两端离头皮 l0、l1 */
   const lock = (a0: number, t0: number, a1: number, t1: number, l0: number, l1: number, w: number, t: number, k = 1, bend = 0) => {
@@ -419,7 +437,45 @@ function buildClothes(b: Mesher, L: Look, fem: boolean) {
     }
   }
   buildLegs(b, L, fem);
+  if (L.kitchen) buildKitchen(b, L, on, body, fem);
+  if (L.bag !== null) b.bagStart = b.idx.length;
   if (L.bag !== null) buildBag(b, L.bag, (x, y, off, back) => on(x * S, y, off, back), body, hood || shirt || camo, S);
+}
+
+// 食堂师傅的围裙、工作帽和口罩。围裙下摆在胯部以下自然垂直。
+function buildKitchen(b: Mesher, L: Look, on: (x: number, y: number, off?: number, back?: boolean) => V3, body: Body, fem: boolean) {
+  const H: W = [B.head, B.head], white = 0xeef0ee, apron = L.topCol2, dark = shade(apron, 0.72), y0 = 0.63, y1 = 1.35;
+  const w = (y: number): W => y < 0.98 ? [0, 0] : y < 1.14 ? [0, 1, smooth(0.98, 1.14, y)] : [1, 2, smooth(1.14, 1.32, y)];
+  b.kind = K.cloth;
+  const half = (y: number) => lerp(0.158, 0.098, smooth(1.1, 1.24, y)) * L.slim;
+  const cloth = (u: number, v: number, off = 0): V3 => {
+    const y = lerp(y0, y1, v), p = on((u * 2 - 1) * half(y), y, 0.0145 + off), drop = smooth(0.88, y0, y);
+    return [p[0] * (1 + 0.08 * drop), y, p[2] + 0.006 * drop * Math.sin(u * 19 + 1) - 0.01 * drop];
+  };
+  b.grid(b.lod ? 6 : 20, b.lod ? 6 : 26, cloth, (_, v) => w(lerp(y0, y1, v)), (u, v) => u < 0.03 || u > 0.97 || v < 0.02 || v > 0.975 ? dark : apron, true);
+  b.grid(8, 5, (u, v) => cloth(0.32 + u * 0.36, 0.37 + v * 0.16, u === 0 || u === 1 || v === 0 ? 0.0006 : 0.005), (_, v) => w(lerp(y0, y1, 0.37 + v * 0.16)), (_, v) => v > 0.9 ? dark : shade(apron, 0.93));
+  const belt = (y: number, d: number): Ring => { const q = body(y); return { c: [0, y, q.c], rx: q.x + d, rz: q.f + d, rb: q.k + d, w: w(y), col: dark, pow: 0.9 }; };
+  b.loft([belt(1.062, 0.002), belt(1.064, 0.0065), belt(1.084, 0.0065), belt(1.086, 0.002)], 28);
+  for (const s of [-1, 1]) {
+    const p: V3[] = [cloth(s > 0 ? 0.96 : 0.04, 0.985, 0.001), on(s * 0.088, 1.4, 0.01), on(s * 0.082, 1.44, 0.011), [s * 0.079, 1.474, 0.004], [s * 0.06, 1.487, -0.05], [0, 1.488, -0.077]];
+    b.sweep(p, p.map(([x, , z], i) => i < 2 ? [0, 0.2, 1] : [x * 8, 1, z * 3]), p.map(() => 0.0085), p.map(() => 0.002), [2, 2], dark, { seg: 4 });
+  }
+  // 帽子：帽墙贴额，帽顶鼓起
+  const cap = (y: number, r: number, lod?: Lod): Ring => ({ c: [0, CHIN + y, -0.007], rx: 0.0965 * r, rz: 0.108 * r, rb: 0.113 * r, w: H, col: y < 0.2 ? shade(white, 0.95) : white, lod });
+  b.loft([cap(0.163, 0.985, 0), cap(0.165, 1.015), cap(0.198, 1.02, 0), cap(0.2, 1.0, 0), cap(0.215, 1.07), cap(0.245, 1.1, 0), cap(0.27, 0.98), cap(0.284, 0.7), cap(0.288, 0.3, 0)], 30,
+    { capB: true, disp: (a, y) => 0.0032 * Math.sin(a * 17) * smooth(0.198, 0.23, y - CHIN) });
+  if (b.lod) return;
+  // 口罩沿鼻梁和脸颊起伏，两侧耳绳绕到耳后
+  const mask = 0xc9dde6;
+  b.grid(18, 9, (u, v) => {
+    const x = (u * 2 - 1) * lerp(fem ? 0.05 : 0.055, 0.064, Math.sin(v * 2.6)), y = lerp(0.008, 0.088 - 0.007 * Math.abs(u * 2 - 1), v);
+    return [x, CHIN + y, faceZ(x, y) + 0.0035 + 0.0055 * (1 - (u * 2 - 1) ** 2) * Math.sin(v * Math.PI)];
+  }, H, (_, v) => shade(mask, v < 0.06 || v > 0.94 ? 0.84 : Math.round(v * 9) % 3 === 0 ? 0.92 : 1), true);
+  b.kind = K.hard;
+  for (const s of [-1, 1]) for (const y of [0.022, 0.078]) {
+    const x = s * (y > 0.05 ? 0.058 : 0.054), p: V3[] = [[x, CHIN + y, faceZ(x, y) + 0.003], [s * 0.079, CHIN + lerp(y, 0.1, 0.45), 0.034], [s * 0.0885, CHIN + 0.1 + (y - 0.05) * 0.5, 0.004], [s * 0.088, CHIN + 0.108 + (y - 0.05) * 0.4, -0.014]];
+    b.sweep(p, p.map(() => [s, 0, 0.4]), p.map(() => 0.0011), p.map(() => 0.0011), H, 0xf2f4f4, { seg: 4 });
+  }
 }
 
 // 鞋面、鞋舌和鞋带共用同一组横截面，宽窄脚型都沿鞋面贴合。
@@ -714,10 +770,39 @@ export function buildHumanShadow(L: Look) {
 
 function figure(L: Look, b: Mesher) {
   const fem = L.slim < 0.97;
-  jaw = fem ? 0.1 : 0;
+  F = faceOf(L.face);
+  jaw = (fem ? 0.1 : 0) + F.jaw;
   buildHead(b, L, fem);
   buildHair(b, L);
   if (L.top === 'camo') buildCap(b);
   buildClothes(b, L, fem);
   return b.build();
+}
+
+/** 坐下时卸掉书包：与原网格共用顶点，只少画最后一段面片。 */
+export function withoutBag(g: THREE.BufferGeometry) {
+  const start = g.userData.bagStart as number | undefined;
+  if (start === undefined) return g;
+  const out = new THREE.BufferGeometry();
+  for (const k in g.attributes) out.setAttribute(k, g.attributes[k]);
+  out.setIndex(new THREE.BufferAttribute(g.index!.array.slice(0, start), 1));
+  return out;
+}
+/** 单独取出书包，挂到椅背（底部离地约 46 厘米）。肩带向包身收拢，套过椅背。 */
+export function looseBag(g: THREE.BufferGeometry) {
+  const start = g.userData.bagStart as number | undefined;
+  if (start === undefined) return null;
+  const from = g.index!.array, map = new Map<number, number>(), idx: number[] = [];
+  for (let i = start; i < from.length; i++) { let k = map.get(from[i]); if (k === undefined) map.set(from[i], (k = map.size)); idx.push(k); }
+  const out = new THREE.BufferGeometry(), keys = [...map.keys()];
+  for (const name of ['position', 'normal', 'color', 'kind', 'strand']) {
+    const a = g.attributes[name]; if (!a) continue;
+    const data = new Float32Array(keys.length * a.itemSize);
+    keys.forEach((v, i) => { for (let j = 0; j < a.itemSize; j++) data[i * a.itemSize + j] = a.array[v * a.itemSize + j]; });
+    out.setAttribute(name, new THREE.BufferAttribute(data, a.itemSize));
+  }
+  const p = out.attributes.position;
+  for (let i = 0; i < p.count; i++) { const z = p.getZ(i); p.setY(i, p.getY(i) - 0.55); if (z > -0.11) p.setZ(i, -0.11 + (z + 0.11) * 0.38); }
+  out.setIndex(idx);
+  return out;
 }

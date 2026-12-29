@@ -9,7 +9,7 @@ import { CRANK, HANDLE } from './bike';
 import { NEAR_SHADOW } from '../engine/layers';
 export { buildHumanGeometry, type Look } from './figure';
 
-export type Action = 'move' | 'sit' | 'type' | 'deskRead' | 'eat' | 'notes' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'holdBall' | 'shoot' | 'release' | 'read' | 'pet' | /* 课堂 */ 'raise' | 'nap' | 'write' | 'point' | 'list';
+export type Action = 'move' | 'sit' | 'type' | 'deskRead' | 'eat' | 'notes' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'holdBall' | 'shoot' | 'release' | 'read' | 'pet' | /* 课堂 */ 'raise' | 'nap' | 'write' | 'point' | 'list' | /* 坐着看手机、聊天 */ 'browse' | 'chat';
 // 对话框允许快进，角色按短句节奏开合嘴和做手势，标点和句尾留出停顿。
 export function speechAt(text: string, seconds: number) {
   const at = Math.floor(seconds * 6.5);
@@ -49,7 +49,13 @@ export function humanMaterial(plain = false) { // plain：给远处人群用，�
         if (camoK > .5) { vec3 c = floor(q0 * 110.) / 110.; float n = hn(c * vec3(13., 17., 13.)) * .7 + hn(c * 37. + 5.) * .3; diffuseColor.rgb = n < .36 ? ${CAMO[0]} : n < .53 ? ${CAMO[1]} : n < .67 ? ${CAMO[2]} : ${CAMO[3]}; }
         ${plain ? '' : `diffuseColor.rgb *= mix(1., .9 + .2 * hn(q0 * vec3(420., 300., 420.)), cloth * (1. - smoothstep(.0008, .004, hw)));
         float strand = 0., relief = 0., skinFine = .5;
-        if (hairK > .5) {
+        if (hairK > .5 && vS.x < -.5) {
+          // 寸头：一根根立着的短发茬，靠近发际逐渐稀疏，露出头皮
+          float nearHair = 1. - smoothstep(.0007, .0026, hw), dots = mix(.5, hn(q0 * 1150.) * .55 + hn(q0 * 2300.) * .45, nearHair), ed = vS.y;
+          strand = .08 + .3 * dots; relief = dots * .0006 * nearHair;
+          diffuseColor.rgb *= .62 + .8 * dots;
+          diffuseColor.a = 1. - smoothstep(-.14, .14, ed - .3 - dots * .95);
+        } else if (hairK > .5) {
           // 横跨发束的坐标切出发丝，沿长度方向拉长。发梢处越细的发丝越早结束。
           float sw = fwidth(vS.x), fade = 1. - smoothstep(.0004, .0019, sw);
           float coarse = hn(vec3(vS.x * 620. + 40., vS.y * 3.1, 3.)), thin = hn(vec3(vS.x * 1900. + 90., vS.y * 4.7, 11.));
@@ -293,6 +299,7 @@ export class Human {
   private impact = 0;
   private groundedBlend = 0;
   private curl = 0;
+  /** 每次摆好姿势后更新手里和桌上的东西 */ dress?: () => void;
   verticalSpeed = 0;
   yawRate = 0;
   doorReach = 0;
@@ -327,6 +334,30 @@ export class Human {
     return shadow;
   }
   private set(b: number, x: number, y = 0, z = 0) { this.tgt[b * 3] = x; this.tgt[b * 3 + 1] = y; this.tgt[b * 3 + 2] = z; }
+  /** 坐姿下把手腕放到人物局部坐标的一点。躯干的俯仰须先写入本帧目标。 */
+  private reach(side: number, x: number, y: number, z: number, base: number) {
+    const arm = side > 0 ? B.armL : B.armR, fore = arm + 1;
+    let pitch = 0, py = base, pz = 0;
+    for (const [from, bone] of [[B.root, B.spine], [B.spine, B.chest], [B.chest, arm]]) {
+      pitch += this.tgt[from * 3];
+      const [, , ry, rz] = REST[bone], c = Math.cos(pitch), s = Math.sin(pitch);
+      py += ry * c - rz * s; pz += ry * s + rz * c;
+    }
+    const c = Math.cos(pitch), s = Math.sin(pitch), dy = y - py, dz = z - pz;
+    const down = -(dy * c + dz * s), forward = dz * c - dy * s, dx = x - REST[arm][1], elbowX = REST[fore][1];
+    const flat = Math.sqrt(Math.max(0, dx * dx + forward * forward - elbowX * elbowX));
+    const a = -REST[fore][2], b = -REST[fore + 1][2];
+    const elbow = Math.acos(clamp((down * down + flat * flat - a * a - b * b) / (2 * a * b), -1, 1));
+    this.set(arm, Math.atan2(b * Math.sin(elbow), a + b * Math.cos(elbow)) - Math.atan2(flat, down), Math.atan2(dx, forward) - Math.atan2(elbowX, flat));
+    this.set(fore, -elbow);
+  }
+  /** 掌心朝下放平。tilt 为正时指尖上翘。 */
+  private palm(side: number, tilt = 0, turn = 1.36) {
+    const arm = side > 0 ? B.armL : B.armR, t = this.tgt;
+    const total = t[0] + t[B.spine * 3] + t[B.chest * 3] + t[arm * 3] + t[(arm + 1) * 3];
+    const bend = clamp(-Math.PI / 2 - total - tilt, -.95, .95);
+    this.set(arm + 2, 0, -side * turn, -side * bend);
+  }
   /** 把旋转后的握把变换到肩关节坐标系，反解上臂和前臂。 */
   private grip(side: number, arm: number, fore: number, hand: number) {
     const c = Math.cos(this.steer), s = Math.sin(this.steer), dz = HANDLE.z - HANDLE.pivot;
@@ -373,7 +404,7 @@ export class Human {
       this.running = damp(this.running, 0, 11, dt);
       this.turn = damp(this.turn, 0, 12, dt);
     }
-    const readingPhone = this.action === 'phone' && !this.hold && !this.air;
+    const readingPhone = (this.action === 'phone' || this.action === 'browse') && !this.hold && !this.air;
     if (readingPhone && !this.phone) {
       this.phone = heldPhone();
       this.bones[B.handR].add(this.phone);
@@ -489,7 +520,7 @@ export class Human {
         }
       }
       k = w > 0.05 ? 26 : 11;
-    } else if (this.action === 'sit' || this.action === 'type' || this.action === 'deskRead' || this.action === 'eat' || this.action === 'notes' || this.action === 'read' || this.action === 'raise' || this.action === 'nap') {
+    } else if (this.action === 'sit' || this.action === 'type' || this.action === 'deskRead' || this.action === 'eat' || this.action === 'notes' || this.action === 'read' || this.action === 'raise' || this.action === 'nap' || this.action === 'browse' || this.action === 'chat') {
       baseY = this.seatY + 0.1; pz = 0; S(B.root, -0.06); S(B.spine, 0.06 + breathe); S(B.chest, 0.04); S(B.legL, -1.5, 0.1, 0.05); S(B.shinL, 1.42); S(B.legR, -1.5, -0.1, -0.05); S(B.shinR, 1.42); S(B.footL, 0.06); S(B.footR, 0.06);
       if (this.action==='eat' || this.action==='notes') {
         const meal=this.action==='eat';
@@ -521,7 +552,28 @@ export class Human {
           S(side > 0 ? B.foreL : B.foreR, -.88 + tap - turn * .132);
           S(side > 0 ? B.handL : B.handR, .018 + tap * 3 + turn * .13);
         }
-      } else if (this.action === 'read') { S(B.armL, -0.72, 0.25, 0.1); S(B.foreL, -1.0); S(B.armR, -0.72 + Math.sin(t * 5) * 0.012, -0.25, -0.1); S(B.foreR, -1.0 + Math.sin(t * 6.3) * 0.03); S(B.head, 0.38, Math.sin(t * 0.6) * 0.09); } else if (this.action === 'nap') { S(B.spine, 0.5 + breathe * 2); S(B.chest, 0.42); S(B.head, 0.25, 0.75); S(B.armL, -1.5, 0.5, 0.1); S(B.foreL, -1.1, 0.5); S(B.armR, -1.5, -0.5, -0.1); S(B.foreR, -1.1, -0.5); } else if (this.action === 'raise') { S(B.armL, -0.72, 0.25, 0.1); S(B.foreL, -1.0); S(B.armR, -0.25, 0, -2.75); S(B.foreR, -0.2, 0, 0.12); S(B.head, -0.06, this.lookYaw); } else { S(B.armL, -0.45, 0, 0.08); S(B.foreL, -0.8); S(B.armR, -0.45, 0, -0.08); S(B.foreR, -0.8); S(B.head, 0.02 + this.lookPitch, this.lookYaw + Math.sin(t * 0.4) * 0.25); }
+      } else if (this.action === 'read') {
+        // 一手按住书页，另一手压着书角，隔一阵翻一页
+        const desk = .786 / this.group.scale.y, page = Math.max(0, Math.sin(t * .37)) ** 24;
+        S(B.spine, .13 + breathe); S(B.head, .4 - .05 * page, Math.sin(t * .6) * .09);
+        this.reach(1, .235, desk, .38, baseY); this.palm(1, .02);
+        this.reach(-1, -.215 + .14 * page, desk + .05 * page, .4, baseY); this.palm(-1, .02 + .2 * page);
+      } else if (this.action === 'browse') {
+        const desk = .786 / this.group.scale.y;
+        S(B.spine, .1 + breathe); S(B.head, .4 + .02 * Math.sin(t * 2.1), -.1);
+        this.reach(1, .13, desk, .33, baseY); this.palm(1, .02, 1.1);
+        S(B.armR, -.66, -.035, .1); S(B.foreR, -1.5); S(B.handR, -.08 + .03 * Math.sin(t * 3.2), .32);
+      } else if (this.action === 'chat') {
+        const desk = .79 / this.group.scale.y, k = smooth(-.2, .7, Math.sin(t * .47)), g = Math.sin(t * 2.6) * k;
+        S(B.spine, .05 + breathe); S(B.chest, .04 + .02 * g, .06 * Math.sin(t * .47));
+        S(B.head, .05 + .05 * g, this.lookYaw + .34 * Math.sin(t * .31), .03 * g);
+        this.reach(1, .15, desk, .32, baseY); this.palm(1, .02);
+        this.reach(-1, -.17 - .03 * g, desk + .1 * k + .03 * g, .33, baseY); this.palm(-1, .1 + .3 * k, 1.36 - .8 * k);
+      } else if (this.action === 'nap') { S(B.spine, 0.5 + breathe * 2); S(B.chest, 0.42); S(B.head, 0.25, 0.75); S(B.armL, -1.5, 0.5, 0.1); S(B.foreL, -1.1, 0.5); S(B.armR, -1.5, -0.5, -0.1); S(B.foreR, -1.1, -0.5); } else if (this.action === 'raise') { this.reach(1, .15, .786 / this.group.scale.y, .34, baseY); this.palm(1); S(B.armR, -0.25, 0, -2.75); S(B.foreR, -0.2, 0, 0.12); S(B.head, -0.06, this.lookYaw); } else {
+        // 两手自然搭在大腿上
+        for (const side of [-1, 1]) { this.reach(side, side * (.105 + .012 * side), baseY + .098, .25 + .015 * side, baseY); this.palm(side, -.05, 1.2); }
+        S(B.head, 0.02 + this.lookPitch, this.lookYaw + Math.sin(t * 0.4) * 0.25);
+      }
     } else if (this.action === 'ride') {
       baseY = RIDE.y; pz = RIDE.z;
       const ped = (q: number, th: number, sh: number, ft: number, s: number) => {
@@ -599,7 +651,7 @@ export class Human {
     const iris = this.bones[B.iris], mouth = this.bones[B.mouth];
     iris.position.x = damp(iris.position.x, glance, 20, dt);
     iris.position.y = damp(iris.position.y, readingPhone ? -0.0011 : clamp(-this.lookPitch * 0.001, -0.0006, 0.0006), 19, dt);
-    const speak = this.action === 'talk' || this.action === 'list' || this.action === 'point';
+    const speak = this.action === 'talk' || this.action === 'chat' || this.action === 'list' || this.action === 'point';
     const vowel = speak ? this.speech * Math.max(0, 0.52 + 0.37 * Math.sin(t * 19) + 0.32 * Math.sin(t * 12)) : 0;
     const jaw = damp(REST[B.mouth][2] - mouth.position.y, 0.005 * vowel, 30, dt);
     mouth.position.y = REST[B.mouth][2] - jaw; mouth.position.z = REST[B.mouth][3] + jaw * 0.4;
@@ -625,6 +677,7 @@ export class Human {
     const tx = this.tailPitch.follow(clamp(-pitch * 0.69 + trail, -0.37, 0.56), 14, 8, dt);
     const tz = this.tailRoll.follow(0.22 * wag * Math.sin(this.phase - 0.36) + 0.29 * this.turn, 12, 8, dt);
     this.bones[B.tail].rotation.set(tx, 0, tz);
+    this.dress?.();
   }
   boneWorld(name: keyof typeof B, v = new THREE.Vector3()) { this.bones[B[name]].updateWorldMatrix(true, false); return v.setFromMatrixPosition(this.bones[B[name]].matrixWorld); }
 }
@@ -632,5 +685,5 @@ export class Human {
 const SKINS = [0xf3cfb3, 0xeabf9e, 0xe2b08c, 0xf6d8c0, 0xd49f7a], HAIRS = [0x17130f, 0x241a14, 0x1d1916, 0x3a261a, 0x4b3020], TOPS = [0xf4f4f0, 0x26282c, 0x9c1c2c, 0x35608f, 0x6fa58c, 0xe6b84d, 0xb8c7d8, 0xd98a8a, 0x5a5f86, 0x8a9a6a, 0xe9ddc9, 0x404a3c], BOTS = [0x2b3140, 0x1e1f23, 0x4d5c75, 0x6a6257, 0x8b8577, 0x3a3f36], SHOES = [0xf2f2f0, 0x222326, 0xb0303a, 0x3c5a8a, 0xc9c1b0], BAGS = [0x2a3346, 0x8b1e2d, 0x3f5b4a, 0x222326, 0x9aa7b5, 0xd8a24a];
 export function randomLook(r: Rng, camo = 0): Look {
   const long = r() < 0.48, hs = (long ? pick([2, 3, 3, 4, 2], r) : pick([0, 0, 1, 0], r)) as Look['hairStyle'], c = r() < camo;
-  return { skin: pick(SKINS, r), hair: pick(HAIRS, r), hairStyle: hs, top: c ? 'camo' : pick(['tee', 'tee', 'tee', 'hoodie', 'shirt'] as const, r), topCol: pick(TOPS, r), topCol2: pick(TOPS, r), bottom: c ? 'camo' : long && r() < 0.4 ? 'skirt' : pick(['pants', 'pants', 'shorts'] as const, r), botCol: pick(BOTS, r), shoe: pick(SHOES, r), bag: !c && r() < 0.6 ? pick(BAGS, r) : null, glasses: r() < 0.36, height: long ? 0.92 + r() * 0.06 : 0.98 + r() * 0.08, slim: long ? 0.92 : 1 };
+  return { skin: pick(SKINS, r), hair: pick(HAIRS, r), hairStyle: hs, top: c ? 'camo' : pick(['tee', 'tee', 'tee', 'hoodie', 'shirt'] as const, r), topCol: pick(TOPS, r), topCol2: pick(TOPS, r), bottom: c ? 'camo' : long && r() < 0.4 ? 'skirt' : pick(['pants', 'pants', 'shorts'] as const, r), botCol: pick(BOTS, r), shoe: pick(SHOES, r), bag: !c && r() < 0.6 ? pick(BAGS, r) : null, glasses: r() < 0.36, height: long ? 0.92 + r() * 0.06 : 0.98 + r() * 0.08, slim: long ? 0.92 : 1, face: r() };
 }

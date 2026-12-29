@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { crowdLooks, umbrella } from '../actors/crowd';
+import { crowdLooks, seatedLook, umbrella } from '../actors/crowd';
 import type { Body } from '../actors/avoid';
 import type { Campus, Space } from '../world/campus';
 import { B } from '../actors/figure';
@@ -9,7 +9,7 @@ import { damp, smooth } from '../util/math';
 import type { DormLife } from './dormLife';
 import type { Room } from './room';
 import { residentProps } from './residentProps';
-import { EAST, OUTSIDE, type Place } from './residentRoutes';
+import { EAST, OUTSIDE, isDining, type Place } from './residentRoutes';
 
 type Stage = Room | {scene: THREE.Scene; campus: Campus};
 
@@ -27,7 +27,13 @@ export function dressResidents(initial: Stage, life: DormLife, blob: THREE.Textu
     shade.visible=false;
     const body: Body={x:0,y:0,z:0,yaw:0,mode:'walk',seed:r.id,hello:0,fixed:true,
       cap:r.pace,v:0,speed:r.pace,shift:0,jam:0};
-    return {h,r,look,body,shade,items:props.attach(h),lag:0};
+    // 吃饭时书包挂在椅背上
+    const bag=new THREE.Mesh(seatedLook(look).bag ?? undefined,h.mesh.material);
+    bag.position.z=-.135/h.group.scale.y;
+    bag.castShadow=true;
+    bag.visible=false;
+    h.group.add(bag);
+    return {h,r,look,body,shade,bag,near:false,items:props.attach(h),lag:0};
   });
   const shadows = new THREE.InstancedMesh(
     new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2),
@@ -73,9 +79,12 @@ export function dressResidents(initial: Stage, life: DormLife, blob: THREE.Textu
       rig.lag=0;
       // 远处复用校道行人的简化网格，远近共用骨骼、衣着、步态相位和投影。
       const near = Math.abs(r.y-viewer.y)<2.74 &&
-        dist2 < (h.mesh.geometry===look.g ? 8.8**2 : 7.2**2);
-      h.mesh.geometry = near ? look.g : look.lod;
-      const a=r.outing;
+        dist2 < (rig.near ? 8.8**2 : 7.2**2);
+      const a=r.outing, bare=a?.seated ? seatedLook(look) : look;
+      rig.near=near;
+      h.mesh.geometry = near ? bare.g : bare.lod;
+      rig.bag.visible=!!a?.seated && place!==OUTSIDE && isDining(place);
+      rig.bag.scale.setScalar(1/scale);
       shade.visible=outside && rain && a?.phase==='road' && space.ceilingAt(r.x,r.z,r.y)===Infinity;
       h.action = a?.seated ? (a.tray?'eat':'notes') : r.phone ? 'phone' : 'move';
       h.hold=shade.visible ? 1 : a?.tray && !a.seated ? 3 : 0;
