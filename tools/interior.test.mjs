@@ -9,10 +9,10 @@ const { B, buildHumanGeometry, faceOf, looseBag, withoutBag } = await load('acto
 const { Human } = await load('actors/humanoid');
 const { DEFAULT_LOOK } = await load('game/start');
 const { ColoredMesher } = await load('world/geo');
-const { books, plasticChair, woodChair } = await load('interior/furniture');
+const { books, bentChair, woodChair } = await load('interior/furniture');
 const { diningTables, dishAt, PANS, serveStalls } = await load('interior/canteenView');
-const { CANTEEN_COLUMNS, canteenHall } = await load('interior/canteenHall');
-const { LIBRARY_COLUMNS, libraryHall } = await load('interior/libraryHall');
+const { CANTEEN_COLUMNS, canteenHall, CEILING } = await load('interior/canteenHall');
+const { BAND, LIBRARY_COLUMNS, libraryHall } = await load('interior/libraryHall');
 const { CANTEEN_CELLS, HALL_ART, LIBRARY_CELLS } = await load('interior/hallArt');
 const { readingTable, stacks } = await load('interior/libraryView');
 const { layTables, pastime } = await load('interior/seatProps');
@@ -87,7 +87,7 @@ test('食堂师傅穿白帽、口罩和围裙，三级精度都能生成', () =>
 });
 
 test('椅子坐面高 0.46 米，不超出原有座位占地', () => {
-  const { shell, frame } = plasticChair(), wood = woodChair();
+  const { shell, frame } = bentChair(), wood = woodChair();
   for (const g of [shell, frame, wood]) {
     finite(g); const b = box(g);
     assert.ok(b.min.y > -.003 && b.max.y < .92);
@@ -114,8 +114,8 @@ test('饭堂档口不侵占取餐队伍，餐桌与阅览桌高度不变', () =>
   for (const g of Object.values(k)) { finite(g); assert.ok(box(g).max.z < -6.3); }
   const t = diningTables([[0, 0]], [0xdcb98a]), b = box(t.wood);
   assert.ok(Math.abs(b.max.y - .75) < 1e-6 && b.max.x <= .951 && b.max.z <= .401);
-  const [w, s, g] = [new ColoredMesher(), new ColoredMesher(), new ColoredMesher()];
-  readingTable(w, s, g, 0, 0);
+  const [w, s] = [new ColoredMesher(), new ColoredMesher()];
+  readingTable(w, s, 0, 0);
   const d = box(w.build());
   assert.ok(Math.abs(d.max.y - .76) < 1e-6 && d.max.x <= 1.601 && d.max.z <= .651);
 });
@@ -226,4 +226,16 @@ test('宿舍零碎物品让开过道、键盘和双手，蚊帐收在床架以�
   });
   const p = fresh(); shared(p, 3.1);
   each(p, (x, y, z) => { assert.ok(y > -.002 && y < 3.101 && Math.abs(x) < 1.87); if (y < 2.05) assert.ok(z < -3.6 && (x < -1 || x > .1 || z > -4.2) || Math.abs(x) > 1.8, `${x},${y},${z}`); });
+});
+
+test('饭堂柱子立在吊顶的黑色凹槽里，图书馆灯带避开柱子', () => {
+  const { px, ox, sx, pz, oz, sz } = CEILING, off = (v, p, o) => { const k = (((v - o) % p) + p) % p; return Math.min(k, p - k); };
+  for (const [x, z] of CANTEEN_COLUMNS) assert.ok(off(x, px, ox) > sx + .37 || off(z, pz, oz) > sz + .37, `${x},${z}`);
+  assert.ok(px - sx * 2 > 1 && pz - sz * 2 > 1);
+  for (const x of BAND.lamps) { assert.ok(x > BAND.x0 && x < BAND.x1); for (const [c] of LIBRARY_COLUMNS) assert.ok(Math.abs(x - c) > .53 + .035, String(x)); }
+});
+
+test('连体餐桌的钢管落地且不伸到邻座之外', () => {
+  const t = diningTables([[0, 0]], [0xe6c088]), b = box(t.steel); finite(t.steel); finite(t.wood);
+  assert.ok(b.min.y >= 0 && b.min.y < .02 && b.max.x < .7 && b.max.z < .6);
 });

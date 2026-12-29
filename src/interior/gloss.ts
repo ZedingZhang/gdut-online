@@ -4,7 +4,7 @@ import type { MeshStandardMaterial } from 'three';
 import { NOISE, place } from './wear';
 
 /** 顶灯按网格排列：间距、首盏位置、半宽。窗在 -x 墙 */
-export interface Lights { W: number; D: number; H: number; px: number; ox: number; sx: number; pz: number; oz: number; sz: number; win: { y0: number; y1: number; n: number } }
+export interface Lights { W: number; D: number; H: number; px: number; ox: number; sx: number; pz: number; oz: number; sz: number; win: { y0: number; y1: number; n: number }; /** 地面抛光程度，1 为普通地砖 */ polish?: number; /** 贯通前后的灯带 [x, 半宽]，以及被灯带占去、没有格栅灯的 x 区间 */ strips?: [number, number][]; gap?: [number, number] }
 
 export class Gloss {
   /** x 为窗外亮度，y 为灯光亮度 */
@@ -21,7 +21,10 @@ export class Gloss {
         if (r.y > .03) {
           float t = (${f(q.H)} - p.y) / r.y, b = .03 + blur*t; vec2 c = p.xz + r.xz*t, per = vec2(${f(q.px)},${f(q.pz)});
           vec2 e = abs(mod(c - vec2(${f(q.ox)},${f(q.oz)}) + per*.5, per) - per*.5);
-          o += vec3(1.,.96,.88) * uLevel.y * pane(e.x,${f(q.sx)},b) * pane(e.y,${f(q.sz)},b) * step(abs(c.x),${f(q.W / 2)}) * step(abs(c.y),${f(q.D / 2)});
+          float g = pane(e.x,${f(q.sx)},b) * pane(e.y,${f(q.sz)},b);
+          ${q.gap ? `g *= 1. - step(${f(q.gap[0])},c.x)*step(c.x,${f(q.gap[1])});` : ''}
+          ${(q.strips ?? []).map(([x, w]) => `g += pane(abs(c.x - ${x < 0 ? `(${f(x)})` : f(x)}),${f(w)},b*.6);`).join(' ')}
+          o += vec3(1.,.96,.88) * uLevel.y * g * step(abs(c.x),${f(q.W / 2)}) * step(abs(c.y),${f(q.D / 2)});
         }
         if (r.x < -.03) {
           float t = (${f(-q.W / 2)} - p.x) / r.x, b = .03 + blur*t; vec3 c = p + r*t;
@@ -37,7 +40,7 @@ export class Gloss {
         // 每块砖的色差、走道上磨出的灰
         diffuseColor.rgb *= (.965 + .06*wh(vec3(id,3.))) * (.93 + .11*wa) * (1. - .07*smoothstep(.52,.75,wb));
         vec3 r = reflect(v, normalize(vec3((wh(vec3(id,7.)) - .5)*.012, 1., (wh(vec3(id,9.)) - .5)*.012)));
-        float fr = .035 + .5*pow(1. - clamp(-v.y,0.,1.), 3.2);
+        float fr = (.035 + .5*pow(1. - clamp(-v.y,0.,1.), 3.2)) * ${f(q.polish ?? 1)};
         totalEmissiveRadiance += sheen(vWearP, r, .035 + .05*wa) * fr * joint * (.75 + .5*wa); }` : `
       { vec3 v = normalize(vWearP - cameraPosition), n = normalize(vWearN); if (dot(n,v) > 0.) n = -n;
         // 拉丝沿水平方向，竖直方向反射被拉长

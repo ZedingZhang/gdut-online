@@ -10,6 +10,54 @@ export function ceilingPanel(g: G, S: number) {
   for (let i = 0; i < 620; i++) { g.fillStyle = `rgba(110,108,98,${.08 + r() * .2})`; const q = .5 + r() * 1.5; g.fillRect(r() * S, r() * S, q * 1.6, q); }
   g.fillStyle = '#fbfaf6'; g.fillRect(0, 0, S, 5); g.fillRect(0, 0, 5, S); g.fillStyle = 'rgba(70,70,64,.42)'; g.fillRect(5, 5, S, 1.6); g.fillRect(5, 5, 1.6, S);
 }
+/** 图书馆的方格吊顶：0.6 米见方，每块压出 6×6 个长圆孔 */
+export function gridCeiling(g: G, S: number) {
+  g.fillStyle = '#f0eee8'; g.fillRect(0, 0, S, S); const n = 6, w = S / n;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const x = i * w, y = j * w; g.fillStyle = '#fffefa'; g.fillRect(x + w * .1, y + w * .12, w * .8, w * .76); g.fillStyle = '#8f8d86'; g.fillRect(x + w * .17, y + w * .24, w * .66, w * .48); g.fillStyle = '#b9b7af'; g.fillRect(x + w * .17, y + w * .5, w * .66, w * .22); }
+  g.fillStyle = 'rgba(90,88,80,.35)'; g.fillRect(0, 0, S, 1.5); g.fillRect(0, 0, 1.5, S);
+}
+/** 图书馆的地面：米白与中灰两色长砖一行隔一行，行宽 0.6 米，整幅 2.4 米 */
+export function stripeFloor(g: G, S: number) {
+  const r = makeRng(31), n = 4, w = S / n;
+  for (let j = 0; j < n; j++) for (let i = 0; i < 2; i++) {
+    const v = (r() - .5) * 7, [a, b, c] = j % 2 ? [160, 157, 152] : [215, 211, 201], x = i * S / 2 + (j % 2) * S / 4; g.fillStyle = `rgb(${a + v},${b + v},${c + v})`; g.fillRect(x, j * w, S / 2, w); g.fillRect(x - S, j * w, S / 2, w);
+    for (let k = 0; k < 90; k++) { g.fillStyle = `rgba(${r() < .5 ? '255,255,252' : '84,86,90'},${.02 + r() * .055})`; g.fillRect(x - S * (r() < .5 ? 1 : 0) + r() * S / 2, j * w + r() * w, 14 + r() * 90, .6 + r() * 1.7); }
+    g.fillStyle = 'rgba(84,82,78,.4)'; g.fillRect(x, j * w, 1.2, w);
+  }
+  g.fillStyle = 'rgba(84,82,78,.4)'; for (let j = 0; j < n; j++) g.fillRect(0, j * w, S, 1.2);
+}
+/** 图书馆的墙柱挂板：宽 2.4 米、高 4.4 米。米白板横缝发暗，腰线以下三道灰带 */
+export function cladding(g: G, W: number, H: number) {
+  const m = H / 4.4, y = (v: number) => H - v * m, r = makeRng(33); g.fillStyle = '#ece8de'; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 260; i++) { g.fillStyle = `rgba(${r() < .5 ? '255,255,250' : '170,164,150'},${.03 + r() * .06})`; g.fillRect(r() * W, r() * H, 30 + r() * 180, 1 + r() * 2); }
+  g.fillStyle = '#9b9da0'; for (const v of [.32, .56, .8]) g.fillRect(0, y(v + .11), W, .11 * m);
+  for (const v of [1.12, 1.9, 2.68, 3.46]) { g.fillStyle = '#55544f'; g.fillRect(0, y(v), W, .011 * m); g.fillStyle = 'rgba(255,255,255,.8)'; g.fillRect(0, y(v) + .011 * m, W, 2); }
+  g.fillStyle = 'rgba(120,116,106,.5)'; g.fillRect(0, 0, 1.6, H); g.fillRect(W / 2, 0, 1.6, H); g.fillStyle = '#6a6a68'; g.fillRect(0, y(.06), W, .06 * m);
+}
+/** 书架侧板上夹着的橙色分类牌 */
+export function shelfTag(g: G, S: number, code: string, name: string, lines: string[]) {
+  g.fillStyle = '#c3c6c6'; g.fillRect(0, 0, S, S); g.fillStyle = '#ee7d35'; g.fillRect(S * .05, S * .05, S * .9, S * .9); g.fillStyle = 'rgba(255,255,255,.14)'; g.beginPath(); g.moveTo(S * .05, S * .05); g.lineTo(S * .5, S * .05); g.lineTo(S * .05, S * .7); g.fill();
+  g.fillStyle = '#2b1a10'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = `700 ${S * .13}px ${FONT}`; g.fillText(`${code}　${name}`, S / 2, S * .2, S * .84); g.font = `500 ${S * .085}px ${FONT}`; g.textAlign = 'left'; lines.forEach((s, i) => g.fillText(s, S * .14, S * (.4 + i * .145), S * .76));
+}
+/** 饭堂的抛光大砖：0.8 米见方，云雾状浅纹，整幅 3.2 米 */
+export function polishedFloor(g: G, S: number) {
+  const r = makeRng(35), n = 4, w = S / n;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const v = (r() - .5) * 6; g.save(); g.beginPath(); g.rect(i * w, j * w, w, w); g.clip(); g.fillStyle = `rgb(${212 + v},${205 + v},${194 + v})`; g.fillRect(i * w, j * w, w, w);
+    for (let k = 0; k < 9; k++) { const x = (i + r()) * w, y = (j + r()) * w, q = w * (.18 + r() * .4), c = g.createRadialGradient(x, y, 0, x, y, q), t = r() < .5 ? '240,234,224' : '176,168,156'; c.addColorStop(0, `rgba(${t},.3)`); c.addColorStop(1, `rgba(${t},0)`); g.fillStyle = c; g.fillRect(x - q, y - q, q * 2, q * 2); }
+    g.restore(); g.strokeStyle = 'rgba(140,130,116,.55)'; g.lineWidth = 1; g.strokeRect(i * w, j * w, w, w);
+  }
+}
+/** 档口招牌：深色底板、发光字，左侧一枚色块店标 */
+export function stallSign(g: G, W: number, H: number, name: string, accent: string) {
+  g.fillStyle = '#2a2220'; g.fillRect(0, 0, W, H); g.fillStyle = 'rgba(255,235,205,.05)'; for (let i = 0; i < 40; i++) g.fillRect(i * W / 40, 0, W / 80, H);
+  const a = H * .3, x = W / 2 - H * 2.1; g.fillStyle = accent; g.beginPath(); g.arc(x, H / 2, a, 0, 7); g.fill(); g.strokeStyle = '#fff4de'; g.lineWidth = 4; g.stroke();
+  g.fillStyle = '#fffaf0'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = `700 ${H * .34}px ${FONT}`; g.fillText(name[0], x, H * .52); g.font = `700 ${H * .56}px ${FONT}`; g.shadowColor = '#ffe9c4'; g.shadowBlur = 16; g.fillText(name.split('').join(' '), W / 2 + H * .35, H * .53); g.shadowBlur = 0;
+}
+/** 档口之间的竖向灯箱 */
+export function lightBox(g: G, W: number, H: number) {
+  const c = g.createLinearGradient(0, 0, 0, H); c.addColorStop(0, '#bfe9ee'); c.addColorStop(1, '#8fd0da'); g.fillStyle = c; g.fillRect(0, 0, W, H); g.fillStyle = '#1c5a66'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = `700 ${W * .42}px ${FONT}`; '明厨亮灶'.split('').forEach((s, i) => g.fillText(s, W / 2, H * (.2 + i * .19)));
+}
 /** 一块带高光边的釉面砖 */
 export function wallTile(g: G, S: number) {
   g.fillStyle = '#b9b4a8'; g.fillRect(0, 0, S, S); const n = 4, w = S / n, r = makeRng(9);

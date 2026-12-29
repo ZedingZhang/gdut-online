@@ -19,15 +19,15 @@ import { acoustic, cleaning, deskAndStool, doorTrim, drapes, sashes, wallLines }
 import { worn } from './wear';
 import { CANTEENS } from '../game/data';
 import { diningTables, serveStalls } from './canteenView';
-import { canteenHall } from './canteenHall';
+import { canteenHall, CEILING } from './canteenHall';
 import type { Hall } from './fit';
 import { Gloss } from './gloss';
 import { canteenArt, HALL_ART, libraryArt } from './hallArt';
-import { doubleDoor, libraryHall } from './libraryHall';
+import { BAND, doubleDoor, libraryHall } from './libraryHall';
 import { readingTable, serviceDesk, stacks, wallCase } from './libraryView';
 import { steam } from './steam';
-import { plasticChair, slab, woodChair } from './furniture';
-import { ceilingPanel, menuBoard, poster, wallTile } from './roomart';
+import { bentChair, slab, woodChair } from './furniture';
+import { ceilingPanel, cladding, gridCeiling, lightBox, menuBoard, polishedFloor, poster, shelfTag, stallSign, stripeFloor, wallTile } from './roomart';
 import { bulletin, chalkGround, classMural, hallMural, ledClock, notices, slide } from './classart';
 
 export interface Seat { x: number; y: number; z: number; rot: number; h: number; taken?: boolean }
@@ -50,6 +50,8 @@ export class Kit {
   mesh(mat = worn(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72 }), 'paint')) { const g = new THREE.Mesh(this.m.build(), mat); g.castShadow = g.receiveShadow = true; return g; }
 }
 const canvasTex = (w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d')!; draw(g); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; t.userData.room = true; return t; };
+/** 可平铺的画布贴图 */
+const repeat = (w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) => { const t = canvasTex(w, h, draw); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; return t; };
 /** 清漆木纹，叠在顶点色上 */
 const grainTex = (strength = 1) => {
   const t = canvasTex(512,256,g => {
@@ -286,8 +288,8 @@ export class Room implements Space {
     im.castShadow = im.receiveShadow = true; this.scene.add(im);
   }
   /** 60 厘米见方的吊顶板，龙骨压出细缝；空调出风口嵌在其中 */
-  private panelCeiling(W: number, D: number, vents: [number, number][]) {
-    const m = new Mesher(), y = this.H - .004, t = canvasTex(256, 256, g => ceilingPanel(g, 256)); t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  private panelCeiling(W: number, D: number, vents: [number, number][], draw = ceilingPanel) {
+    const m = new Mesher(), y = this.H - .004, t = repeat(256, 256, g => draw(g, 256));
     m.quad([-W / 2, y, D / 2], [-W / 2, y, -D / 2], [W / 2, y, -D / 2], [W / 2, y, D / 2], [0, -1, 0], [0, 0, D / .6, W / .6]);
     this.add(m.build(), new THREE.MeshStandardMaterial({ map: t, roughness: .95 }), false);
     for (const [x, z] of vents) {
@@ -307,32 +309,39 @@ export class Room implements Space {
 
   // ---------------------------------------------------------------- 图书馆
   private library() {
-    const W = 24, D = 20, k = this.kit, r = this.r; this.gloss = new Gloss({ W, D, H: this.H, px: 6, ox: 3, sx: .15, pz: 5, oz: 2.5, sz: 1.3, win: { y0: .5, y1: this.H - .5, n: 7 } }); const M = this.surfaces();
-    this.shell(W, D, { tex: T.tileTex(), s: 3.2, col: 0xd9c9b2, gloss: this.gloss }, 0xf2efe8, 0xd9c6a8, { y0: .5, y1: this.H - .5, n: 7, frame: 0x4b5054, blind: 0xe2dccd });
-    const at = Array.from({ length: 6 }, (_, i) => ({ x: 6.6, z: -D / 2 + 1.8 + i * 2.15, L: 8 })), { wood, vol, steel } = stacks(at, r), glass = new ColoredMesher();
+    const W = 24, D = 20, k = this.kit, r = this.r; this.gloss = new Gloss({ W, D, H: this.H, px: 3, ox: 1.5, sx: .27, pz: 3.6, oz: -.2, sz: .56, win: { y0: .5, y1: this.H - .5, n: 7 }, polish: 1.35, strips: BAND.lamps.map(x => [x, .04]), gap: [-2.4, 3.2] }); const M = this.surfaces();
+    this.shell(W, D, { tex: { map: repeat(1024, 1024, g => stripeFloor(g, 1024)) }, s: 2.4, col: 0xffffff, gloss: this.gloss }, 0xece8de, 0xece8de, { y0: .5, y1: this.H - .5, n: 7, frame: 0x33302e });
+    const at = Array.from({ length: 6 }, (_, i) => ({ x: 6.6, z: -D / 2 + 1.8 + i * 2.15, L: 8 })), { wood, vol, steel } = stacks(at, r);
     at.forEach(({ x, z, L }, i) => {
       this.collider.addRing(Float32Array.of(x - L / 2, z - 0.33, x + L / 2, z - 0.33, x + L / 2, z + 0.33, x - L / 2, z + 0.33), 0, 2.2); this.blob(x, z, L + 0.8, 1.6);
-      this.sign(canvasTex(256, 96, (g) => { g.fillStyle = '#22324a'; g.fillRect(0, 0, 256, 96); g.fillStyle = '#fff'; g.font = `bold 40px ${T.FONT}`; g.textAlign = 'center'; g.fillText(['TP 计算机', 'TH 机械', 'TM 电工', 'O 数理', 'I 文学', 'K 历史'][i], 128, 62); }), x - L / 2 - .006, 1.75, z, .56, .21, -Math.PI / 2, .04);
+      // 侧板上的橙色分类牌，两角各一枚架号
+      const [code, name, ...lines] = [['TP', '自动化技术', 'TP2 自动化技术及设备', 'TP3 计算技术、计算机', 'TP7 遥感技术'], ['TH', '机械工业', 'TH11 机械学', 'TH12 机械设计', 'TH16 机械制造'], ['TM', '电工技术', 'TM1 电工基础理论', 'TM3 电机', 'TM7 输配电工程'], ['O', '数理科学', 'O1 数学', 'O3 力学', 'O4 物理学'], ['I', '文学', 'I2 中国文学', 'I3 亚洲文学', 'I7 美洲文学'], ['K', '历史地理', 'K2 中国史', 'K8 传记', 'K9 地理']][i];
+      this.sign(canvasTex(320, 320, (g) => shelfTag(g, 320, code, name, lines)), x - L / 2 - .008, 1.58, z, .32, .32, -Math.PI / 2, .05);
+      for (const s of [-1, 1]) steel.color(0xf6f4ec).box(x - L / 2 - .003, z + s * .26, 2.02, 2.08, .006, .1);
     });
     wallCase(wood, vol, -11.6, 1.2, -D / 2, 2.6, r); k.solid(-5.2, -D / 2 + .18, 12.8, .36, 2.6); this.blob(-5.2, -D / 2 + .3, 13.6, 1.1);
     this.spots.push({ x: 2, z: -3.6, r: 1.9, label: '在书架上找一本书', act: 'book' });
     for (const [tx, tz] of [[-8.6, -6.6], [-8.6, -2.6], [-8.6, 1.4], [-3.4, -6.6], [-3.4, -2.6], [-3.4, 1.4]]) {
-      readingTable(wood, steel, glass, tx, tz); k.solid(tx, tz, 3.2, 1.3, 0.8); this.blob(tx, tz, 4.2, 3);
-      for (const a of [-1, 1]) this.lightPanels.box(tx + a * .8, tz, 1.108, 1.121, .72, .062, 0, 1, true);
+      readingTable(wood, steel, tx, tz); k.solid(tx, tz, 3.2, 1.3, 0.8); this.blob(tx, tz, 4.2, 3);
       for (const a of [-1, 0, 1]) for (const s of [-1, 1]) this.seats.push({ x: tx + a * 1.0, y: 0, z: tz + s * 0.95, rot: s < 0 ? 0 : Math.PI, h: 0.46 });
     }
     this.chairs(woodChair(), M.wood);
     serviceDesk(wood, steel, vol, 6.8, 7.2, r); k.solid(6.8, 7.2, 5.2, 0.85, 1.2); this.blob(6.8, 7.2, 6, 1.8); this.staff.push({ x: 6.8, z: 8.2, rot: Math.PI }); this.spots.push({ x: 6.8, z: 6.2, r: 1.4, label: '和图书管理员说话', act: 'librarian' });
     const hall = libraryHall(W, D, this.H, this.seats); hall.put(-2, D / 2, Math.PI, p => doubleDoor(p)); this.furnish(hall, M, libraryArt, true);
-    for (let i = 0; i < 4; i++) for (const x of [-9, -3, 3, 9]) this.troffer(x, -7.5 + i * 5, 0.3, 2.6);
-    this.panelCeiling(W, D, [[-4.5, -6.4], [-4.5, 0], [4.8, -6.4], [4.8, 0], [4.8, 7]]);
-    this.add(wood.build(), M.wood); this.add(vol.build(), M.paint); this.add(steel.build(), M.steel); this.add(glass.build(), M.glass, false);
-    // 走道一侧的踢脚线和木压条
-    k.box(0, D / 2 - .01, 1.08, 1.12, W, .02, 0xb08a5c); k.box(W / 2 - .01, 0, 1.08, 1.12, .02, D, 0xb08a5c); k.box(W / 2 - .008, 0, 0, .1, .016, D, 0x7d6a52); k.box(0, D / 2 - .008, 0, .1, W, .016, 0x7d6a52);
+    for (let i = 0; i < 5; i++) for (const x of [-10.5, -7.5, -4.5, 4.5, 7.5, 10.5]) this.troffer(x, -7.4 + i * 3.6, .54, 1.12);
+    this.panelCeiling(W, D, [[-9, -2], [-9, 5.2], [-3, 1.6], [6, -2], [6, 5.2]], gridCeiling);
+    this.add(wood.build(), M.wood); this.add(vol.build(), M.paint); this.add(steel.build(), M.steel);
+    // 墙面挂板
+    const H = this.H, panels = hall.tile, wall = (ax: number, az: number, bx: number, bz: number, n: number[]) => panels.quad([ax, 0, az], [bx, 0, bz], [bx, H, bz], [ax, H, az], n, [0, 0, Math.hypot(bx - ax, bz - az) / 2.4, H / 4.4]);
+    wall(-W / 2, -D / 2 + .006, W / 2, -D / 2 + .006, [0, 0, 1]); wall(W / 2 - .006, -D / 2, W / 2 - .006, D / 2, [-1, 0, 0]); wall(W / 2, D / 2 - .006, -W / 2, D / 2 - .006, [0, 0, -1]);
+    this.add(panels.build(), new THREE.MeshStandardMaterial({ map: repeat(768, 1408, g => cladding(g, 768, 1408)), roughness: .3 }), false);
+    // 窗外的米色百叶与护栏
+    for (let i = 0; i < 7; i++) k.box(-W / 2 - .5, 0, 2.86 + i * .16, 2.88 + i * .16, .15, D, 0xd9cfb8);
+    for (let i = 0; i <= 14; i++) k.box(-W / 2 - .5, -D / 2 + i * D / 14, .3, i % 2 ? 1.05 : 4, .035, .035, i % 2 ? 0x6a6c6c : 0xcfc5ae); for (const y of [.45, .75, 1.05]) k.box(-W / 2 - .5, 0, y, y + .03, .03, D, 0x6a6c6c);
     this.posters([[-9.4, D / 2, 4], [-7.9, D / 2, 5], [-6.4, D / 2, 7], [W / 2, 6.3, 6, true]], 1.95);
     this.sign(canvasTex(1024, 160, (g) => { g.fillStyle = '#16202e'; g.fillRect(0, 0, 1024, 160); g.fillStyle = '#f3efe6'; g.font = `bold 72px ${T.FONT}`; g.textAlign = 'center'; g.fillText('图 书 馆 · 三 楼 阅 览 区', 512, 104); }), 6.8, 2.75, D / 2 - 0.07, 5.4, 0.85, Math.PI, 0.12);
     this.wallClock(-2, 2.98, D / 2);
-    this.sign(canvasTex(1536, 160, (g) => { g.fillStyle = '#f2efe8'; g.fillRect(0, 0, 1536, 160); g.fillStyle = '#7a5636'; g.font = `600 104px "KaiTi","STKaiti",${T.FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; ['博 学', '审 问', '慎 思', '明 辨', '笃 行'].forEach((s, i) => g.fillText(s, 160 + i * 304, 84)); }), -2.7, 3.35, -D / 2 + .012, 6, .625, 0, 0);
+    this.sign(canvasTex(1536, 160, (g) => { g.fillStyle = '#6b2c22'; g.fillRect(0, 0, 1536, 160); g.fillStyle = '#f0dcae'; g.font = `600 104px "KaiTi","STKaiti",${T.FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; ['博 学', '审 问', '慎 思', '明 辨', '笃 行'].forEach((s, i) => g.fillText(s, 160 + i * 304, 84)); }), -2.7, 3.35, -D / 2 + .012, 6, .625, 0, 0);
     this.doorAt(-2, D / 2 - 0.05, 'z', -1); this.me = this.seats[26]; this.me.taken = true; this.maxCam = 5;
   }
   /** 门上方的电子钟 */
@@ -340,19 +349,22 @@ export class Room implements Space {
 
   // ---------------------------------------------------------------- 饭堂
   private canteen() {
-    const W = 26, D = 18, H = this.H, k = this.kit; this.gloss = new Gloss({ W, D, H, px: 6, ox: 3, sx: .6, pz: 4.4, oz: 2.8, sz: .15, win: { y0: .9, y1: H - .6, n: 6 } }); const M = this.surfaces(), back = -D / 2 + .25, z = -D / 2 + 2, accents = [0xb8402f, 0xc67a2e, 0x3c7a62, 0x38638a];
-    this.shell(W, D, { tex: T.tileTex(), s: 2.4, col: 0xeadfce, gloss: this.gloss }, 0xf4efe4, 0xe3dccd, { y0: 0.9, y1: H - 0.6, n: 6, frame: 0x54595c });
+    const W = 26, D = 18, H = this.H, k = this.kit; this.gloss = new Gloss({ W, D, H, ...CEILING, win: { y0: .9, y1: H - .6, n: 6 }, polish: 1.7 }); const M = this.surfaces(), back = -D / 2 + .25, z = -D / 2 + 2, accents = [0xb8402f, 0xc67a2e, 0x3c7a62, 0x38638a];
+    this.shell(W, D, { tex: { map: repeat(1024, 1024, g => polishedFloor(g, 1024)) }, s: 3.2, col: 0xffffff, gloss: this.gloss }, 0xf4f1ea, 0xe3dccd, { y0: 0.9, y1: H - 0.6, n: 6, frame: 0x54595c });
     const stalls = accents.map((accent, i) => ({ x: -9 + i * 5.6, z, L: 5, accent })), names = ['粉面档', '烧腊档', '盖饭档', '风味档'], foods = (CANTEENS[this.title] ?? CANTEENS['第一饭堂']).main;
     const { geo: kitchen, steam: puffs } = serveStalls(stalls, H, back); this.add(kitchen.body, M.paint); this.add(kitchen.steel, M.steel); this.add(kitchen.glass, M.glass, false); this.add(kitchen.food, M.food); this.add(kitchen.wood, M.wood);
     stalls.forEach(({ x, L, accent }, i) => {
       k.solid(x, z, L, 0.95, 1.1); this.blob(x, z + .3, L + .5, 1.5); const css = `#${accent.toString(16).padStart(6, '0')}`;
-      k.box(x, z - 0.2, 2.55, 3.15, L + 0.34, 0.12, accent); this.lightPanels.box(x, z - .32, 2.53, 2.552, L - .1, .06, 0, 1, true);
-      this.sign(canvasTex(1024, 120, (g) => { g.fillStyle = css; g.fillRect(0, 0, 1024, 120); g.fillStyle = '#fff3dc'; g.font = `bold 72px ${T.FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(names[i].split('').join(' '), 512, 63); g.fillStyle = 'rgba(255,243,220,.5)'; g.fillRect(40, 58, 240, 3); g.fillRect(744, 58, 240, 3); }), x, 2.85, z - 0.138, L + .3, .59, 0, .22);
+      k.box(x, z - 0.2, 2.55, 3.15, 5.6, 0.12, 0x2a2220); this.lightPanels.box(x, z - .32, 2.53, 2.552, L - .1, .06, 0, 1, true);
+      this.sign(canvasTex(1024, 120, (g) => stallSign(g, 1024, 120, names[i], css)), x, 2.85, z - 0.138, L + .3, .59, 0, .62);
       this.sign(canvasTex(1536, 258, (g) => menuBoard(g, 1536, 258, foods.map((_, q) => foods[(q + i) % foods.length]), css, i)), x, 2.12, back + .045, 4.3, .72, 0, .42); k.box(x, back + .02, 1.73, 2.51, 4.4, .04, 0x2a2826);
       this.staff.push({ x, z: z - 1, rot: 0 }); this.spots.push({ x, z: z + 1.1, r: 1.5, label: `看看${names[i]}有什么`, act: 'order' });
     });
+    // 招牌上沿的暖金灯带、档口之间的灯箱
+    this.sign(canvasTex(16, 128, (g) => { const c = g.createLinearGradient(0, 0, 0, 128); c.addColorStop(0, '#a8742c'); c.addColorStop(.6, '#f2bd58'); c.addColorStop(1, '#ffe7a6'); g.fillStyle = c; g.fillRect(0, 0, 16, 128); }), -.6, 3.34, z - .138, 22.7, .34, 0, .75);
+    { const t = canvasTex(128, 384, g => lightBox(g, 128, 384)); for (const x of [-6.2, -.6, 5]) { k.box(x, z - .03, 1.02, 2.5, .5, .12, 0x2a2220); this.sign(t, x, 1.76, z + .032, .44, 1.32, 0, .7); } }
     // 后厨墙、招牌上方的吊墙和两端封墙
-    k.box(0, -D / 2 + 0.2, 0, H, W, 0.1, 0xe9e2d4); k.box(-.6, z - .2, 3.15, H, 22.7, .1, 0xeae5d8);
+    k.box(0, -D / 2 + 0.2, 0, H, W, 0.1, 0xe9e2d4); k.box(-.6, z - .2, 3.15, H, 22.7, .1, 0x35302d);
     for (const [a, b] of [[-W / 2, -11.95], [10.75, W / 2]]) k.box((a + b) / 2, z - .12, 0, H, b - a, .1, 0xeae5d8);
     k.box(11.9, z - .06, 0, 2.1, .95, .03, 0xb9bfc2); k.box(11.55, z - .035, .98, 1.06, .1, .03, 0x5e6468); k.solid(0, (z - D / 2) / 2 - .05, W, D / 2 + z - .1, 3);
     // 墙面釉面砖：后厨整面，餐厅到腰线
@@ -369,10 +381,10 @@ export class Room implements Space {
       const x = -9.8 + i * 4.7, zz = -2.8 + j * 2.9; spots.push([x, zz]); k.solid(x, zz, 1.9, 0.8, 0.8); this.blob(x, zz, 2.8, 2.6);
       for (const s of [-1, 1]) for (const a of [-0.48, 0.48]) this.seats.push({ x: x + a, y: 0, z: zz + s * 0.72, rot: s < 0 ? 0 : Math.PI, h: 0.46 });
     }
-    const set = diningTables(spots, [0xdcb98a, 0xd3ad7c]), chair = plasticChair(); this.add(set.wood, M.wood); this.add(set.steel, M.steel); this.add(set.bits, M.paint);
-    this.chairs(chair.shell, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .42 }), [0xc9743c, 0xd9d3c4, 0x5d8f8a, 0xd9d3c4]); this.chairs(chair.frame, M.steel);
-    for (let i = 0; i < 4; i++) for (const x of [-9, -3, 3, 9]) this.troffer(x, -6 + i * 4.4, 1.2, 0.3); for (const [x, z] of [[-10.6, 5], [-.4, 5], [10.2, 5], [-.4, -3.8]]) this.fan(x, z);
-    this.panelCeiling(W, D, [[-7.4, -1.4], [6.8, -1.4], [-7.4, 5.2], [6.8, 5.2]]);
+    const tube = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .3 });
+    const set = diningTables(spots, [0xe6c088, 0xdfb67b]), chair = bentChair(); this.add(set.wood, M.wood); this.add(set.steel, tube); this.add(set.bits, M.paint);
+    this.chairs(chair.shell, M.wood); this.chairs(chair.frame, tube);
+    for (const [x, z] of [[-9.8, 1.55], [-.4, 1.55], [9, 1.55], [-5.1, 5.45], [4.3, 5.45], [-5.1, -2.35], [4.3, -2.35]]) this.fan(x, z, 0xe9ecee, .72);
     this.posters([[-9.6, D / 2, 0], [-8.1, D / 2, 1], [-1.4, D / 2, 2], [8.2, D / 2, 3], [9.7, D / 2, 0]], 1.98); this.wallClock(4, 2.98, D / 2);
     this.doorAt(4,D/2-.05,'z',-1);
     // 最后一排椅背在 z=6.62，进场时落在门内横向过道，避开取餐队伍和就坐者。
@@ -453,8 +465,9 @@ export class Room implements Space {
       // 逆光树叶透光只随白天和晴朗度变化，熄灯后窗外保持暗色。
       this.outside?.(day);
       this.leaves.emissiveIntensity = .19*day+.43*warmth;
-      this.lamps.emissiveIntensity = 1.64-clear*1.22;
-      this.gloss?.update((.12+.88*(1-overcast*.5))*day*1.5,.35+this.lamps.emissiveIntensity*.75);
+      // 饭堂是大面积发光膜，亮度压低，免得泛光漫成一片
+      this.lamps.emissiveIntensity = this.kind==='canteen' ? .78-clear*.18 : 1.64-clear*(deep ? .5 : 1.22);
+      this.gloss?.update((.12+.88*(1-overcast*.5))*day*1.5,.35+(this.kind==='canteen' ? 1.1 : this.lamps.emissiveIntensity)*.75);
       this.puffs?.update(dt,.75+.2*day);
     }
   }

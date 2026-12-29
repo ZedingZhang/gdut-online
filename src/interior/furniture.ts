@@ -40,39 +40,40 @@ export function sheet(m: ColoredMesher, nu: number, nv: number, f: (u: number, v
 /** 沿剖面折线平滑取点 */
 const along = (p: number[][], t: number) => { const x = t * (p.length - 1), i = Math.min(p.length - 2, Math.floor(x)), k = x - i, a = p[Math.max(0, i - 1)], b = p[i], c = p[i + 1], d = p[Math.min(p.length - 1, i + 2)]; return b.map((q, j) => .5 * (2 * q + (c[j] - a[j]) * k + (2 * a[j] - 5 * q + 4 * c[j] - d[j]) * k * k + (3 * q - a[j] - 3 * c[j] + d[j]) * k ** 3)); };
 
-/** 注塑椅：坐面和靠背一体弯成。坐面离地 0.46 米，人朝 +z */
-export function plasticChair() {
-  const shell = new ColoredMesher(), frame = new ColoredMesher();
-  // [z, y, 半宽, 两侧翘起]
-  const side = [[.215, .438, .19, 0], [.17, .457, .205, .004], [.02, .452, .212, .012], [-.12, .449, .21, .016], [-.19, .478, .205, .016], [-.218, .57, .2, .014], [-.236, .72, .198, .012], [-.252, .87, .178, .008]];
-  shell.color(0xffffff);
-  sheet(shell, 8, 18, (u, v) => { const [z, y, w, lift] = along(side, v), q = u * 2 - 1, back = Math.min(1, Math.max(0, (y - .48) / .1)); return [-q * w * (v > .93 && Math.abs(q) > .8 ? .96 : 1), y + lift * q * q * (1 - back), z + back * lift * 1.8 * q * q]; }, .009);
-  frame.color(0x9aa1a6);
+/** 饭堂的连体椅：橡木弯板坐面、短靠背，白色圆钢管从坐面下弯上去托住靠背。坐面离地 0.46 米，人朝 +z */
+export function bentChair() {
+  const shell = new ColoredMesher(), frame = new ColoredMesher(), oak = 0xe2ba7c, white = 0xe3e9eb;
+  // [z, y, 半宽]：前沿往下卷，后沿略翘
+  const side = [[.222, .398, .192], [.212, .44, .197], [.16, .461, .2], [.02, .459, .2], [-.12, .457, .2], [-.18, .468, .196]];
+  shell.color(oak); sheet(shell, 6, 14, (u, v) => { const [z, y, w] = along(side, v), q = u * 2 - 1; return [-q * w, y + .004 * q * q, z]; }, .014);
+  sheet(shell, 8, 5, (u, v) => { const q = u * 2 - 1, t = v * 2 - 1; return [-q * .178 * (1 - .05 * t ** 4), .725 + t * .082, -.212 - .022 * (1 - q * q) - t * .012]; }, .013);
+  frame.color(white);
   for (const s of [-1, 1]) {
-    frame.rod([s * .16, .444, .15], [s * .195, 0, .19], .0105, 8); frame.rod([s * .16, .444, -.14], [s * .195, 0, -.2], .0105, 8);
-    frame.rod([s * .16, .441, .16], [s * .16, .441, -.15], .0095, 6); frame.rod([s * .1, .47, -.205], [s * .12, .8, -.254], .008, 6);
-    frame.color(0x2b2e32); for (const z of [.19, -.2]) frame.rod([s * .195, 0, z], [s * .1935, .02, z], .0145, 8); frame.color(0x9aa1a6);
+    const pts: P3[] = [[s * .196, .73, -.232], [s * .196, .56, -.226], [s * .19, .475, -.205], [s * .178, .436, -.15], [s * .176, .434, .1]];
+    for (let i = 1; i < pts.length; i++) frame.rod(pts[i - 1], pts[i], .0155, 9);
+    frame.rod([s * .176, .434, .1], [s * .186, .39, .15], .0155, 9); frame.rod([s * .186, .39, .15], [s * .192, .03, .165], .0155, 9);
+    frame.color(0x3a4044).rod([s * .192, 0, .165], [s * .192, .03, .165], .019, 9); frame.color(white);
   }
-  frame.rod([-.16, .441, .1], [.16, .441, .1], .0085, 6); frame.rod([-.16, .441, -.1], [.16, .441, -.1], .0085, 6);
+  frame.rod([-.196, .715, -.245], [.196, .715, -.245], .0165, 9); frame.rod([-.176, .434, -.06], [.176, .434, -.06], .012, 7);
   return { shell: shell.build(), frame: frame.build() };
 }
 
-/** 阅览室木椅：圆角坐板、弧形靠背条 */
+/** 阅览室的深红木椅：条板坐面、三道横条靠背 */
 export function woodChair() {
-  const m = new ColoredMesher(), body = 0xa9713f, dark = 0x8d5b31;
-  slab(m, 0, .005, .434, .458, .42, .41, .035, 0xb67c47, dark);
+  const m = new ColoredMesher(), body = 0x74402f, dark = 0x582e22;
+  m.color(body); for (let i = 0; i < 7; i++) { const c = (i - 3) * .06; sheet(m, 1, 4, (u, v) => { const z = .2 - v * .385; return [c - (u - .5) * .047, .452 - .006 * Math.sin(Math.PI * v), z]; }, .016); }
   for (const s of [-1, 1]) {
-    m.color(body).rod([s * .185, 0, .175], [s * .18, .447, .16], .015, 8, .0185);
-    m.rod([s * .185, 0, -.215], [s * .178, .45, -.18], .015, 8, .0185); m.rod([s * .178, .45, -.18], [s * .172, .875, -.245], .0185, 8, .014);
-    m.color(dark).box(s * .18, -.01, .395, .438, .02, .33); m.box(s * .183, -.02, .17, .192, .016, .36);
+    m.color(body).rod([s * .19, 0, .18], [s * .186, .444, .168], .018, 8, .021);
+    m.rod([s * .19, 0, -.22], [s * .186, .45, -.185], .018, 8, .021); m.rod([s * .186, .45, -.185], [s * .18, .88, -.25], .021, 8, .017);
+    m.color(dark).box(s * .186, -.005, .39, .441, .024, .35); m.box(s * .188, -.02, .16, .19, .018, .37);
   }
-  m.color(dark).box(0, .16, .395, .438, .34, .02); m.box(0, -.182, .395, .438, .34, .02);
+  m.color(dark).box(0, .172, .39, .441, .35, .024); m.box(0, -.184, .39, .441, .35, .024); m.box(0, -.02, .165, .185, .37, .018);
   m.color(body);
-  for (const [y, h, z] of [[.79, .088, -.241], [.64, .042, -.216], [.55, .034, -.203]]) sheet(m, 8, 1, (u, v) => { const q = u * 2 - 1; return [-q * .172, y + (v - .5) * h, z - .03 * (1 - q * q) - (v - .5) * h * .15]; }, .016);
+  for (const [y, h, z] of [[.835, .078, -.246], [.72, .036, -.229], [.63, .036, -.215], [.54, .036, -.202]]) sheet(m, 8, 1, (u, v) => { const q = u * 2 - 1; return [-q * .182, y + (v - .5) * h, z - .026 * (1 - q * q) - (v - .5) * h * .15]; }, .017);
   return m.build();
 }
 
-const SPINES = [0x6f2f30, 0x2f4560, 0x3f5b4b, 0x8c7446, 0x55485e, 0xb3a98f, 0x2c2f34, 0x84553a, 0x55717f, 0xc8c1b0, 0x7a7d76, 0x9a4b3a];
+const SPINES = [0xe6e2d6, 0xc9d5dc, 0x3f78a8, 0x2a5a8c, 0x86aec6, 0xa8382f, 0xd2a13c, 0x4c8564, 0xd6cfba, 0x7d3a4c, 0x35455a, 0xcf7238, 0xefece4, 0x5a6b9a];
 /** 一格书：同一套书颜色和高矮相近，偶尔留空，靠边的书会歪。书脊朝 face（z 方向） */
 export function books(m: ColoredMesher, x0: number, x1: number, y: number, spine: number, face: 1 | -1, depth: number, room: number, r: Rng) {
   let x = x0, seen = 0;

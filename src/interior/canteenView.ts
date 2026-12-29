@@ -2,7 +2,6 @@
 import { ColoredMesher } from '../world/geo';
 import { makeRng, type Rng } from '../util/math';
 import { bird, charSiu, claypot, crispyPork, dish, dishCount, noodleTop, steamer } from './dishes';
-import { slab } from './furniture';
 
 /** 各档口的菜盆数。粉面档、烧腊档和风味档右侧让给煮面炉、烧腊橱窗和砂锅蒸笼 */
 export const PANS = [3, 3, 6, 3];
@@ -64,7 +63,7 @@ export function serveStalls(stalls: Stall[], H: number, back: number) {
   }
   // 档口之间的隔墙，连同招牌上方的吊墙，把后厨与餐厅分开
   const xs = [...stalls.slice(1).map((s, i) => (s.x + stalls[i].x) / 2), stalls[0].x - 2.95, stalls[stalls.length - 1].x + 2.95], z = stalls[0].z;
-  for (const x of xs) { body.color(0xeae5d8).box(x, (back + z - .1) / 2, 0, H, .26, z - .1 - back); body.color(0xb9b2a2).box(x, z - .09, 0, 2.55, .28, .02); }
+  for (const x of xs) { body.color(0x4a4542).box(x, (back + z - .1) / 2, 0, H, .26, z - .1 - back); body.color(0x3a3532).box(x, z - .09, 0, 2.55, .28, .02); }
   return { geo: { body: body.build(), steel: steel.build(), glass: glass.build(), food: food.build(), wood: wood.build() }, steam };
 }
 type M = ColoredMesher; type Puffs = { x: number; y: number; z: number; w: number }[];
@@ -101,17 +100,31 @@ function clayAndBamboo(steel: M, body: M, food: M, wood: M, steam: Puffs, x: num
   steamer(wood, food, x + .32, z, .957, 3, true, r); steamer(wood, food, x + .7, z, .957, 5, false, r); steam.push({ x: x + .32, y: 1.2, z, w: .42 }, { x: x + .7, y: 1.42, z, w: .34 });
 }
 
-/** 餐桌：圆角台面、钢脚，中间放筷筒、纸巾和辣椒罐 */
+/** 橡木弯板台面：四角圆，两端微微下弯，侧边露出层板 */
+function bentTop(m: ColoredMesher, x: number, z: number, y: number, hx: number, hz: number, th: number, top: number, edge: number) {
+  const st: [number, number, number][] = [], R = .1, n = 8;
+  const at = (u: number) => { const e = Math.max(0, (Math.abs(u) - (hx - R)) / R), b = Math.max(0, (Math.abs(u) - (hx - .2)) / .2); st.push([u, hz - R * (1 - Math.sqrt(Math.max(0, 1 - e * e))), y - .03 * b * b]); };
+  for (let i = 0; i <= n; i++) at(-hx + .2 * (1 - Math.cos(i / n * Math.PI / 2))); for (let i = n; i >= 0; i--) at(hx - .2 * (1 - Math.cos(i / n * Math.PI / 2)));
+  for (let i = 1; i < st.length; i++) {
+    const [a, p, h] = st[i - 1], [b, q, k] = st[i], L = Math.hypot(b - a, k - h), nx = -(k - h) / L, ny = (b - a) / L, w = q - p, e = Math.hypot(b - a, w);
+    m.color(top).quad([x + a, h, z + p], [x + b, k, z + q], [x + b, k, z - q], [x + a, h, z - p], [nx, ny, 0], [x + a, z + p, x + b, z - p]);
+    m.color(edge).quad([x + a, h - th, z - p], [x + b, k - th, z - q], [x + b, k - th, z + q], [x + a, h - th, z + p], [-nx, -ny, 0], [a, 0, b, p]);
+    m.quad([x + a, h - th, z + p], [x + b, k - th, z + q], [x + b, k, z + q], [x + a, h, z + p], [-w / e, 0, (b - a) / e], [a, 0, b, th]); m.quad([x + b, k - th, z - q], [x + a, h - th, z - p], [x + a, h, z - p], [x + b, k, z - q], [-w / e, 0, -(b - a) / e], [a, 0, b, th]);
+  }
+  for (const s of [-1, 1]) { const [u, p, h] = st[s < 0 ? 0 : st.length - 1]; m.quad([x + u, h - th, z + s * p], [x + u, h - th, z - s * p], [x + u, h, z - s * p], [x + u, h, z + s * p], [s, 0, 0], [0, 0, p, th]); }
+}
+/** 连体餐桌：橡木台面，白色圆管从台下弯到地面，再接到两侧座椅的前腿；中间放筷筒、纸巾和辣椒罐 */
 export function diningTables(at: [number, number][], tops: number[]) {
   const wood = new ColoredMesher(), steel = new ColoredMesher(), bits = new ColoredMesher(), r = makeRng(17);
   at.forEach(([x, z], k) => {
-    slab(wood, x, z, .722, .75, 1.9, .8, .055, tops[k % tops.length], 0x6d5a45);
-    steel.color(0x8f969b);
-    for (const s of [-1, 1]) {
-      steel.rod([x + s * .62, .02, z], [x + s * .62, .715, z], .032, 12); steel.box(x + s * .62, z, .7, .722, .1, .62);
-      steel.color(0x6d7479).box(x + s * .62, z, 0, .028, .085, .6); steel.color(0x8f969b);
+    bentTop(wood, x, z, .75, .95, .4, .026, tops[k % tops.length], 0xb98a50);
+    steel.color(0xe3e9eb);
+    for (const u of [-.672, -.288, .288, .672]) for (const s of [-1, 1]) {
+      const pts = [[.1, .712], [.2, .69], [.25, .6], [.29, .16], [.33, .055], [.4, .022], [.51, .022], [.555, .05]];
+      for (let i = 1; i < pts.length; i++) steel.rod([x + u, pts[i - 1][1], z + s * pts[i - 1][0]], [x + u, pts[i][1], z + s * pts[i][0]], .0155, 8);
+      if (s > 0) steel.rod([x + u, .712, z - .1], [x + u, .712, z + .1], .0155, 8);
     }
-    steel.box(x, z, .67, .7, 1.2, .045);
+    for (const s of [-1, 1]) steel.rod([x - .672, .69, z + s * .2], [x + .672, .69, z + s * .2], .014, 8);
     const y = .75, c = x + (r() - .5) * .1;
     steel.color(0xc6cbce).rod([c - .1, y, z], [c - .1, y + .13, z], .04, 14, .043);
     for (let i = 0; i < 11; i++) { const a = i * 2.4, q = .026 * Math.sqrt(i / 11); bits.color(i % 3 ? 0xc99a62 : 0xb5834c).rod([c - .1 + q * .6 * Math.cos(a), y + .02, z + q * .6 * Math.sin(a)], [c - .1 + q * 1.5 * Math.cos(a), y + .235 + (i % 4) * .004, z + q * 1.5 * Math.sin(a)], .0033, 5); }

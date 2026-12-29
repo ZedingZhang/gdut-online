@@ -78,12 +78,38 @@ function rack(p: Piece) {
   for (let i = 0; i < 9; i++) { const y = .22 + i * .155; for (const s of [-1, 1]) p.steel.color(0x9da5aa).box(s * .235, 0, y - .01, y, .03, .4); if (i % 4 !== 2) trays(p, 0, .01, y, 1 + (i * 5) % 3); }
   p.steel.color(0xb4bbbf).box(0, 0, 1.6, 1.625, .545, .425, 0, 1, true); p.solid(0, 0, .56, .44, 1.62);
 }
-/** 贴砖方柱，腰线以上刷白，挂一张提示 */
+/** 包橡木的方柱，四角嵌通高的灯条，高处挂电视，正面贴提示 */
 function column(p: Piece, H: number) {
-  p.tile.box(0, 0, 0, 1.1, .5, .5, 0, .8); p.wood.color(0xc27a45).box(0, 0, 1.1, 1.145, .53, .53); p.paint.color(0xf1ece1).box(0, 0, 1.145, H, .46, .46); p.paint.color(0xdcd5c6).box(0, 0, H - .3, H - .24, .54, .54, 0, 1, true);
-  p.paint.color(0x6d6256).box(0, .234, 1.44, 2.02, .4, .012); p.sheet('save', 0, 1.73, .2415, .37, .555); p.solid(0, 0, .5, .5, 9, .7);
+  const h = .29, top = H - .16; p.steel.color(0xaab1b5).box(0, 0, 0, .12, .56, .56);
+  p.upright(0xe0b67a, 0, 0, .12, top, h * 2, h * 2 - .1); p.upright(0xe0b67a, 0, 0, .12, top, h * 2 - .1, h * 2);
+  for (const a of [-1, 1]) for (const b of [-1, 1]) p.glow.box(a * (h - .028), b * (h - .028), .16, top, .046, .046);
+  for (const y of [1.16, 2.24, 3.3]) p.wood.color(0x9a7142).box(0, 0, y, y + .008, h * 2 + .002, h * 2 - .1); p.paint.color(0xf6f4ee).box(0, 0, top - .02, H, .74, .74, 0, 1, true); p.solid(0, 0, .58, .58, 9, .7); face(p, 'save');
 }
-function backColumn(p: Piece) { p.paint.color(0x6d6256).box(0, .234, 1.44, 2.02, .4, .012); p.sheet('hygiene', 0, 1.73, .2415, .37, .555); }
+/** 柱子的一面：提示牌在下，电视在上 */
+function face(p: Piece, card: string) {
+  p.paint.color(0x6d6256).box(0, .297, 1.34, 1.92, .4, .012); p.sheet(card, 0, 1.63, .3045, .37, .555);
+  p.paint.color(0x15181b).box(0, .36, 2.46, 3.06, 1.02, .05, 0, 1, true); p.paint.box(0, .32, 2.66, 2.86, .24, .06); p.sheet('menu', 0, 2.76, .3865, .97, .545);
+}
+/** 柱旁的立式空调 */
+function cabinetAir(p: Piece) {
+  p.paint.color(0x9da3a6).box(0, 0, 0, .05, .46, .34); p.cushion(0xf3f4f2, 0, .95, 0, .52, 1.8, .38, p.paint, .12); p.paint.color(0x23272a).box(0, .191, 1.42, 1.7, .4, .004); for (let i = 0; i < 6; i++) p.paint.color(0xe2e4e2).box(0, .196, 1.445 + i * .043, 1.457 + i * .043, .39, .014);
+  p.paint.color(0x1a1d1f).box(0, .191, 1.24, 1.32, .2, .003); p.paint.color(0x7fe0c4).box(0, .193, 1.265, 1.295, .07, .002); for (let i = 0; i < 9; i++) p.paint.color(0xb7bcbd).box(0, .191, .2 + i * .045, .212 + i * .045, .38, .003); p.solid(0, 0, .54, .42, 1.85);
+}
+/** 圆角矩形，逆时针 */
+const round = (x: number, z: number, hx: number, hz: number, r: number) => { const o: number[] = []; for (const [a, b, k] of [[1, 1, 0], [-1, 1, 1], [-1, -1, 2], [1, -1, 3]]) for (let i = 0; i <= 6; i++) { const t = (k + i / 6) * Math.PI / 2; o.push(x + a * (hx - r) + Math.cos(t) * r, z + b * (hz - r) + Math.sin(t) * r); } return Float32Array.from(o); };
+/** 吊顶：黑色凹槽把白色石膏板分成一块块，每块中间一张圆角发光膜，四角有筒灯。灯位同时交给地面倒影 */
+export const CEILING = { px: 4.7, ox: -.4, sx: 1.55, pz: 3.9, oz: -.4, sz: .72 };
+function ceiling(p: Piece, W: number, D: number, H: number) {
+  const { px, ox, sx, pz, oz, sz } = CEILING, front = -6.92, hw = W / 2, hd = D / 2, y = H - .16, m = .3;
+  p.paint.color(0x1b1c1e).box(0, (front + hd) / 2, H - .012, H - .002, W - .02, hd - front - .02, 0, 1, true);
+  const slabAt = (x0: number, x1: number, z0: number, z1: number) => { if (x1 - x0 > .05 && z1 - z0 > .05) p.paint.color(0xffffff).box((x0 + x1) / 2, (z0 + z1) / 2, y, H - .01, x1 - x0, z1 - z0, 0, 1, true); };
+  for (let i = -3; i <= 3; i++) for (let j = -2; j <= 3; j++) {
+    const x = ox + i * px, z = oz + j * pz; slabAt(Math.max(-hw, x - px / 2 + m), Math.min(hw, x + px / 2 - m), Math.max(front, z - pz / 2 + m), Math.min(hd, z + pz / 2 - m));
+    if (Math.abs(x) + sx > hw || z - sz < front || z + sz > hd) continue;
+    p.paint.color(0xc9c8c2).flat([round(x, z, sx + .035, sz + .035, .335)], y - .002, 1, false); p.glow.flat([round(x, z, sx, sz, .3)], y - .005, 1, false);
+    for (const a of [-1, 1]) for (const b of [-1, 1]) { p.steel.color(0xd9dcdd).disc(x + a * 1.86, z + b * 1.2, .075, y - .003, -1, 14); p.glow.flat([round(x + a * 1.86, z + b * 1.2, .05, .05, .05)], y - .006, 1, false); }
+  }
+}
 /** 木格栅里嵌着的标语 */
 function slogan(p: Piece) {
   p.wood.color(0x7a4b2c).box(0, .02, 0, 1.02, 6.6, .04, 0, 1, true); p.sheet('slogan', 0, .51, .0415, 5.2, .82); for (const s of [-1, 1]) for (let i = 0; i < 6; i++) p.wood.color(0xb98150).box(s * (2.72 + i * .11), .055, .03, .99, .06, .04, 0, 1, true); for (const y of [0, 1.0]) p.wood.color(0x9a6338).box(0, .05, y, y + .03, 6.66, .1, 0, 1, true); p.glow.box(0, .085, 1.034, 1.046, 6.3, .02);
@@ -92,9 +118,8 @@ function television(p: Piece) { p.paint.color(0x15181b).box(0, .04, 0, .74, 1.27
 
 export function canteenHall(W: number, D: number, H: number) {
   const h = new Hall(CANTEEN_CELLS), hw = W / 2, hd = D / 2;
-  CANTEEN_COLUMNS.forEach(([x, z]) => { h.put(x, z, Math.PI, p => column(p, H)); h.put(x, z, 0, backColumn); });
-  // 梁压在吊顶下，柱网对齐
-  h.put(0, 0, 0, p => { for (const [x] of CANTEEN_COLUMNS) p.paint.color(0xefebe0).box(x, .92, H - .24, H, .4, D - 1.9, 0, 1, true); p.paint.box(0, CANTEEN_COLUMNS[0][1], H - .235, H, W, .4, 0, 1, true); });
+  CANTEEN_COLUMNS.forEach(([x, z]) => { h.put(x, z, Math.PI, p => column(p, H)); h.put(x, z, 0, p => face(p, 'hygiene')); h.put(x + .6, z, 0, cabinetAir); });
+  h.put(0, 0, 0, p => ceiling(p, W, D, H));
   const east = -Math.PI / 2; h.put(12.2, -4.5, east, giveBack); h.put(12.66, -2.86, east, rack); h.put(12.68, -1.2, east, trayStation); h.put(12.68, .55, east, soup); h.put(12.64, 1.95, east, p => fridge(p, 0)); h.put(12.64, 2.71, east, p => fridge(p, 1));
   h.put(hw, 1.0, east, slogan, 2.2); h.put(hw, 5.6, east, television, 1.6); h.put(-5, hd - .26, Math.PI, sinks);
   h.put(0, 0, 0, p => { bin(p, 6.7, hd - .24, 0x4f7f8a); bin(p, 7.1, hd - .24, 0x7a8a52); const r = makeRng(4); plant(p.food, 12.34, 8.42, 1.2, r); plant(p.food, -12.4, 8.4, 1.15, r); p.blobs.push([12.34, 8.42, .9, .9], [-12.4, 8.4, .9, .9], [6.9, hd - .24, .9, .5]); p.solids.push([12.45, 8.45, .4, .4, .9], [-12.4, 8.4, .4, .4, .9], [6.9, hd - .24, .8, .36, .56]); });
