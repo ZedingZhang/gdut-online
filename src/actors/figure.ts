@@ -32,21 +32,28 @@ const lum = (c: number) => { tmp.set(c); return tmp.r * 0.3 + tmp.g * 0.59 + tmp
 
 // ---------------------------------------------------------------- 头型。y 从下巴算起
 const SKULL = [ // y, 半宽, 前, 后
-  [-0.005, 0.014, 0.06, 0.02], [0, 0.027, 0.077, 0.012], [0.008, 0.037, 0.0865, 0.002], [0.02, 0.049, 0.09, -0.012], [0.035, 0.061, 0.0925, -0.028], [0.05, 0.071, 0.093, -0.046], [0.068, 0.0785, 0.0945, -0.066], [0.09, 0.083, 0.0955, -0.087],
+  [-0.005, 0.017, 0.06, 0.02], [0, 0.03, 0.077, 0.012], [0.008, 0.041, 0.0865, 0.002], [0.02, 0.0535, 0.09, -0.012], [0.035, 0.0645, 0.0925, -0.028], [0.05, 0.0722, 0.093, -0.046], [0.068, 0.0775, 0.0945, -0.066], [0.09, 0.0818, 0.0955, -0.087],
   [0.115, 0.0845, 0.096, -0.1], [0.14, 0.0865, 0.0965, -0.107], [0.165, 0.0865, 0.0955, -0.109], [0.19, 0.0825, 0.09, -0.105], [0.212, 0.073, 0.079, -0.094], [0.23, 0.0575, 0.063, -0.077], [0.243, 0.039, 0.043, -0.055], [0.25, 0.02, 0.023, -0.033],
 ], N = 2.12;
-const skull = (y: number) => { const hw = table(SKULL, y, 1, true), f = table(SKULL, y, 2, true), k = table(SKULL, y, 3, true), zc = f - (f - k) * 0.55; return { hw, zc, f: f - zc, k: zc - k }; };
+/** 下颌收窄的程度，每次建模前按体型设定 */
+let jaw = 0;
+const skull = (y: number) => { const hw = table(SKULL, y, 1, true) * (1 - jaw * smooth(0.085, 0, y)), f = table(SKULL, y, 2, true), k = table(SKULL, y, 3, true), zc = f - (f - k) * 0.55; return { hw, zc, f: f - zc, k: zc - k }; };
 const bump = (x: number, s: number) => Math.exp(-(x / s) * (x / s));
 /** 脸部起伏：眉弓、眼窝、鼻、颧、唇、下巴 */
 function relief(x: number, y: number) {
   const ax = Math.abs(x), t = clamp((0.127 - y) / 0.046);
-  const nose = (0.0022 + 0.0108 * t ** 1.5) * smooth(0.151, 0.117, y) * smooth(0.063, 0.0815, y);
-  return nose * bump(x, lerp(0.008, 0.0105, t)) + 0.004 * bump(ax - 0.0105, 0.0048) * bump(y - 0.076, 0.0057)
-    + 0.0014 * bump(x, 0.0065) * bump(y - 0.08, 0.0055) - 0.0011 * bump(x, 0.003) * bump(y - 0.064, 0.0045)
-    - 0.0042 * bump(ax - 0.032, 0.019) * bump(y - EYE - 0.002, 0.015)
-    + 0.0034 * bump(ax - 0.034, 0.0125) * bump(y - EYE, 0.0086)
-    + 0.002 * bump(ax - 0.033, 0.023) * bump(y - 0.14, 0.008)
-    + 0.0033 * bump(ax - 0.045, 0.022) * bump(y - 0.086, 0.017) + bump(x, 0.0165) * (0.0026 * bump(y - 0.0565, 0.0042) + 0.0034 * bump(y - 0.0475, 0.0045) - 0.0014 * bump(y - 0.052, 0.0016) - 0.0018 * bump(y - 0.039, 0.005)) + 0.0026 * bump(x, 0.021) * bump(y - 0.018, 0.012);
+  const nose = (0.0032 + 0.0118 * t ** 1.35) * smooth(0.151, 0.117, y) * smooth(0.063, 0.0805, y);
+  // 法令纹从鼻翼斜向嘴角，泪沟贴着下眼睑，都只有不到一毫米深
+  const smile = bump(ax - 0.0165 - (0.078 - y) * 0.52, 0.0036) * smooth(0.049, 0.06, y) * smooth(0.083, 0.074, y);
+  return nose * bump(x, lerp(0.0074, 0.0096, t)) + 0.0047 * bump(ax - 0.0118, 0.0043) * bump(y - 0.0755, 0.0052)
+    + 0.0021 * bump(x, 0.0068) * bump(y - 0.0805, 0.0055) - 0.0013 * bump(x, 0.003) * bump(y - 0.064, 0.0045)
+    - 0.0056 * bump(ax - 0.031, 0.0185) * bump(y - EYE - 0.002, 0.0145)
+    + 0.0042 * bump(ax - 0.034, 0.0122) * bump(y - EYE, 0.0078)
+    + 0.0013 * bump(ax - 0.035, 0.0135) * bump(y - EYE - 0.0112, 0.0032)
+    - 0.0008 * bump(ax - 0.03, 0.013) * bump(y - EYE + 0.0125, 0.0026)
+    + 0.0027 * bump(ax - 0.033, 0.021) * bump(y - 0.1385, 0.0075)
+    - 0.0011 * smile - 0.0019 * bump(ax - 0.052, 0.014) * bump(y - 0.058, 0.016)
+    + 0.0035 * bump(ax - 0.048, 0.02) * bump(y - 0.09, 0.015) + bump(x, 0.0185) * (0.0026 * bump(y - 0.0565, 0.0042) + 0.0034 * bump(y - 0.0475, 0.0045) - 0.0014 * bump(y - 0.052, 0.0016) - 0.0018 * bump(y - 0.039, 0.005)) + 0.0026 * bump(x, 0.021) * bump(y - 0.018, 0.012);
 }
 /** 脸的正面：给定 x、y 求 z */
 const faceZ = (x: number, y: number) => { const s = skull(y); return s.zc + s.f * Math.max(0, 1 - Math.min(1, Math.abs(x) / s.hw) ** N) ** (1 / N) + relief(x, y); };
@@ -73,7 +80,7 @@ const outward = (p: V3): V3 => { const v = new THREE.Vector3(p[0], p[1] - CHIN -
 
 function buildHead(b: Mesher, L: Look, fem: boolean) {
   const lod = b.lod, H: W = [B.head, B.head], base = new THREE.Color(L.skin), warm = new THREE.Color(L.skin).multiply(new THREE.Color(1.08, 0.64, 0.62)), c = new THREE.Color(); b.kind = K.skin;
-  const ys = lod === 0 ? [-0.005, 0, 0.007, 0.015, 0.024, 0.033, 0.04, 0.0445, 0.0482, 0.052, 0.0555, 0.0595, 0.064, 0.0685, 0.071, 0.0745, 0.078, 0.081, 0.084, 0.088, 0.095, 0.102, 0.107, 0.111, 0.116, 0.12, 0.125, 0.131, 0.14, 0.151, 0.165, 0.182, 0.2, 0.22, 0.24, 0.25] : lod === 1 ? [-0.005, 0.01, 0.045, 0.08, 0.12, 0.17, 0.215, 0.25] : [-0.005, 0.03, 0.1, 0.18, 0.25], nu = lod === 0 ? 48 : lod === 1 ? 12 : 8;
+  const ys = b.closeUp ? [-0.005, 0, 0.007, 0.015, 0.024, 0.033, 0.04, 0.0445, 0.0482, 0.0515, 0.0555, 0.0595, 0.064, 0.068, 0.071, 0.074, 0.077, 0.08, 0.083, 0.0865, 0.091, 0.096, 0.101, 0.105, 0.109, 0.113, 0.117, 0.121, 0.125, 0.129, 0.134, 0.139, 0.145, 0.153, 0.165, 0.182, 0.2, 0.22, 0.24, 0.25] : lod === 0 ? [-0.005, 0, 0.007, 0.015, 0.024, 0.033, 0.04, 0.0445, 0.0482, 0.052, 0.0555, 0.0595, 0.064, 0.0685, 0.071, 0.0745, 0.078, 0.081, 0.084, 0.088, 0.095, 0.102, 0.107, 0.111, 0.116, 0.12, 0.125, 0.131, 0.14, 0.151, 0.165, 0.182, 0.2, 0.22, 0.24, 0.25] : lod === 1 ? [-0.005, 0.01, 0.045, 0.08, 0.12, 0.17, 0.215, 0.25] : [-0.005, 0.03, 0.1, 0.18, 0.25], nu = b.closeUp ? 58 : lod === 0 ? 48 : lod === 1 ? 12 : 8;
   b.grid(nu, ys.length - 1, (u, v) => { // 正面的经线更密，五官才立得住
     const q = u * 2 - 1, a = Math.PI * (lod ? q : 0.36 * q + 0.64 * q ** 3), y = ys[Math.round(v * (ys.length - 1))], s = skull(y), sa = Math.sin(a), ca = Math.cos(a), x = Math.sign(sa) * Math.abs(sa) ** (2 / N) * s.hw, z = s.zc + Math.sign(ca) * Math.abs(ca) ** (2 / N) * (ca > 0 ? s.f : s.k); return [x, CHIN + y, z + (ca > 0 && !lod ? relief(x, y) * smooth(0, 0.3, ca) : 0)];
   }, H, (u, v) => { const q = u * 2 - 1, a = Math.PI * (lod ? q : 0.36 * q + 0.64 * q ** 3), y = ys[Math.round(v * (ys.length - 1))], x = Math.sin(a) * 0.085; if (Math.cos(a) < 0) return base;
@@ -84,16 +91,22 @@ function buildHead(b: Mesher, L: Look, fem: boolean) {
       - 0.21 * smooth(0.025, -0.005, y) - 0.12 * smooth(0.063, 0.084, Math.abs(x))
       - 0.075 * bump(x, 0.011) * bump(y - 0.07, 0.0035)
       - 0.09 * bump(x, 0.015) * bump(y - 0.041, 0.004);
-    const flush = 0.6 * cheek + 0.25 * bump(x, 0.012) * bump(y - 0.078, 0.008) + 0.2 * orbit;
+    const flush = 0.34 * cheek + 0.24 * bump(x, 0.012) * bump(y - 0.078, 0.008) + 0.17 * orbit + 0.1 * bump(x, 0.02) * bump(y - 0.015, 0.012);
     return c.copy(base).lerp(warm, flush * (fem ? 1 : 0.79)).multiplyScalar(ao);
   });
   // 脖子
-  const nk = fem ? 0.9 : 1, dn = shade(L.skin, 0.64); b.loft([{ c: [0, 1.43, -0.012], rx: 0.058 * nk, rz: 0.056, w: [2, 3, 0.4], col: L.skin, lod: 1 }, { c: [0, 1.475, -0.006], rx: 0.053 * nk, rz: 0.052, w: [2, 3, 0.7], col: L.skin }, { c: [0, 1.52, 0], rx: 0.051 * nk, rz: 0.05, w: [3, 3], col: dn, lod: 1 }, { c: [0, 1.555, 0.004], rx: 0.052 * nk, rz: 0.052, w: [3, 4, 0.6], col: dn }, { c: [0, 1.6, 0], rx: 0.056 * nk, rz: 0.055, w: [4, 4], col: dn, lod: 1 }], 14);
+  const nk = fem ? 0.9 : 1, dn = shade(L.skin, 0.64); // 胸锁乳突肌从耳后斜向锁骨窝，男生多一处喉结
+  const throat = (a: number, y: number) => {
+    const f = Math.abs(Math.atan2(Math.cos(a), Math.sin(a))), t = clamp((y - 1.44) / 0.12);
+    return 0.0034 * bump(f - lerp(0.42, 1.45, t), 0.24) - 0.0022 * bump(f, 0.3) * smooth(1.49, 1.45, y)
+      + (fem ? 0 : 0.0036 * bump(f, 0.2) * bump(y - 1.503, 0.012));
+  };
+  b.loft([{ c: [0, 1.43, -0.012], rx: 0.058 * nk, rz: 0.056, w: [2, 3, 0.4], col: L.skin, lod: 1 }, { c: [0, 1.475, -0.006], rx: 0.053 * nk, rz: 0.052, w: [2, 3, 0.7], col: L.skin }, { c: [0, 1.49, -0.004], rx: 0.0525 * nk, rz: 0.0515, w: [2, 3, 0.8], col: shade(L.skin, 0.92), lod: 0 }, { c: [0, 1.504, -0.002], rx: 0.052 * nk, rz: 0.051, w: [2, 3, 0.9], col: shade(L.skin, 0.8), lod: 0 }, { c: [0, 1.52, 0], rx: 0.051 * nk, rz: 0.05, w: [3, 3], col: dn, lod: 1 }, { c: [0, 1.555, 0.004], rx: 0.052 * nk, rz: 0.052, w: [3, 4, 0.6], col: dn }, { c: [0, 1.6, 0], rx: 0.056 * nk, rz: 0.055, w: [4, 4], col: dn, lod: 1 }], b.closeUp ? 26 : 14, { disp: throat });
   if (lod === 2) return;
   const on = (off: number) => (x: number, y: number): V3 => [x, CHIN + y, faceZ(x, y) + off + (lod ? 0.005 : 0)], ex = 0.0335, hc = lum(L.hair) > 0.12 ? shade(L.hair, 0.6) : L.hair, brow = mix(hc, L.skin, fem ? 0.22 : 0.08);
-  if (lod === 1) { b.kind = K.hard; for (const s of [-1, 1]) { b.patch([[1, 0], [0, 1], [-1, 0], [0, -1]].map(([x, y]) => [s * ex + x * 0.0155, EYE + 0.001 + y * 0.0118]), [s * ex, EYE], on(0.001), H, 0x2a1c16); b.patch([[0.018, 0], [0, 0.004], [-0.018, 0], [0, -0.003]].map(([x, y]) => [s * 0.035 + x, 0.14 + y]), [s * 0.035, 0.14], on(0.001), H, brow); } return; }
+  if (lod === 1) { b.kind = K.hard; for (const s of [-1, 1]) { b.patch([[1, 0], [0, 1], [-1, 0], [0, -1]].map(([x, y]) => [s * ex + x * 0.0135, EYE + 0.001 + y * 0.0072]), [s * ex, EYE], on(0.001), H, 0x2a1c16); b.patch([[0.018, 0], [0, 0.004], [-0.018, 0], [0, -0.003]].map(([x, y]) => [s * 0.035 + x, 0.14 + y]), [s * 0.035, 0.14], on(0.001), H, brow); } return; }
   // 眼睛：杏仁形眼白、虹膜、瞳孔和高光，上睫毛单独一根骨骼以便眨眼
-  const E: W = [B.eye, B.eye], A: W = [B.lash, B.lash], ew = fem ? 0.0177 : 0.0168, hu = fem ? 0.0101 : 0.0085, hl = fem ? 0.0069 : 0.0059, up = (t: number) => hu * Math.max(0, 1 - Math.abs(t) ** 2.3) ** 0.8, low = (t: number) => -hl * Math.max(0, 1 - Math.abs(t) ** 2.2) ** 0.85;
+  const E: W = [B.eye, B.eye], A: W = [B.lash, B.lash], ew = fem ? 0.0168 : 0.0162, hu = fem ? 0.0077 : 0.0064, hl = fem ? 0.0054 : 0.0047, up = (t: number) => hu * Math.max(0, 1 - Math.abs(t) ** 2.3) ** 0.8, low = (t: number) => -hl * Math.max(0, 1 - Math.abs(t) ** 2.2) ** 0.85;
   for (const s of [-1, 1]) {
     const Y = (t: number, y: number) => EYE + y + t * 0.0012;
     // 杏仁形眼球表面沿着眼窝起伏，眼角和眼睑下方留一点暖灰色。
@@ -103,10 +116,10 @@ function buildHead(b: Mesher, L: Look, fem: boolean) {
       return on(0.0013)(s * (ex + t * ew), Y(t, lerp(low(t), up(t), v)));
     }, E, (u, v) => {
       const edge = Math.abs(u * 2 - 1);
-      return shade(mix(0xfff6ea, 0xc87b74, 0.54 * edge ** 4), 1 - 0.36 * v ** 4 - 0.16 * edge * edge);
+      return shade(mix(0xd3cac1, 0xa8655c, 0.62 * edge ** 3), 1 - 0.46 * v ** 3 - 0.2 * edge * edge);
     });
     // 虹膜只用一层几何体。复用顶点色 RG 保存圆盘坐标，交给材质绘制瞳孔和眼神光。
-    const ir = fem ? 0.0099 : 0.0087, cx = s * (ex - 0.001), cy = EYE + 0.0022;
+    const ir = fem ? 0.0074 : 0.0068, cx = s * (ex - 0.001), cy = EYE + 0.0014;
     const uv = new THREE.Color();
     b.kind = K.iris;
     b.grid(18, 4, (u, v) => {
@@ -118,16 +131,21 @@ function buildHead(b: Mesher, L: Look, fem: boolean) {
     }, [B.iris, B.iris], () => uv);
     b.kind = K.hard;
     // 上睫毛线、双眼皮褶、下眼线、眉毛
-    const band = (n: number, f: (t: number) => [number, number, number], off: number, skin: W, col: number, both = false) => b.grid(n, 1, (u, v) => { const t = s > 0 ? u : 1 - u, [x, y, h] = f(t); return on(off)(s * x, y + h * (v - 0.5)); }, skin, col, both);
+    const band = (n: number, f: (t: number) => [number, number, number], off: number, skin: W, col: number, both = false) => {
+      // 眉毛分三排，毛流从眉头朝外上方，上下边缘和眉尾疏开
+      const brows = b.kind === K.hair;
+      b.grid(n, brows ? 4 : 1, (u, v) => { const t = s > 0 ? u : 1 - u, [x, y, h] = f(t); return on(off)(s * x, y + h * (v - 0.5)); }, skin, col, both,
+        brows ? (u, v) => { const t = s > 0 ? u : 1 - u; return [t * 0.024 - v * 0.004 * (1 - t * 1.6), 0.5 + 0.42 * Math.max(Math.abs(v * 2 - 1) ** 1.5, smooth(0.16, 0, t), smooth(0.8, 1, t))]; } : undefined);
+    };
     band(16, (q) => {
-      const t = q * 2.16 - 1.02;
-      const h = (fem ? 0.0034 : 0.0025) * (0.16 + 0.84 * smooth(0, 0.65, q)) * (1 - smooth(0.9, 1.02, q));
+      const t = q * (fem ? 2.16 : 2.03) - 1.02;
+      const h = (fem ? 0.0028 : 0.0019) * (0.16 + 0.84 * smooth(0, 0.65, q)) * (1 - smooth(0.9, 1.02, q));
       return [ex + t * ew, Y(t, up(clamp(t, -1, 1))) + h * 0.28 + Math.max(0, t - 0.94) * 0.014, h];
     }, 0.003, A, 0x291a1c, true);
     b.kind = K.skin;
     band(12, (q) => {
       const t = q * 1.82 - 0.88, taper = Math.sin(q * Math.PI);
-      return [ex + t * ew, Y(t, up(t)) + 0.0032, 0.0008 * taper];
+      return [ex + t * ew, Y(t, up(t)) + 0.0028, 0.0008 * taper];
     }, 0.0014, H, mix(L.skin, 0xa15249, 0.59));
     band(10, (q) => {
       const t = q * 1.61 - 0.68;
@@ -139,8 +157,8 @@ function buildHead(b: Mesher, L: Look, fem: boolean) {
     }, 0.00085, H, shade(L.skin, 1.13));
     b.kind = K.hair;
     band(14, (q) => [
-      lerp(0.0158, 0.054, q), 0.137 + 0.0057 * Math.sin(q * 2.58) - q * q * 0.0021,
-      (fem ? 0.004 : 0.0054) * (1 - q ** 2.2) ** 0.85 * lerp(0.28, 1, smooth(-0.05, 0.25, q)) + 0.00025,
+      lerp(0.0145, 0.0525, q), 0.1345 + 0.0052 * Math.sin(q * 2.58) - q * q * 0.0021,
+      (fem ? 0.0056 : 0.0078) * (1 - q ** 2.2) ** 0.85 * lerp(0.42, 1, smooth(-0.05, 0.25, q)) + 0.00025,
     ], 0.0013, H, brow);
     // 耳朵
     b.kind = K.skin; const ear = new THREE.SphereGeometry(1, 12, 10), p = ear.attributes.position; for (let i = 0; i < p.count; i++) { const x = p.getX(i) * s, y = p.getY(i), z = p.getZ(i), r = Math.hypot(y, z), rim = smooth(0.45, 0.8, r); p.setXYZ(i, s * (x > 0 ? x * (0.35 + 0.65 * rim) : x), y * (y < 0 ? 0.92 : 1), z * (y < 0 ? 0.72 : 1)); } ear.computeVertexNormals();
@@ -159,7 +177,7 @@ function buildHead(b: Mesher, L: Look, fem: boolean) {
       Array<V3>(4).fill([s, 0, .4]), [.001, .004, .003, .001], [.001, .0016, .0013, .001], H, mix(L.skin, 0x9c4432, .54), { seg: 5 });
   }
   // 嘴唇
-  b.kind = K.skin; const lip = mix(L.skin, 0xc04a45, fem ? 0.59 : 0.42), mw = fem ? 0.0185 : 0.0205, line = (t: number) => 0.0514 + 0.0026 * t * t + 0.00045 * Math.sin(t * 4.1), lipBand = (f: (t: number) => [number, number], col: number, off: number, jaw = false) => b.grid(14, 2, (u, v) => { const t = u * 2 - 1, [lo, hi] = f(t); return on(off)(t * mw, lerp(lo, hi, v)); }, (u) => [B.head, B.mouth, jaw ? edge(u * 2 - 1) : 0], col), edge = (t: number) => Math.max(0, 1 - Math.abs(t) ** 2.4);
+  b.kind = K.skin; const lip = mix(L.skin, 0xb04a45, fem ? 0.5 : 0.36), mw = fem ? 0.0205 : 0.0228, line = (t: number) => 0.0514 + 0.0026 * t * t + 0.00045 * Math.sin(t * 4.1), lipBand = (f: (t: number) => [number, number], col: number, off: number, jaw = false) => b.grid(14, 2, (u, v) => { const t = u * 2 - 1, [lo, hi] = f(t); return on(off + 0.0016 * Math.sin(v * Math.PI) * edge(t))(t * mw, lerp(lo, hi, v)); }, (u) => [B.head, B.mouth, jaw ? edge(u * 2 - 1) : 0], col), edge = (t: number) => Math.max(0, 1 - Math.abs(t) ** 2.4);
   lipBand((t) => [line(t), line(t) + edge(t) * (0.0052 - 0.0014 * bump(t, 0.16))], lip, 0.001);
   lipBand((t) => [line(t) - edge(t) * 0.0064, line(t)], mix(lip, 0xffb0a0, 0.19), 0.001, true);
   b.grid(14, 1, (u, v) => {
@@ -182,8 +200,8 @@ const LINE = { // 发际线：方位 → 高度
 function buildHair(b: Mesher, L: Look) {
   const lod = b.lod, H: W = [B.head, B.head], hc = mix(L.hair, 0x453444, 0.14), r = makeRng(L.hairStyle * 7 + 3), st = L.top === 'camo' ? 1 : L.hairStyle, line = st < 2 ? LINE.crop : LINE.long; b.kind = K.hair;
   const vol = st === 1 ? [0.008, 0.0045] : st === 0 ? [0.023, 0.009] : st === 2 ? [0.019, 0.015] : [0.014, 0.0085], thick = (th: number) => lerp(vol[1], vol[0], smooth(1.45, 0.55, th)); // 顶部、两侧的厚度
-  const nu = lod === 0 ? 40 : lod === 1 ? 14 : 8, nv = lod === 0 ? 10 : lod === 1 ? 5 : 3, ends: number[] = []; for (let i = 0; i <= nu; i++) ends.push(angleAt(((i / nu) * 2 - 1) * Math.PI, table(line, Math.abs((i / nu) * 2 - 1) * Math.PI, 1) - (lod === 2 && st !== 1 ? 0.018 * smooth(1, 0.5, Math.abs((i / nu) * 2 - 1) * Math.PI) : 0)));
-  b.grid(nu, nv, (u, v) => { const a = (u * 2 - 1) * Math.PI, end = ends[Math.round(u * nu)], th = end * (1 - v), e = 1 - v, clump = st === 1 || lod ? 0 : 0.0022 * Math.sin(a * 13 + Math.sin(th * 4) * 1.6) * Math.sin(Math.min(1, e * 1.3) * Math.PI); return scalp(th, a, e > 0.999 ? (lod ? 0.003 : -0.001) : thick(th) * Math.min(1, ((1 - e) / 0.16) ** 0.5) + clump); }, H, (u, v) => (v < 0.01 ? shade(hc, 0.85) : hc));
+  const nu = lod === 0 ? 40 : lod === 1 ? 14 : 8, nv = lod === 0 ? 10 : lod === 1 ? 5 : 3, ends: number[] = []; for (let i = 0; i <= nu; i++) ends.push(angleAt(((i / nu) * 2 - 1) * Math.PI, table(line, Math.abs((i / nu) * 2 - 1) * Math.PI, 1) + (lod ? 0 : 0.0032 * Math.sin((i % nu) * 2.4) * Math.sin((i % nu) * 0.93 + 1)) - (lod === 2 && st !== 1 ? 0.018 * smooth(1, 0.5, Math.abs((i / nu) * 2 - 1) * Math.PI) : 0)));
+  b.grid(nu, nv, (u, v) => { const a = (u * 2 - 1) * Math.PI, end = ends[Math.round(u * nu)], th = end * (1 - v), e = 1 - v, clump = st === 1 || lod ? 0 : 0.0022 * Math.sin(a * 13 + Math.sin(th * 4) * 1.6) * Math.sin(Math.min(1, e * 1.3) * Math.PI); return scalp(th, a, e > 0.999 ? (lod ? 0.003 : -0.001) : thick(th) * Math.min(1, ((1 - e) / 0.16) ** 0.5) + clump); }, H, (u, v) => (v < 0.01 ? shade(hc, 0.85) : hc), false, (u, v) => [(u * 2 - 1) * 0.27, v < 0.01 ? 0.98 : v < 0.11 ? 0.42 : 0]);
   if (st === 1) return;
   /** 贴着头皮的一缕：从 (a0,th0) 到 (a1,th1)，两端离头皮 l0、l1 */
   const lock = (a0: number, t0: number, a1: number, t1: number, l0: number, l1: number, w: number, t: number, k = 1, bend = 0) => {
@@ -202,7 +220,7 @@ function buildHair(b: Mesher, L: Look) {
   };
   const fall = (a: number, bottom: number, w: number, t: number, off: number, k: number, curl: number) => { // 长发：先贴头皮，过了耳朵垂直落下
     const p: V3[] = [], n: V3[] = [], ws: number[] = [], ts: number[] = [], t1 = angleAt(a, 0.125), A = lod ? 2 : 5, D = lod ? 2 : 5, e = scalp(t1, a, off); for (let i = 0; i <= A; i++) { const q = i / A, pt = scalp(lerp(0.32, t1, q), a, lerp(thick(0.3) - 0.003, off, q)); p.push(pt); n.push(outward(pt)); ws.push(w * lerp(0.55, 1, q)); ts.push(t); }
-    const l = Math.hypot(e[0], e[2] + 0.01), d: V3 = [e[0] / l, 0, (e[2] + 0.01) / l]; for (let i = 1; i <= D; i++) { const q = i / D, o = Math.sin(q * 2.4) * 0.006 - curl * q * q; p.push([e[0] + d[0] * o + d[2] * q * (0.005 - 0.009 * q), lerp(e[1], CHIN + bottom, q), e[2] + d[2] * o - d[0] * q * (0.005 - 0.009 * q)]); n.push(d); const f = (1 - smooth(0.38, 1, q)) ** 0.51; ws.push(w * f + 0.0008); ts.push(t * f + 0.0006); } b.sweep(p, n, ws, ts, H, shade(hc, k), { seg: 6 }); };
+    const l = Math.hypot(e[0], e[2] + 0.01), d: V3 = [e[0] / l, 0, (e[2] + 0.01) / l]; for (let i = 1; i <= D; i++) { const q = i / D, o = Math.sin(q * 2.4) * 0.006 - curl * q * q; p.push([e[0] + d[0] * o + d[2] * q * (0.005 - 0.009 * q), lerp(e[1], CHIN + bottom, q), e[2] + d[2] * o - d[0] * q * (0.005 - 0.009 * q)]); n.push(d); const f = (1 - smooth(0.38, 1, q)) ** 0.51; ws.push(w * f + 0.0008); ts.push(t * f + 0.0006); } b.sweep(p, n, ws, ts, H, shade(hc, k), { seg: 6, feather: 0.34 }); };
   // 左右分缝处露出额头，随发流逐渐加长，两侧鬓角贴颊。
   const fringe = () => {
     if (lod === 2) return;
@@ -249,7 +267,7 @@ function buildHair(b: Mesher, L: Look) {
     }
   } else if (st === 2) {
     const n = lod === 0 ? 10 : lod === 1 ? 4 : 2; for (const s of [-1, 1]) for (let i = 0; i < n; i++) { const a = lerp(1.0, 3.02, n > 1 ? i / (n - 1) : 0); fall(s * a, -0.048 + 0.03 * smooth(1.5, 0.95, a) + (lod ? 0 : r() * 0.012), lod ? 0.034 : 0.0215, lod ? 0.014 : 0.0095, 0.0155 + (lod ? 0 : (i % 2) * 0.003), 0.88 + r() * 0.24, 0.016); }
-    b.grid(lod ? 8 : 18, 2, (u, v) => { const a = lerp(1.15, Math.PI * 2 - 1.15, u), p = scalp(angleAt(a, 0.115), a, 0.009), k = lerp(0.9, 1, v); return [p[0] * k, lerp(CHIN - 0.03, p[1] + 0.02, v), p[2] * k]; }, H, shade(hc, 0.7), true); // 内层，挡住脖子后面的空隙
+    b.grid(lod ? 8 : 18, 2, (u, v) => { const a = lerp(1.15, Math.PI * 2 - 1.15, u), p = scalp(angleAt(a, 0.115), a, 0.009), k = lerp(0.9, 1, v); return [p[0] * k, lerp(CHIN - 0.03, p[1] + 0.02, v), p[2] * k]; }, H, shade(hc, 0.7), true, (u, v) => [u * 0.32, v ? 0.35 : 0.97]); // 内层，挡住脖子后面的空隙
     fringe();
   } else {
     fringe();
@@ -257,7 +275,7 @@ function buildHair(b: Mesher, L: Look) {
       for (let i = 0; i < 16; i++) { const a = 0.5 + (i / 15) * (Math.PI * 2 - 1), bk = st === 3 ? 0.95 : 0.42, e = Math.PI + (a - Math.PI) * 0.12, t1 = Math.min(angleAt(a, table(line, a > Math.PI ? Math.PI * 2 - a : a, 1) + 0.014), 1.9), p0 = scalp(t1, a, 0.004), p2 = scalp(bk, e, 0.013), p: V3[] = [], n: V3[] = []; for (let k = 0; k <= 5; k++) { const q = k / 5, v = new THREE.Vector3(...p0).lerp(new THREE.Vector3(...p2), q), d = v.clone().sub(new THREE.Vector3(0, CHIN + HC.y, HC.z)), th = Math.acos(clamp(d.y / d.length(), -1, 1)), pt = scalp(th, Math.atan2(d.x, d.z), lerp(0.004, 0.0135, Math.min(1, q * 2))); p.push(pt); n.push(outward(pt)); } b.sweep(p, n, [0.001, 0.011, 0.014, 0.014, 0.011, 0.006], [0.001, 0.003, 0.0035, 0.0035, 0.004, 0.004], H, shade(hc, 0.9 + (i % 3) * 0.1), { seg: 6 }); } } // 向后梳拢的发束
     if (st === 3) {
       const Tl: W = lod && !b.shadowOnly ? H : [B.tail, B.tail], ty = CHIN + 0.187, strands = lod ? 1 : 6; if (!lod) { b.kind = K.cloth; b.geo(new THREE.TorusGeometry(0.0165, 0.0065, 7, 14), H, 0xc23a4a, new THREE.Matrix4().compose(new THREE.Vector3(0, ty, -0.126), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.35, 0, 0)), new THREE.Vector3(1, 1, 1.2))); b.kind = K.hair; }
-      for (let i = 0; i < strands; i++) { const q = (i / strands) * Math.PI * 2, ox = lod ? 0 : Math.cos(q), oz = lod ? 0 : Math.sin(q), ln = 0.235 - (lod ? 0 : (i % 3) * 0.018), k = lod ? 2.1 : 1, prof = [[0, 0, 0.35], [0.016, 0.026, 0.75], [-0.022, 0.047, 1], [-0.08, 0.052, 1.1], [-0.15, 0.043, 0.95], [-ln, 0.034, 0.12]].filter((_, j) => !lod || j % 2 === 1 || j === 0); b.sweep(prof.map(([y, z, f]): V3 => [ox * 0.0145 * f, ty + y, -0.122 - z + oz * 0.012 * f]), prof.map((): V3 => (lod ? [0, 0.3, -1] : [ox * 0.6, 0.2, oz - 0.4])), prof.map((v) => 0.0165 * v[2] * k), prof.map((v) => 0.0105 * v[2] * k), Tl, shade(hc, 0.9 + (i % 3) * 0.11), { seg: 7 }); }
+      for (let i = 0; i < strands; i++) { const q = (i / strands) * Math.PI * 2, ox = lod ? 0 : Math.cos(q), oz = lod ? 0 : Math.sin(q), ln = 0.235 - (lod ? 0 : (i % 3) * 0.018), k = lod ? 2.1 : 1, prof = [[0, 0, 0.35], [0.016, 0.026, 0.75], [-0.022, 0.047, 1], [-0.08, 0.052, 1.1], [-0.15, 0.043, 0.95], [-ln, 0.034, 0.12]].filter((_, j) => !lod || j % 2 === 1 || j === 0); b.sweep(prof.map(([y, z, f]): V3 => [ox * 0.0145 * f, ty + y, -0.122 - z + oz * 0.012 * f]), prof.map((): V3 => (lod ? [0, 0.3, -1] : [ox * 0.6, 0.2, oz - 0.4])), prof.map((v) => 0.0165 * v[2] * k), prof.map((v) => 0.0105 * v[2] * k), Tl, shade(hc, 0.9 + (i % 3) * 0.11), { seg: 7, feather: 0.4 }); }
     } else {
       const c = new THREE.Vector3(0, CHIN + 0.268, -0.055), R = 0.043; b.geo(lod ? new THREE.SphereGeometry(R, 6, 4) : new THREE.SphereGeometry(R * 0.93, 14, 10), H, hc, new THREE.Matrix4().makeScale(1.08, 0.86, 1.08).setPosition(c)); if (lod) return;
       for (let i = 0; i < 5; i++) { const p: V3[] = [], n: V3[] = [], ph = i * 1.257; for (let k = 0; k <= 9; k++) { const q = k / 9, e = lerp(-0.75, 1.2, q), a = ph + q * 3.4, d = new THREE.Vector3(Math.cos(a) * Math.cos(e), Math.sin(e) * 0.82, Math.sin(a) * Math.cos(e)); p.push([c.x + d.x * R * 1.06, c.y + d.y * R, c.z + d.z * R * 1.06]); n.push([d.x, d.y, d.z]); } b.sweep(p, n, p.map((_, k) => 0.0125 * Math.sin((k / 9) * Math.PI) ** 0.5 + 0.0005), p.map((_, k) => 0.005 * Math.sin((k / 9) * Math.PI) ** 0.5 + 0.0005), H, shade(hc, 0.88 + (i % 3) * 0.13), { seg: 6 }); }
@@ -300,6 +318,7 @@ function buildClothes(b: Mesher, L: Look, fem: boolean) {
     return (0.0024 * Math.sin(a * 5 + y * 26 + sd) + 0.0018 * Math.sin(a * 3 - y * 41 + sd * 2)) * smooth(1.42, 1.2, y)
       + 0.0033 * Math.sin(a * 7 + sd) * smooth(0.99, 0.86, y)
       + waist * side * Math.sin(y * 101 - 3.4 * Math.sin(a * 2) + sd)
+      + 0.0026 * bump(side - 0.56, 0.24) * Math.sin(y * 58 + Math.cos(a) * 8 + sd) * smooth(1.37, 1.22, y) * smooth(0.95, 1.04, y)
       - 0.004 * bump(side - 0.67, 0.14) * bump(y - 1.265, 0.18) * (L.bag !== null ? 1 : 0);
   };
   /** 躯干表面上的点：给定 x、y，前或后 */
@@ -307,7 +326,7 @@ function buildClothes(b: Mesher, L: Look, fem: boolean) {
   b.kind = cloth; const hem = hood ? 0.872 : shirt ? 0.838 : camo ? 0.85 : 0.852;
   const lower: Ring[] = hood ? [ring(hem + 0.02, trim, 0, 0.88), ring(hem, trim, undefined, 0.93), ring(hem + 0.045, trim, 0, 0.94), ring(hem + 0.045, tc, 0, 0.945), ring(hem + 0.062, tc, 1, 1.03)] : [ring(hem + 0.03, shade(tc, 0.55), 0, 0.95), ring(hem + 0.002, shade(tc, 0.8), 0, 0.98), ring(hem, tc, undefined, 1, 0.002), ring(hem + 0.012, shade(tc, 0.93), 0, 1, 0.002), ring(hem + 0.014, tc, 0, 1, 0.001)];
   const neck: Ring[] = [ring(1.464, tc, 1), ring(1.48, tc)]; const torso = b.loft([...lower, ...[0.95, 0.97, 0.99, 1.01, 1.03, 1.05, 1.08, 1.13, 1.18, 1.23, 1.28, 1.33, 1.37, 1.4, 1.42, 1.442].map(y =>
-    ring(y, tc, y === 1.03 || y === 1.28 || y === 1.4 ? undefined : y === 1.18 || y === 1.37 || y === 1.442 ? 1 : 0)), ...neck], 28, { disp: folds, capB: lod > 0 });
+    ring(y, tc, y === 1.03 || y === 1.28 || y === 1.4 ? undefined : y === 1.18 || y === 1.37 || y === 1.442 ? 1 : 0)), ...neck], b.closeUp ? 36 : 28, { disp: folds, capB: lod > 0 });
   if (!lod && !camo && !shirt) {
     crest(b, tw(1.341), (x, y, d) => on((0.055 + x * 0.021) * S, 1.341 + y * 0.021, 0.0055 + d), 0x9e2032);
   }
@@ -375,7 +394,7 @@ function buildClothes(b: Mesher, L: Look, fem: boolean) {
   // 手臂与手
   const long = L.top !== 'tee', am = fem ? 0.89 : 1, inset = (1 - S) * 0.2; for (const [s, u, f, h] of [[1, B.armL, B.foreL, B.handL], [-1, B.armR, B.foreR, B.handR]] as const) {
     const sh = WORLD[u], el = WORLD[f], wr = WORLD[h], X = (x: number) => s * (Math.abs(x) - inset), at = (a: THREE.Vector3, c: THREE.Vector3, t: number): V3 => [X(lerp(a.x, c.x, t)), lerp(a.y, c.y, t), lerp(a.z, c.z, t)], side: [number, number] = [s, 0], sl = hood ? 1.13 : camo ? 1.08 : 1;
-    const cap: Ring[] = ([[0, 0.1, 1.392, 0.05, 0.064, 0.1, 0], [22, 0.138, 1.393, 0.0535, 0.0655, 0.32, 2], [48, 0.163, 1.384, 0.0555, 0.0645, 0.6, 1], [70, 0.177, 1.363, 0.0555, 0.062, 0.82, 0], [88, 0.183, 1.332, 0.0545, 0.06, 0.96, 2]] as const).map(([d, x, y, rx, rz, w, l]) => { const q = (d * Math.PI) / 180; return { c: [X(x), y, -0.004], rx: rx * am * sl, rz: rz * am * sl, w: [2, u, w], col: tc, u: [s * Math.sin(q), Math.cos(q)], lod: l as Lod }; });
+    const cap: Ring[] = ([[0, 0.1, 1.392, 0.05, 0.064, 0.1, 0], [22, 0.138, 1.393, 0.0535, 0.0655, 0.32, 2], [35, 0.151, 1.3895, 0.0548, 0.0653, 0.46, 0], [36.5, 0.1525, 1.389, 0.0538, 0.0645, 0.475, 0], [38, 0.154, 1.3885, 0.0552, 0.0654, 0.49, 0], [48, 0.163, 1.384, 0.0555, 0.0645, 0.6, 1], [70, 0.177, 1.363, 0.0555, 0.062, 0.82, 0], [88, 0.183, 1.332, 0.0545, 0.06, 0.96, 2]] as const).map(([d, x, y, rx, rz, w, l]) => { const q = (d * Math.PI) / 180; return { c: [X(x), y, -0.004], rx: rx * am * sl, rz: rz * am * sl, w: [2, u, w], col: d === 36.5 ? shade(tc, 0.72) : tc, u: [s * Math.sin(q), Math.cos(q)], lod: l as Lod }; });
     const sf = (a: number, y: number) => 0.0022 * Math.sin(a * 3 + y * 55 + sd) * smooth(1.36, 1.24, y); let sleeve: [number, number]; b.kind = cloth;
     if (!long) { const e = at(sh, el, 0.62), hc2 = ringer ? trim : shade(tc, 0.92), R = (dy: number, k: number, col: number, l?: Lod): Ring => ({ c: [e[0], e[1] + dy, e[2]], rx: 0.061 * am * k, rz: 0.0665 * am * k, w: [u, u], col, u: side, lod: l }); sleeve = b.loft([...cap, { c: at(sh, el, 0.42), rx: 0.0565 * am, rz: 0.062 * am, w: [u, u], col: tc, u: side, lod: 0 }, R(0.027, 0.987, tc, 0), R(0.027, 0.988, hc2, 0), R(0.023, 0.991, hc2, 0), R(0.023, 0.992, tc, 0), R(0.016, 0.995, tc, 1), R(0.016, 1, hc2, 1), R(0, 1.02, lod === 2 ? tc : hc2), R(0.001, 0.96, shade(hc2, 0.8), 0), R(0.03, 0.88, shade(tc, 0.5), 0)], 18, { disp: sf }); }
     else {
@@ -383,7 +402,13 @@ function buildClothes(b: Mesher, L: Look, fem: boolean) {
       sleeve = b.loft([...cap, A(0.42, 0.0515, 0, 0), A(0.6, 0.049, 0, 1), A(0.78, 0.0475, 0.12, 0), A(0.9, 0.0465, 0.3, 0), A(1, 0.046, 0.5), F(0.09, 0.046, 0.7, 0), F(0.2, 0.0455, 0.88, 0), F(0.4, 0.0425, 1, 1), F(0.62, 0.0395, 1, 0), F(0.78, hood ? 0.0395 : 0.036, 1, 0), F(0.83, c0 * 1.08, 1, 0), F(0.83, c0 * 1.09, 1, 0, cf), F(0.985, c0, 1, undefined, cf), F(0.985, c0 * 0.88, 1, 0, shade(cf, 0.75)), F(0.9, c0 * 0.8, 1, 0, shade(cf, 0.5))], 18, { disp: (a, y) => sf(a, y) + 0.0028 * bump(y - el.y, 0.05) * Math.sin(y * 130 + a * 2) });
     }
     b.weld(torso, sleeve, 0.045); b.kind = K.skin; const sk = L.skin, q = (c: V3, rx: number, rz: number, w: W, l?: Lod): Ring => ({ c, rx: rx * am, rz: rz * am, w, col: sk, u: side, lod: l });
-    const hx = X(wr.x), hy = (d: number) => wr.y - d, HW: W = [h, h], arm: Ring[] = long ? [q(at(el, wr, 0.86), 0.022, 0.028, [f, f], 0)] : [q(at(sh, el, 0.45), 0.0425, 0.045, [u, u]), q(at(sh, el, 0.75), 0.0385, 0.041, [u, f, 0.1], 0), q(at(sh, el, 0.92), 0.0365, 0.0385, [u, f, 0.35], 0), q(at(el, wr, 0.04), 0.0365, 0.039, [u, f, 0.62], 1), q(at(el, wr, 0.2), 0.0375, 0.042, [u, f, 0.9], 0), q(at(el, wr, 0.4), 0.0345, 0.0395, [f, f], 1), q(at(el, wr, 0.7), 0.0255, 0.031, [f, f], 0)];
+    const move = (c: V3, out: number, front: number): V3 => [c[0] + s * out * am, c[1], c[2] + front * am];
+    const hx = X(wr.x), hy = (d: number) => wr.y - d, HW: W = [h, h], arm: Ring[] = long ? [q(at(el, wr, 0.86), 0.022, 0.028, [f, f], 0)] : [ // 肱二头肌略向前鼓，肘部收紧后移，前臂最粗处在肘下四分之一，再一路收到腕部
+      q(at(sh, el, 0.45), 0.0425, 0.047, [u, u]), q(move(at(sh, el, 0.62), 0, 0.004), 0.0408, 0.0462, [u, f, 0.03], 0),
+      q(at(sh, el, 0.8), 0.0372, 0.0405, [u, f, 0.15], 0), q(move(at(sh, el, 0.93), 0, -0.004), 0.0348, 0.0372, [u, f, 0.38], 0),
+      q(move(at(el, wr, 0.04), 0, -0.003), 0.036, 0.0385, [u, f, 0.62], 1), q(move(at(el, wr, 0.14), 0.002, 0), 0.0377, 0.0406, [u, f, 0.82], 0),
+      q(move(at(el, wr, 0.26), 0.003, 0.002), 0.0373, 0.0412, [u, f, 0.95], 0), q(move(at(el, wr, 0.42), 0.002, 0.002), 0.0334, 0.0378, [f, f], 1),
+      q(at(el, wr, 0.6), 0.0284, 0.0338, [f, f], 0), q(at(el, wr, 0.78), 0.0232, 0.0292, [f, f], 0)];
     b.loft([...arm, q(at(el, wr, 0.93), 0.02, 0.0265, [f, h, 0.2]), q([hx, hy(0.008), wr.z + 0.001], 0.0185, 0.0265, [f, h, 0.7], 0), q([hx, hy(0.028), wr.z + 0.003], 0.0175, 0.032, HW, 0), q([hx - s * 0.001, hy(0.055), wr.z + 0.003], 0.0165, 0.0385, HW), q([hx - s * 0.002, hy(0.079), wr.z + 0.002], 0.0135, 0.039, HW, 0), q([hx - s * 0.003, hy(0.09), wr.z + 0.002], 0.009, 0.035, HW, 0), ...(lod ? [q([hx - s * 0.012, hy(0.155), wr.z + 0.002], 0.008, 0.024, HW)] : [])], 14, { capB: true });
     if (!lod) {
       const knuckle = s > 0 ? B.knuckleL : B.knuckleR, tip = s > 0 ? B.tipL : B.tipR;
@@ -478,7 +503,7 @@ function buildSneaker(b: Mesher, L: Look, fem: boolean, x: number, s: number, ft
 }
 
 function buildLegs(b: Mesher, L: Look, fem: boolean) {
-  const lod = b.lod, S = L.slim, full = L.bottom === 'pants' || L.bottom === 'camo', skirt = L.bottom === 'skirt', bc = L.botCol, cloth = L.bottom === 'camo' ? K.camo : K.cloth, g = fem ? 0.94 : 1, hip = fem ? 1.04 : 1; b.kind = cloth;
+  const lod = b.lod, S = L.slim, full = L.bottom === 'pants' || L.bottom === 'camo', skirt = L.bottom === 'skirt', bc = L.botCol, cloth = L.bottom === 'camo' ? K.camo : skirt ? K.cloth : K.pants, g = fem ? 0.94 : 1, hip = fem ? 1.04 : 1; b.kind = cloth;
   const P = (y: number, rx: number, rz: number, rb: number, l?: Lod): Ring => ({ c: [0, y, -0.002], rx: rx * S * hip, rz, rb, w: [0, 0], col: skirt ? shade(bc, 0.45) : bc, pow: 0.9, lod: l }), pelvis = b.loft([P(0.985, 0.128, 0.09, 0.084), P(0.93, 0.138, 0.095, 0.094, 0), P(0.88, 0.147, 0.098, 0.1), P(0.845, 0.144, 0.094, 0.098, 1), P(0.815, 0.12, 0.08, 0.084, 0), P(0.795, 0.07, 0.052, 0.056)], 24, { capB: true });
   for (const [s, t, sh, ft] of [[1, B.legL, B.shinL, B.footL], [-1, B.legR, B.shinR, B.footR]] as const) {
     const x = s * 0.09, xt = s * (S < 1 ? 0.081 : 0.087), ky = WORLD[sh].y, u: [number, number] = [s, 0], R = (y: number, rx: number, rz: number, rb: number, w: W, col: number, l?: Lod, cx = x): Ring => ({ c: [cx, y, y < 0.5 ? -0.004 : 0], rx, rz, rb, w, col, u, lod: l }); let leg: [number, number] | null = null; b.kind = cloth;
@@ -511,7 +536,7 @@ function buildLegs(b: Mesher, L: Look, fem: boolean) {
     buildSneaker(b, L, fem, x, s, ft, sh);
   }
   if (skirt) { // 百褶裙：左右两半分别跟着大腿走
-    b.kind = K.cloth; const rows = lod === 0 ? 6 : lod === 1 ? 3 : 2, n = lod === 0 ? 64 : lod === 1 ? 10 : 6, pt = (u: number, v: number): V3 => { const a = (u * 2 - 1) * Math.PI, d = 1 - v, sa = Math.sin(a), ca = Math.cos(a), e = smooth(0.1, 1.15, d) * 0.4 + clamp((d - 0.12) / 0.88) * 0.6, pl = lod ? 0 : 0.0065 * smooth(0.12, 0.9, d) * (Math.abs(((u * 16) % 1) - 0.375) < 0.2 ? 1 : -1); return [sa * (lerp(0.139 * S * hip, 0.205, e) + pl), lerp(0.985, 0.585, d), ca * (lerp(ca > 0 ? 0.1 : 0.103, ca > 0 ? 0.128 : 0.165, e) + pl)]; };
+    b.kind = K.cloth; const rows = lod === 0 ? 6 : lod === 1 ? 3 : 2, n = lod === 0 ? 64 : lod === 1 ? 10 : 6, pt = (u: number, v: number): V3 => { const a = (u * 2 - 1) * Math.PI, d = 1 - v, sa = Math.sin(a), ca = Math.cos(a), e = smooth(0.1, 1.15, d) * 0.4 + clamp((d - 0.12) / 0.88) * 0.6, pl = lod ? 0 : 0.0065 * smooth(0.12, 0.9, d) * (Math.abs(((u * 16) % 1) - 0.375) < 0.2 ? 1 : -1); const tuck = 1 - 0.09 * smooth(0.2, 0, d); return [sa * tuck * (lerp(0.139 * S * hip, 0.205, e) + pl), lerp(0.985, 0.585, d), ca * tuck * (lerp(ca > 0 ? 0.1 : 0.103, ca > 0 ? 0.128 : 0.165, e) + pl)]; };
     b.grid(n, rows, pt, (u, v) => { const p = pt(u, v), t = smooth(0.93, 0.79, p[1]) * (p[2] < 0 ? lerp(1, 0.6, clamp(-p[2] / 0.13)) : 1), k = smooth(-0.1, 0.1, p[0]); return lod ? [0, k > 0.5 ? B.legL : B.legR, t * Math.abs(k * 2 - 1)] : [0, B.legL, t * k, B.legR, t * (1 - k)]; }, (u, v) => (lod ? bc : shade(bc, (Math.abs(((u * 16) % 1) - 0.375) < 0.2 ? 1.04 : 0.8) * (v < 0.01 ? 0.92 : 1))), lod === 0);
   }
 }
@@ -689,6 +714,7 @@ export function buildHumanShadow(L: Look) {
 
 function figure(L: Look, b: Mesher) {
   const fem = L.slim < 0.97;
+  jaw = fem ? 0.1 : 0;
   buildHead(b, L, fem);
   buildHair(b, L);
   if (L.top === 'camo') buildCap(b);

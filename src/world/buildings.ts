@@ -6,6 +6,7 @@ import { buildDorm, DORM_WALL, guardMaterial } from './dorms';
 import { buildStadium, centralStand } from './stadium';
 import { galleries } from './galleries';
 import { spatialMesh } from './visibility';
+import { buildBalconies, buildHallRoof, buildRooftop, hasBalconies, parapetTone } from './apartments';
 import { hash2, makeRng } from '../util/math';
 import * as T from '../engine/textures';
 
@@ -20,7 +21,7 @@ float fn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix
 vec2 gW; // 屏幕像素对应的墙面尺寸；直接对连续的 vF 求导，避免开间边界处导数跳变
 float bandX(float a, float b, float x){ float w = gW.x; return smoothstep(a - w, a + w, x) * (1. - smoothstep(b - w, b + w, x)); }
 float bandY(float a, float b, float y){ float w = gW.y; return smoothstep(a - w, a + w, y) * (1. - smoothstep(b - w, b + w, y)); }
-vec3 fCol; float fRough; vec3 fEmi; float fMetal, fGl, fK; vec3 fT, fS; vec2 fTilt; // fT: 视线在墙面坐标系里的方向（z 朝室内）；fS: 太阳方向（z 朝室外）；fK: 近处为 1，远处退回平面画法
+vec3 fCol; float fRough; vec3 fEmi; float fMetal, fGl, fK; vec3 fT, fS; vec2 fTilt; float fH; // fH: 墙面起伏（米），近处换算成法线； fT: 视线在墙面坐标系里的方向（z 朝室内）；fS: 太阳方向（z 朝室外）；fK: 近处为 1，远处退回平面画法
 /** 有进深的窗洞：r 是洞口矩形，视线落在侧壁上就画侧壁，否则 h 是玻璃面上的点；lit 是窗框投影后的受光 */
 float recess(vec2 q, vec4 r, float dep, out vec2 h, out float lit){
   float m = bandX(r.x, r.z, q.x) * bandY(r.y, r.w, q.y), d = dep * fK; h = q + fT.xy / max(fT.z, .15) * d;
@@ -129,7 +130,7 @@ void glass(float m, vec2 id, vec3 tint, vec2 q, vec2 room, float lit){
   float grazing = pow(1. - clamp(fT.z, 0., 1.), 3.);
   float elevation = fT.y + .044 * (r - .5);
   float sky = smoothstep(-.05, .21, elevation);
-  vec3 reflection = mix(vec3(.028,.056,.041), vec3(.094,.21,.328), sky);
+  vec3 reflection = mix(vec3(.030,.052,.040), vec3(.118,.205,.285), sky);
   if (fK > .01) {
     float direction = fT.x + .012 * (r - .5);
     float ridge = .019 + .085 * fn(vec2(direction * 13. + vB.w, .5));
@@ -144,7 +145,7 @@ void glass(float m, vec2 id, vec3 tint, vec2 q, vec2 room, float lit){
 void facade(){
   float st = vB.x, H = vB.y, L = vB.z; vec2 p = vF; gW = fwidth(vF) * .7 + 1e-4; float fl = floor(p.y / H + .001), y = p.y - fl * H;
   vec3 N = normalize(vFN), U = vec3(N.z, 0., -N.x), I = normalize(vFP - cameraPosition); fT = vec3(dot(I, U), I.y, -dot(I, N)); fS = vec3(dot(uSunD, U), uSunD.y, dot(uSunD, N)); fK = 1. - smoothstep(.02, .11, max(gW.x, gW.y));
-  float n = fh(floor(p * 3.) + vB.w); fRough = .88; fMetal = 0.; fEmi = vec3(0.); fGl = 0.; fTilt = vec2(0.);
+  float n = fh(floor(p * 3.) + vB.w); fRough = .88; fMetal = 0.; fEmi = vec3(0.); fGl = 0.; fTilt = vec2(0.); fH = 0.; float sill = 0.; // sill: 每层窗台高度，雨痕从这里往下淌
   float ao = mix(.72, 1., smoothstep(0., 2.2, p.y)), lit, g; vec2 h; // 贴地处压暗，充当接触阴影
   if (st < 1.5) { // 工学馆 / 教学楼：混凝土横向楼板 + 通长窗 + 木色与橙黄色板
     float bay = L / max(1., floor(L / 4.2 + .5)), bx = floor(p.x / bay), x = p.x - bx * bay; vec2 id = vec2(bx, fl);
@@ -154,6 +155,10 @@ void facade(){
     fCol *= .73 + .27 * (1. - smoothstep(H - 1.3, H, y));
     float joint = bandY(.25, .272, mod(y,.34)) + bandX(.01, .036, mod(x, bay * .5));
     fCol *= 1. - .19 * fK * par * min(joint, 1.);
+    // 预制板逐块略有色差，板缝内凹
+    vec2 slab = vec2(floor(p.x / (bay * .5)), floor(y / .34) + fl * 13.);
+    fCol *= 1. + (fh(slab + vB.w) - .5) * .085 * par;
+    fH = -.005 * par * min(joint, 1.); sill = 1.02;
     fCol *= 1. - .19 * smoothstep(.58,.96,y) * par * fK;
     float rnd = fh(id + vB.w * 3.1);
     vec3 acc = rnd < .10 ? vec3(.80,.42,.16) : rnd < .17 ? vec3(.86,.66,.24) : rnd < .30 ? vec3(.52,.36,.22) : vec3(0.);
@@ -198,22 +203,31 @@ void facade(){
   } else if (st < 3.5) { // 宿舍
 ${DORM_WALL}
   } else if (st < 4.5) { // 体育馆：白色金属板 + 竖条高窗
-    fCol = vec3(.80,.82,.83); float rb = fract(p.x / .5); fCol *= .93 + .07 * smoothstep(0., .12, rb) * smoothstep(1., .88, rb); fRough = .42; fMetal = .25;
+    fCol = vec3(.80,.82,.83); float rb = fract(p.x / .5); fH = .011 * smoothstep(0., .12, rb) * smoothstep(1., .88, rb) * (1. - smoothstep(.02, .09, gW.x)); fCol *= .93 + .07 * smoothstep(0., .12, rb) * smoothstep(1., .88, rb); fRough = .42; fMetal = .25;
     float bay = 6., x = mod(p.x, bay); vec2 id = vec2(floor(p.x / bay), 0.); g = recess(vec2(x, p.y), vec4(.6, 1., bay - .6, 4.4), .3, h, lit); float mu = (1. - bandX(bay*.5-.05,bay*.5+.05,h.x)) * (1. - bandY(2.68, 2.75, h.y)); fCol = mix(fCol, vec3(.4), g * (1. - mu)); glass(g * mu, id, vec3(.10,.17,.22), h, vec2(bay, 5.), lit);
     fCol = mix(fCol, vec3(.60,.10,.13), bandY(5.2, 5.9, p.y));
   } else if (st < 5.5) { // 饭堂：米白墙 + 大玻璃 + 砖红饰带
     float bay = L / max(1., floor(L / 5. + .5)), bx = floor(p.x / bay), x = p.x - bx * bay;
-    fCol = vec3(.84,.80,.73); fCol = mix(fCol, vec3(.66,.25,.18), bandY(H - .7, H - .15, y));
+    sill = .45; fCol = vec3(.84,.80,.73); { vec2 q = abs(fract(p / vec2(.6, .3)) - .5) * vec2(.6, .3); float j = max(1. - smoothstep(.002, .005 + gW.x, .3 - q.x), 1. - smoothstep(.002, .005 + gW.y, .15 - q.y)); j *= 1. - smoothstep(.008, .045, max(gW.x, gW.y)); fCol *= (1. - .16 * j) * (1. + .05 * (fh(floor(p / vec2(.6, .3))) - .5)); fH = -.003 * j; } fCol = mix(fCol, vec3(.66,.25,.18), bandY(H - .7, H - .15, y));
     g = recess(vec2(x, y), vec4(.35, .45, bay - .35, H - 1.1), .28, h, lit); float mu = (1. - bandX(bay*.5-.04, bay*.5+.04, h.x)) * (1. - bandY(2.35, 2.42, h.y)), m = g * mu; fCol = mix(fCol, vec3(.42,.40,.37) * lit, g * (1. - mu));
     vec3 e0 = fEmi; glass(m, vec2(bx, fl), vec3(.11,.14,.15), h, vec2(bay, H - .3), lit); float open = smoothstep(.42, .6, uLit) * uNightK;
     fEmi = mix(fEmi, e0 + m * vec3(1.,.80,.52) * (.20 + .10 * fh(vec2(bx, fl + 7.)) + .22 * smoothstep(1.2, H - 1.2, h.y)) + m * fEmi * .5, open / 1.25); // 营业时间整层亮灯
   } else if (st < 6.5) { // 公寓 / 周边住宅
     float bay = L / max(1., floor(L / 3.8 + .5)), bx = floor(p.x / bay), x = p.x - bx * bay; vec2 id = vec2(bx, fl); float t = fh(vec2(vB.w, 2.));
     fCol = t < .4 ? vec3(.78,.74,.67) : t < .7 ? vec3(.72,.66,.58) : vec3(.80,.79,.77); fCol = mix(fCol, fCol * vec3(.86,.72,.62), step(.5, fract(bx * .5)) * step(.5, t) * .7);
-    fCol = mix(fCol, vec3(.88), bandX(.55, bay-.55, x) * bandY(.8,.95,y)); g = recess(vec2(x, y), vec4(.7, .95, bay - .7, H - .65), .18, h, lit); float mu = 1.-bandX(bay*.5-.03,bay*.5+.03,h.x); fCol = mix(fCol, vec3(.7) * lit, g * (1. - mu)); glass(g * mu, id, vec3(.10,.13,.15), h, vec2(bay, H - .2), lit);
+    // 条形瓷砖、层间分缝和底层深色石材
+    vec2 tq = abs(fract(p / vec2(.24, .08)) - .5) * vec2(.24, .08);
+    float tj = max(1. - smoothstep(.001, .003 + gW.x, .12 - tq.x), 1. - smoothstep(.001, .003 + gW.y, .04 - tq.y)) * (1. - smoothstep(.004, .022, max(gW.x, gW.y)));
+    fCol *= (1. - .17 * tj) * (1. + .07 * (fh(floor(p / vec2(.24, .08))) - .5) * fK); fH = -.0022 * tj;
+    float belt = bandY(H - .16, H - .02, y); fCol = mix(fCol, vec3(.83,.815,.78), belt * .8); fH += .012 * belt;
+    fCol = mix(fCol, vec3(.33,.30,.275) * (.88 + .24 * fh(floor(p / vec2(.8, .55)))), 1. - smoothstep(.86, .9, p.y));
+    bool gallery = st > 6.3 && L > 11. && mod(bx, 3.) == 1. && fl > .5; sill = gallery ? 0. : .95;
+    if (!gallery) fCol = mix(fCol, vec3(.88), bandX(.55, bay-.55, x) * bandY(.8,.95,y));
+    if (gallery) ao *= .62 + .38 * smoothstep(.1, 1.5, H - y);
+    g = recess(vec2(x, y), gallery ? vec4(.42, .06, bay - .42, H - .75) : vec4(.7, .95, bay - .7, H - .65), .18, h, lit); float mu = 1.-bandX(bay*.5-.03,bay*.5+.03,h.x); fCol = mix(fCol, vec3(.7) * lit, g * (1. - mu)); glass(g * mu, id, vec3(.10,.13,.15), h, vec2(bay, H - .2), lit);
   } else if (st < 7.5) { // 村屋 / 小建筑：面砖墙
-    float bay = L / max(1., floor(L / 3. + .5)), bx = floor(p.x / bay), x = p.x - bx * bay; float t = fh(vec2(vB.w, 4.));
-    fCol = t < .3 ? vec3(.74,.70,.63) : t < .55 ? vec3(.66,.52,.44) : t < .8 ? vec3(.72,.74,.73) : vec3(.55,.42,.36); vec2 tl = p * vec2(5., 10.); tl.x += step(.5, fract(tl.y * .5)) * .5; fCol *= mix(1., (.88 + .2 * fh(floor(tl))) * (.86 + .14 * step(.07, fract(tl.x)) * step(.1, fract(tl.y))), fK);
+    float bay = L / max(1., floor(L / 3. + .5)), bx = floor(p.x / bay), x = p.x - bx * bay; float t = fh(vec2(vB.w, 4.)); sill = 1.;
+    fCol = t < .3 ? vec3(.74,.70,.63) : t < .55 ? vec3(.66,.52,.44) : t < .8 ? vec3(.72,.74,.73) : vec3(.55,.42,.36); vec2 tl = p * vec2(5., 10.); tl.x += step(.5, fract(tl.y * .5)) * .5; fH = -.003 * (1. - smoothstep(.02, .09, fract(tl.x)) * smoothstep(.03, .14, fract(tl.y))) * (1. - smoothstep(.004, .025, max(gW.x, gW.y))); fCol *= mix(1., (.88 + .2 * fh(floor(tl))) * (.86 + .14 * step(.07, fract(tl.x)) * step(.1, fract(tl.y))), fK);
     g = recess(vec2(x, y), vec4(.8, 1., bay - .8, 2.35), .16, h, lit); float mu = 1. - bandX(bay*.5-.03, bay*.5+.03, h.x); fCol = mix(fCol, vec3(.62) * lit, g * (1. - mu)); glass(g * mu, vec2(bx, fl), vec3(.11,.13,.14), h, vec2(bay, H - .2), lit);
   } else if (st < 8.5) { fCol = vec3(.74,.725,.69) * (.96 + .04 * step(.03, fract(p.x / 2.4))); }
   else if (st < 9.5) { fCol = vec3(.76,.79,.81); fRough = .4; float x = mod(p.x, 2.4); g = recess(vec2(x, y), vec4(.05, .4, 2.35, 4.2), .1, h, lit); glass(g, vec2(floor(p.x/2.4), fl), vec3(.12,.18,.22), h, vec2(2.4, 4.6), lit); }
@@ -262,6 +276,13 @@ ${DORM_WALL}
   // 雨痕、水渍与细颗粒，只落在墙面上
   if (fGl > .999) return;
   float wall = 1. - fGl, dirt = smoothstep(.48, .95, fn(vec2(p.x * 1.9 + vB.w, p.y * .2))) * .17 + smoothstep(.42, .9, fn(p * .37 + vB.w * 3.)) * .12 + (1. - smoothstep(0., 1.1, p.y + fn(vec2(p.x * 1.4, vB.w)) * .7)) * .16;
+  // 窗台两端和滴水线下的条状雨痕，越往下越淡
+  if (sill > 0.) {
+    float below = sill - y, run = fn(vec2(p.x * 6.5 + vB.w, fl * 5.3)) * .7 + fn(vec2(p.x * 21., fl * 3.1)) * .3;
+    float streak = step(0., below) * exp(-1.9 * below) * smoothstep(.5, .78, run) * smoothstep(0., .03, below);
+    fCol *= 1. - .26 * streak * wall * (.5 + .5 * fK);
+  }
+  fH = (fH + .0013 * fn(p * 19.) + .0006 * fn(p * 67.) * (1. - smoothstep(.002, .012, gW.x))) * wall;
   fCol *= mix(1., (1. - dirt * (1. - step(abs(st - 2.), .5))) * (.965 + .07 * fn(p * 11.) * fK), wall); fCol *= ao * (.985 + .03 * n);
 }`;
 
@@ -274,7 +295,7 @@ export function facadeMaterial(u: FacadeUniforms): THREE.MeshStandardMaterial {
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\n' + FACADE)
       .replace('#include <color_fragment>', '#include <color_fragment>\nfacade(); diffuseColor.rgb = fCol;')
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = fRough;').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = fMetal;')
-      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n{ vec3 fU = vec3(vFN.z, 0., -vFN.x); normal = normalize(normal + (viewMatrix * vec4(fU * fTilt.x + vec3(0., fTilt.y, 0.), 0.)).xyz); }')
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n{ vec3 fU = vec3(vFN.z, 0., -vFN.x); normal = normalize(normal + (viewMatrix * vec4(fU * fTilt.x + vec3(0., fTilt.y, 0.), 0.)).xyz);\n  if (fK > .01) { // 灰缝、板缝和涂料颗粒按屏幕导数扰动法线\n    vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition), r1 = cross(dy, normal), r2 = cross(normal, dx); float dt = dot(dx, r1), hK = fK * fK;\n    normal = normalize(abs(dt) * normal - sign(dt) * clamp(dFdx(fH), -.004, .004) * hK * r1 - sign(dt) * clamp(dFdy(fH), -.004, .004) * hK * r2); } }')
       .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += fEmi;');
   };
   m.defines = { USE_UV: '' };
@@ -296,17 +317,17 @@ function plate(m: Mesher, polys: Poly[], y0: number, y1: number, s = 3) { for (c
 
 export function buildBuildings(c: Campus, uNightK: { value:number }) {
   const group = new THREE.Group(), uniforms: FacadeUniforms = { uLit: { value: 0 }, uNightK, uDay: { value: 1 }, uSunD: { value: new THREE.Vector3(0, 1, 0) } }, fm = facadeMaterial(uniforms);
-  const con = T.concreteTex(), concrete = new THREE.MeshStandardMaterial({ map: con.map, normalMap: con.normalMap, color: 0xe6e0d4, roughness: 0.9 }); concrete.normalScale.set(0.5, 0.5);
+  const con = T.concreteTex(), concrete = new THREE.MeshStandardMaterial({ map: con.map, normalMap: con.normalMap, color: 0xe6e0d4, roughness: 0.9, vertexColors: true }); concrete.normalScale.set(0.5, 0.5);
   const roofM = new THREE.MeshStandardMaterial({ map: con.map, color: 0xb9b2a6, roughness: 0.95 });
   const dorm = new THREE.MeshStandardMaterial({ map: con.map, vertexColors: true, roughness: .88 });
   // 混凝土贴图本身偏灰，保留表面肌理并校正白瓷砖与橙色楼板的亮度。
   dorm.color.setScalar(1.82);
   const pipe = guardMaterial();
-  const k = { f: new Mesher().attr('aB', 4), c: new Mesher(), r: new Mesher(), dorm: new ColoredMesher(), rail: new Mesher() };
+  const k = { f: new Mesher().attr('aB', 4), c: new ColoredMesher().tone(1, 1, 1), r: new Mesher(), dorm: new ColoredMesher(), rail: new Mesher() };
   c.buildings.forEach((b, bi) => {
     const office = b.campus && b.name==='行政楼';
     const seed = Math.floor(hash2(bi, 7) * 97) + 0.5;
-    const style = office ? -1 : b.campus && b.kind==='teach' ? -.25 : STYLE[b.kind] ?? 7;
+    const style = office ? -1 : b.campus && b.kind==='teach' ? -.25 : hasBalconies(b) ? 6.4 : STYLE[b.kind] ?? 7;
     if (b.kind === 'library') return; // 见 library.ts
     if (b.dorm) {
       buildDorm(b, b.dorm, seed, k.f, k.dorm, k.rail);
@@ -317,16 +338,20 @@ export function buildBuildings(c: Campus, uNightK: { value:number }) {
       return;
     }
     const rnd = makeRng(bi * 31 + 5);
+    const wallTone = parapetTone(b.kind);
     b.slabs.forEach((s, i) => {
       wallFacade(k.f, s.polys, s.y0, s.y1, style, b.fh, seed);
       const last = i === b.slabs.length - 1;
-      for (const p of s.polys) { k.r.flat(p, s.y1, 3); if (s.y0 > 0.1) k.r.flat(p, s.y0, 3, false); if (last) p.forEach((r, q) => { // 女儿墙
-        const t = b.kind === 'station' ? 0.3 : 1; k.c.wall(r, s.y1 - 0.02, s.y1 + t, q > 0, 3); for (const e of outward(r, q > 0)) { const w = 0.3; k.c.quad([e.ax, s.y1 + t, e.az], [e.bx, s.y1 + t, e.bz], [e.bx - e.nx * w, s.y1 + t, e.bz - e.nz * w], [e.ax - e.nx * w, s.y1 + t, e.az - e.nz * w], [0, 1, 0]); k.c.quad([e.bx - e.nx * w, s.y1, e.bz - e.nz * w], [e.ax - e.nx * w, s.y1, e.az - e.nz * w], [e.ax - e.nx * w, s.y1 + t, e.az - e.nz * w], [e.bx - e.nx * w, s.y1 + t, e.bz - e.nz * w], [-e.nx, 0, -e.nz]); }
+      for (const p of s.polys) { k.r.flat(p, s.y1, 8); if (s.y0 > 0.1) k.r.flat(p, s.y0, 3, false); if (last) p.forEach((r, q) => { // 女儿墙
+        const t = b.kind === 'station' ? 0.3 : 1; k.c.tone(...wallTone); k.c.wall(r, s.y1 - 0.02, s.y1 + t, q > 0, 3); for (const e of outward(r, q > 0)) { const w = 0.3; k.c.quad([e.ax, s.y1 + t, e.az], [e.bx, s.y1 + t, e.bz], [e.bx - e.nx * w, s.y1 + t, e.bz - e.nz * w], [e.ax - e.nx * w, s.y1 + t, e.az - e.nz * w], [0, 1, 0]); k.c.quad([e.bx - e.nx * w, s.y1, e.bz - e.nz * w], [e.ax - e.nx * w, s.y1, e.az - e.nz * w], [e.ax - e.nx * w, s.y1 + t, e.az - e.nz * w], [e.bx - e.nx * w, s.y1 + t, e.bz - e.nz * w], [-e.nx, 0, -e.nz]); if (e.L > 1) { k.c.tone(1.62, 1.66, 1.72); k.c.box((e.ax + e.bx) / 2 - e.nx * 0.13, (e.az + e.bz) / 2 - e.nz * 0.13, s.y1 + t, s.y1 + t + 0.07, e.L + 0.1, 0.42, Math.atan2(e.nx, e.nz), 3, true); } } // 压顶外挑，留出一道阴影
+        k.c.tone(1, 1, 1);
       }); }
     });
-    const box = b.box, small = (box[2] - box[0]) * (box[3] - box[1]) < 500;
-    // 屋顶机房、水箱、空调
-    for (let i = 0; i < (small ? 1 : 5); i++) { const x = box[0] + (box[2] - box[0]) * (0.15 + 0.7 * rnd()), z = box[1] + (box[3] - box[1]) * (0.15 + 0.7 * rnd()); if (inside(b, x, z, 2.5) && b.kind !== 'station' && b.kind !== 'stand') k.c.box(x, z, b.h, b.h + 1 + rnd() * 2, 1.6 + rnd() * 3, 1.6 + rnd() * 2.4, 0, 3); }
+    const fits = (x: number, z: number, margin: number) => inside(b, x, z, margin);
+    if (b.name === '体育馆') buildHallRoof(b, k.c, fits);
+    else buildRooftop(b, k.c, rnd, fits);
+    if (hasBalconies(b)) buildBalconies(b, k.c);
+    k.c.tone(1, 1, 1);
 
     if (b.ledge && (b.kind === 'eng' || b.kind === 'teach')) {
       for (let f = 1; f <= b.levels && f * b.fh <= b.h + 0.1; f++) { const y = f * b.fh; plate(k.c, b.ledge, y - 0.34, y - 0.06); }
@@ -337,10 +362,6 @@ export function buildBuildings(c: Campus, uNightK: { value:number }) {
     if (b.roof) { // 大屋顶：架在柱子上的平板，中庭上方是格栅
       const y = b.h + 3.4; plate(k.c, office && b.ledge ? b.ledge : b.roof, y, y + 0.55, 4);
       for (const p of b.slabs[b.slabs.length - 1].polys) for (const h of p.slice(1)) { let a = 1e9, d = 1e9, e = -1e9, f = -1e9; for (let i = 0; i < h.length; i += 2) { a = Math.min(a, h[i]); e = Math.max(e, h[i]); d = Math.min(d, h[i + 1]); f = Math.max(f, h[i + 1]); } for (let x = a + 2; x < e; x += 3.2) k.c.box(x, (d + f) / 2, y + 0.1, y + 0.45, 0.28, f - d, 0, 3, true); }
-    }
-    if (b.kind === 'gym' && b.name === '体育馆') { // 体育馆的大坡屋盖
-      const [x0, z0, x1, z1] = b.box, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, y = b.h + 1, q = [[x0 - 3, z0 - 3], [x1 + 3, z0 - 3], [x1 + 3, z1 + 3], [x0 - 3, z1 + 3]];
-      for (let i = 0; i < 4; i++) { const a = q[(i + 1) % 4], d = q[i], n = new THREE.Vector3().crossVectors(new THREE.Vector3(d[0] - a[0], 0, d[1] - a[1]), new THREE.Vector3(cx - a[0], 9, cz - a[1])).normalize(); if (n.y < 0) n.negate(); const I = k.r.count; k.r.v(a[0], y, a[1], n.x, n.y, n.z, 0, 0); k.r.v(d[0], y, d[1], n.x, n.y, n.z, 20, 0); k.r.v(cx, y + 9, cz, n.x, n.y, n.z, 10, 20); k.r.idx.push(I, I + 1, I + 2); k.c.quad([d[0], y - 1.2, d[1]], [a[0], y - 1.2, a[1]], [a[0], y, a[1]], [d[0], y, d[1]], [0, 0, 1]); }
     }
   });
   for (const [m, mt] of [[k.f, fm], [k.c, concrete], [k.r, roofM], [k.dorm, dorm], [k.rail, pipe]] as const) {

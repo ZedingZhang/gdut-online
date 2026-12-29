@@ -4,7 +4,7 @@ import { Mesher } from './geo';
 import { makeRng } from '../util/math';
 
 type Pt = [number, number, number];
-export type Trim = 'awning' | 'louver' | 'condenser' | 'flowers' | 'linen' | 'shirts' | 'trousers';
+export type Trim = 'awning' | 'louver' | 'condenser' | 'flowers' | 'linen' | 'shirts' | 'trousers' | 'ledge' | 'cage' | 'downpipe';
 
 export function facadeTrim(kind: Trim) {
   const m = new Mesher().attr('color', 3), c = new THREE.Color();
@@ -45,7 +45,23 @@ export function facadeTrim(kind: Trim) {
       const y = 1.053 + i * 0.155;
       panel([0.275, y, 0.225], [1.05, y, 0.225], [1.05, y + 0.128, 0.083], [0.275, y + 0.128, 0.083], rim, true);
     }
-  } else if (kind === 'condenser') {
+  } else if (kind === 'cage') {
+    // 不锈钢防盗网：外挑半米，底部有托板，中间一道横杆
+    const steel = 0xb9c0c4, a = .62, b = 3.18, y = .84, top = 2.72, out = .46;
+    for (const h of [y, 1.46, 2.08, top - .03]) {
+      box((a + b) / 2, h, out, b - a, .028, .028, steel);
+      for (const x of [a, b]) box(x, h, out / 2, .028, .028, out, steel);
+    }
+    for (let i = 0; i <= 15; i++) box(a + (b - a) * i / 15, y, out, .017, top - y, .017, steel);
+    for (const x of [a, b]) for (const z of [.12, .29]) box(x, y, z, .017, top - y, .017, steel);
+    box((a + b) / 2, y - .02, out / 2, b - a, .02, out, 0x8b9294);
+  } else if (kind === 'downpipe') {
+    // 饭堂的雨水立管，每层两道管箍，接头略粗
+    const start = m.count;
+    m.rod([.12, 0, .1], [.12, 4.8, .1], .058, 8); m.rod([.12, 4.55, .1], [.12, 4.8, .1], .07, 8);
+    fill(start, 0xd9d6cc);
+    for (const h of [1.1, 3.4]) box(.12, h, .07, .17, .045, .15, ink);
+  } else if (kind === 'condenser' || kind === 'ledge') {
     // 空调机、两个挂架、风扇和检修格栅。
     const x = 2.27, y = 2.854;
     box(2.43, 2.58, 0.196, 0.94, 0.557, 0.39, 0xdddcd0);
@@ -63,7 +79,11 @@ export function facadeTrim(kind: Trim) {
       const a = 2.60 + 0.044 * i;
       panel([a, 2.65, 0.398], [a + 0.019, 2.65, 0.398], [a + 0.019, 2.86, 0.398], [a, 2.86, 0.398], 0x727b7c);
     }
-    return m.build().translate(.4, -.59, 0);
+    if (kind === 'condenser') return m.build().translate(.4, -.59, 0);
+    // 公寓外机放在两窗之间的混凝土搁板上，冷媒管从墙洞引出
+    box(2.43, 2.43, .27, 1.3, .09, .54, 0xd8d3c8);
+    const pipe = m.count; m.rod([2.02, 2.7, .12], [1.86, 3.18, .03], .022, 6); fill(pipe, 0xe9e6dc);
+    return m.build().translate(1.37, -1.5, 0);
   } else if (kind === 'shirts' || kind === 'trousers') {
     // 一组衣架共用一个实例。沿衣肩转一个小角度，两片折面让衣料在侧光下有厚度。
     const shirt = kind === 'shirts', n = shirt ? 3 : 2;

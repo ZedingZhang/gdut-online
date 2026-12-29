@@ -11,6 +11,7 @@ const { Mesher, ColoredMesher } = await load('geo');
 const { entryWall, FASCIA } = await load('dormPlan');
 const { FacadeDetails } = await load('facadeDetails');
 const { buildDorm, guardMaterial } = await load('dorms');
+const { buildBalconies, buildHallRoof, buildRooftop, flatBalcony, flatBays, hallBounds, hasBalconies } = await load('apartments');
 const { gateFootprints, nameStone, balconyColumns, floodlights } = await load('landmarks');
 const { graniteGeometry } = await load('gate');
 const { librarySides, libraryColumns } = await load('libraryPlan');
@@ -736,5 +737,49 @@ test('折返梯跑跳下楼不会吸到上层或穿进斜顶，跟随镜头上�
       assert.ok(player.grounded);
       near(player.pos.y,f.start);
     }
+  }
+});
+
+test('体育馆屋盖落在不规则轮廓以内，出檐不悬空', () => {
+  const b = campus.building('体育馆'), top = b.slabs.at(-1).polys, m = new ColoredMesher();
+  const fits = (x, z, r) => [[0, 0], [r, r], [-r, r], [r, -r], [-r, -r]].every(([a, c]) => top.some(p => pointInPoly(x + a, z + c, p)));
+  const [x0, z0, x1, z1] = hallBounds(b, fits);
+  assert.ok((x1 - x0) * (z1 - z0) > 1500);
+  for (let x = x0 + .1; x < x1; x += 1) for (let z = z0 + .1; z < z1; z += 1) assert.ok(top.some(p => pointInPoly(x, z, p)));
+  buildHallRoof(b, m, fits);
+  validate(m.build());
+  for (let i = 0; i < m.count; i++) {
+    assert.ok(m.pos[i * 3] > x0 - .8 && m.pos[i * 3] < x1 + .8 && m.pos[i * 3 + 2] > z0 - .8 && m.pos[i * 3 + 2] < z1 + .8);
+  }
+});
+
+test('公寓阳台与立面开间对齐，外机不与阳台相撞，屋顶设备不出屋面', () => {
+  const b = campus.building('教师公寓B'), m = new ColoredMesher(), roof = new ColoredMesher();
+  assert.ok(hasBalconies(b) && !hasBalconies(campus.building('校医院')));
+  buildBalconies(b, m);
+  validate(m.build());
+  const [x0, z0, x1, z1] = b.box;
+  for (let i = 0; i < m.count; i++) {
+    const [x, y, z] = m.pos.slice(i * 3, i * 3 + 3);
+    assert.ok(x > x0 - 1.6 && x < x1 + 1.6 && z > z0 - 1.6 && z < z1 + 1.6);
+    assert.ok(y > b.fh - .2 && y < b.h + .01); // 首层留给通行，不挑阳台
+  }
+  for (const length of [6, 11, 38, 52]) for (let i = 0; i < flatBays(length); i++) {
+    assert.ok(!(flatBalcony(length, i) && flatBalcony(length, i + 1)));
+    if (length <= 11) assert.ok(!flatBalcony(length, i));
+  }
+  const inside = (x, z, r) => x > x0 + r && x < x1 - r && z > z0 + r && z < z1 - r;
+  buildRooftop(b, roof, makeRng(7), inside);
+  validate(roof.build());
+  for (let i = 0; i < roof.count; i++) {
+    assert.ok(inside(roof.pos[i * 3], roof.pos[i * 3 + 2], -.5) && roof.pos[i * 3 + 1] >= b.h);
+  }
+  const detail = new FacadeDetails({ buildings: [b] }), cam = new PerspectiveCamera(60, 1.5, .1, 240);
+  cam.position.set(-92, 6, -752); cam.lookAt(-90, 10, -779); cam.updateMatrixWorld();
+  detail.update(cam, 'high');
+  for (const name of ['ledge', 'cage', 'shirts']) {
+    const batch = detail.group.children.find(q => q.name === name);
+    assert.ok(batch.count > 0 && batch.count <= batch.instanceMatrix.count, name);
+    validate(batch.geometry);
   }
 });

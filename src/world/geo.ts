@@ -130,6 +130,8 @@ export class ColoredMesher extends Mesher {
   private currentColor = new THREE.Color();
   constructor() { super(); this.attr('color', 3); }
   color(hex: number) { this.currentColor.setHex(hex); return this; }
+  /** 线性空间的乘数，可以大于 1，用来抵消贴图自身的灰度 */
+  tone(r: number, g: number, b: number) { this.currentColor.setRGB(r, g, b); return this; }
   override v(x: number, y: number, z: number, nx: number, ny: number, nz: number, u: number, w: number) {
     this.ex('color', this.currentColor.r, this.currentColor.g, this.currentColor.b);
     return super.v(x, y, z, nx, ny, nz, u, w);

@@ -603,6 +603,23 @@ test('多种发型和服装的网格权重归一，近景装饰不增加材质�
   }
 });
 
+test('发丝坐标只写在头发和眉毛上，发梢疏开，中远景网格不带这份数据', () => {
+  for (const hairStyle of [0, 1, 2, 3, 4]) {
+    const { attributes: a } = buildHumanGeometry({ ...DEFAULT_LOOK, hairStyle });
+    let root = 0, tip = 0;
+    assert.equal(a.strand.count, a.position.count);
+    for (let i = 0; i < a.strand.count; i++) {
+      const y = a.strand.getY(i);
+      assert.ok(y >= 0 && y <= 1);
+      if (a.kind.getX(i) !== 2) assert.ok(y === 0 && a.strand.getX(i) === 0);
+      else if (y > .9) tip++;
+      else if (y < .3) root++;
+    }
+    assert.ok(tip > 20 && root > 100);
+  }
+  for (const lod of [1, 2]) assert.ok(!buildHumanGeometry(DEFAULT_LOOK, lod).attributes.strand);
+});
+
 test('20–144 帧下跳跃顶点、落地次数、冲刺距离一致', () => {
   for (const fps of [20, 30, 60, 144]) {
     const { p, input, run } = setup();

@@ -5,7 +5,7 @@ export type V3 = [number, number, number];
 /** 骨骼 a, 骨骼 b, a→b 权重；可选第三根骨骼及其权重 */
 export type W = [number, number, number?, number?, number?];
 /** 材质种类，着色器按它区分质感 */
-export const K = { skin: 0, cloth: 1, hair: 2, hard: 3, camo: 4, iris: 5, metal: 6 } as const;
+export const K = { skin: 0, cloth: 1, /** 裤装，着色器另画侧缝和口袋 */ pants: 1.25, hair: 2, hard: 3, camo: 4, iris: 5, metal: 6 } as const;
 export type Lod = 0 | 1 | 2;
 export interface Ring {
   c: V3; rx: number; /** 前半深度 */ rz: number; /** 后半深度，缺省同前 */ rb?: number; w: W; col: number;
@@ -15,17 +15,18 @@ export interface Ring {
   /** 该环只在不超过此级别的精度里出现，缺省一直保留 */ lod?: Lod;
 }
 interface LoftOpt { capA?: boolean; capB?: boolean; /** 沿截面径向的位移（衣褶等） */ disp?: (a: number, y: number) => number; /** 截面平面内的变形 */ warp?: (x: number, z: number) => [number, number] }
-interface SweepOpt { seg?: number; closed?: boolean }
+interface SweepOpt { seg?: number; closed?: boolean; /** 发束末端疏开的长度占比，缺省整束渐疏 */ feather?: number }
 
 export class Mesher {
-  pos: number[] = []; col: number[] = []; si: number[] = []; sw: number[] = []; idx: number[] = []; kinds: number[] = [];
+  pos: number[] = []; col: number[] = []; si: number[] = []; sw: number[] = []; idx: number[] = []; kinds: number[] = []; strands: number[] = [];
   /** 后续顶点的材质种类 */ kind: number = K.cloth;
+  /** 发丝坐标：横跨发束的距离（米），以及从发根 0 到发梢 1 的位置。发梢按发丝逐根收尖 */ strand: [number, number] = [0, 0];
   private c = new THREE.Color(); private welds: { a: [number, number]; b: [number, number]; r: number }[] = [];
   constructor(readonly lod: Lod, readonly closeUp = lod === 0, readonly shadowOnly = false) {}
   get mark() { return this.pos.length / 3; }
   vert(x: number, y: number, z: number, w: W, col: number | THREE.Color) {
     const c = typeof col === 'number' ? this.c.set(col) : col, t = w[2] ?? 0, t2 = w[4] ?? 0;
-    this.kinds.push(this.kind); this.pos.push(x, y, z); this.col.push(c.r, c.g, c.b); this.si.push(w[0], w[1], w[3] ?? 0, 0); this.sw.push(1 - t - t2, t, t2, 0); return this.mark - 1;
+    this.kinds.push(this.kind); this.strands.push(this.strand[0], this.strand[1]); this.pos.push(x, y, z); this.col.push(c.r, c.g, c.b); this.si.push(w[0], w[1], w[3] ?? 0, 0); this.sw.push(1 - t - t2, t, t2, 0); return this.mark - 1;
   }
   /** 把相邻两排顶点缝成面片；flip 决定朝向 */
   private stitch(a: number, b: number, n: number, flip: boolean) { for (let i = 0; i < n; i++) { const p = a + i, q = b + i; if (flip) this.idx.push(p, p + 1, q, q, p + 1, q + 1); else this.idx.push(p, q, p + 1, q, q + 1, p + 1); } }
@@ -50,15 +51,15 @@ export class Mesher {
   sweep(p: V3[], n: V3[], w: number[], t: number[], skin: W | ((i: number) => W), col: number | ((i: number) => number), o: SweepOpt = {}): [number, number] {
     const seg = this.lod ? Math.min(o.seg ?? 6, 4) : o.seg ?? 6, from = this.mark, T = new THREE.Vector3(), N = new THREE.Vector3(), S = new THREE.Vector3(), L = p.length, rows: number[] = [], sk = (i: number) => (typeof skin === 'function' ? skin(i) : skin), cl = (i: number) => (typeof col === 'function' ? col(i) : col);
     for (let i = 0; i < L; i++) {
-      const a = p[o.closed ? (i + L - 1) % L : Math.max(0, i - 1)], b = p[o.closed ? (i + 1) % L : Math.min(L - 1, i + 1)]; T.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize(); N.set(...n[i]); N.addScaledVector(T, -N.dot(T)).normalize(); S.crossVectors(T, N); rows.push(this.mark);
-      for (let k = 0; k <= seg; k++) { const q = ((k % seg) / seg) * Math.PI * 2, x = Math.cos(q) * w[i], y = Math.sin(q) * t[i]; this.vert(p[i][0] + S.x * x + N.x * y, p[i][1] + S.y * x + N.y * y, p[i][2] + S.z * x + N.z * y, sk(i), cl(i)); }
+      const a = p[o.closed ? (i + L - 1) % L : Math.max(0, i - 1)], b = p[o.closed ? (i + 1) % L : Math.min(L - 1, i + 1)]; T.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize(); N.set(...n[i]); N.addScaledVector(T, -N.dot(T)).normalize(); S.crossVectors(T, N); rows.push(this.mark); const hair = this.kind === K.hair;
+      for (let k = 0; k <= seg; k++) { const q = ((k % seg) / seg) * Math.PI * 2, x = Math.cos(q) * w[i], y = Math.sin(q) * t[i]; if (hair) this.strand = [x + from * 0.0137, Math.max(0, 1 - (1 - i / (L - 1)) / (o.feather ?? 1))]; this.vert(p[i][0] + S.x * x + N.x * y, p[i][1] + S.y * x + N.y * y, p[i][2] + S.z * x + N.z * y, sk(i), cl(i)); }
     }
     for (let i = 0; i + 1 < L; i++) this.stitch(rows[i], rows[i + 1], seg, false); if (o.closed) this.stitch(rows[L - 1], rows[0], seg, false);
-    else { if (w[0] > 0.0015) this.cap(rows[0], seg, sk(0), cl(0), false); if (w[L - 1] > 0.0015) this.cap(rows[L - 1], seg, sk(L - 1), cl(L - 1), true); } return [from, this.mark];
+    else { if (w[0] > 0.0015) this.cap(rows[0], seg, sk(0), cl(0), false); if (w[L - 1] > 0.0015) this.cap(rows[L - 1], seg, sk(L - 1), cl(L - 1), true); } this.strand = [0, 0]; return [from, this.mark];
   }
   /** 参数曲面：u 向右、v 向上时正面朝观察者 */
-  grid(nu: number, nv: number, f: (u: number, v: number) => V3, skin: W | ((u: number, v: number) => W), col: number | ((u: number, v: number) => number | THREE.Color), both = false): [number, number] {
-    const from = this.mark; for (let side = 0; side < (both ? 2 : 1); side++) { const k = this.mark; for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) this.vert(...f(i / nu, j / nv), typeof skin === 'function' ? skin(i / nu, j / nv) : skin, typeof col === 'function' ? col(i / nu, j / nv) : col); for (let j = 0; j < nv; j++) this.stitch(k + (j + 1) * (nu + 1), k + j * (nu + 1), nu, side === 1); } return [from, this.mark];
+  grid(nu: number, nv: number, f: (u: number, v: number) => V3, skin: W | ((u: number, v: number) => W), col: number | ((u: number, v: number) => number | THREE.Color), both = false, strand?: (u: number, v: number) => [number, number]): [number, number] {
+    const from = this.mark; for (let side = 0; side < (both ? 2 : 1); side++) { const k = this.mark; for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) { if (strand) this.strand = strand(i / nu, j / nv); this.vert(...f(i / nu, j / nv), typeof skin === 'function' ? skin(i / nu, j / nv) : skin, typeof col === 'function' ? col(i / nu, j / nv) : col); } for (let j = 0; j < nv; j++) this.stitch(k + (j + 1) * (nu + 1), k + j * (nu + 1), nu, side === 1); } this.strand = [0, 0]; return [from, this.mark];
   }
   /** 贴在曲面上的星形色块：轮廓按逆时针给出 */
   patch(out: [number, number][], c: [number, number], on: (x: number, y: number) => V3, skin: W, col: number) {
@@ -79,6 +80,7 @@ export class Mesher {
     if (this.shadowOnly) return g;
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
     g.setAttribute('kind', new THREE.Float32BufferAttribute(this.kinds, 1));
+    if (!this.lod) g.setAttribute('strand', new THREE.Float32BufferAttribute(this.strands, 2));
     g.computeVertexNormals(); this.seams(g);
     for (const w of this.welds) this.blend(g, w.a, w.b, w.r);
     return g;

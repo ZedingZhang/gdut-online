@@ -22,9 +22,10 @@ const CAMO = [0x3b4629, 0x66743f, 0x8d8c60, 0x4a3c28].map((c) => { const q = new
 /** 一份材质画全身，按 kind 区分皮肤、布料、头发、硬质件和迷彩：布料有褶皱和织纹，皮肤在明暗交界处透红，头发有发丝 */
 export function humanMaterial(plain = false) { // plain：给远处人群用，省掉隔远了看不见的织纹、衣褶和发丝
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0 });
+  m.alphaToCoverage = !plain; // 发梢和眉毛边缘按多重采样的覆盖率逐根收尖，不需要透明排序
   m.onBeforeCompile = (s) => {
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float kind; varying float vK; varying vec3 vB;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvK = kind; vB = position;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying float vK; varying vec3 vB;
+    s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute float kind; varying float vK; varying vec3 vB;${plain ? '' : ' attribute vec2 strand; varying vec2 vS;'}`).replace('#include <begin_vertex>', `#include <begin_vertex>\nvK = kind; vB = position;${plain ? '' : ' vS = strand;'}`);
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying float vK; varying vec3 vB;${plain ? '' : ' varying vec2 vS;'}
         float hh(vec3 p){ p = fract(p * .1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
         float hn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(mix(hh(i), hh(i+vec3(1,0,0)), f.x), mix(hh(i+vec3(0,1,0)), hh(i+vec3(1,1,0)), f.x), f.y), mix(mix(hh(i+vec3(0,0,1)), hh(i+vec3(1,0,1)), f.x), mix(hh(i+vec3(0,1,1)), hh(i+vec3(1,1,1)), f.x), f.y), f.z); }
         vec3 bumped(vec3 n, float h){ vec3 px = dFdx(-vViewPosition), py = dFdy(-vViewPosition), r1 = cross(py, n), r2 = cross(n, px); float dt = dot(px, r1); return normalize(abs(dt) * n - sign(dt) * (dFdx(h) * r1 + dFdy(h) * r2)); }`)
@@ -36,21 +37,50 @@ export function humanMaterial(plain = false) { // plain：给远处人群用，�
           float d = length(p), aa = max(.025, fwidth(d) * .6);
           float grain = sin(atan(p.y,p.x) * 22. + d * 4.) * .07 * (1. - smoothstep(.04, .16, aa));
           float warm = smoothstep(-.22, .86, -p.y) * (1. + grain);
-          vec3 iris = mix(vec3(.071,.027,.023), vec3(.53,.206,.062), warm);
+          vec3 iris = mix(vec3(.04,.017,.012), vec3(.2,.082,.034), warm);
           iris = mix(iris, vec3(.019,.009,.016), smoothstep(.74-aa,.91+aa,d));
           iris = mix(vec3(.009,.005,.013),iris,smoothstep(.445-aa,.52+aa,length(p-vec2(0.,.06))));
           diffuseColor.rgb = iris;
-          float primary = length((p-vec2(.285,.28)) * vec2(.965,1.1));
-          sparkle = 1. - smoothstep(.174-aa,.215+aa,primary);
-          sparkle += .56 * (1. - smoothstep(.045-aa,.1+aa,length(p+vec2(.4,.31))));
+          float primary = length((p-vec2(.27,.3)) * vec2(.965,1.1));
+          sparkle = 1. - smoothstep(.105-aa,.15+aa,primary);
+          sparkle += .2 * (1. - smoothstep(.045-aa,.1+aa,length(p+vec2(.4,.31))));
           sparkle += .12 * smoothstep(.2,.8,-p.y) * (1. - smoothstep(.035,.13,abs(d-.67)));
         }`}
         if (camoK > .5) { vec3 c = floor(q0 * 110.) / 110.; float n = hn(c * vec3(13., 17., 13.)) * .7 + hn(c * 37. + 5.) * .3; diffuseColor.rgb = n < .36 ? ${CAMO[0]} : n < .53 ? ${CAMO[1]} : n < .67 ? ${CAMO[2]} : ${CAMO[3]}; }
         ${plain ? '' : `diffuseColor.rgb *= mix(1., .9 + .2 * hn(q0 * vec3(420., 300., 420.)), cloth * (1. - smoothstep(.0008, .004, hw)));
-        float strand = 0.; if (hairK > .5) { float ang = atan(vB.x, vB.z + .03) - 1.68 * vB.y; strand = hn(vec3(cos(ang) * 46. + 60., sin(ang) * 46. + 60., vB.y * 9.)) * .6 + hn(vec3(cos(ang) * 120. + 150., sin(ang) * 120. + 150., vB.y * 14.)) * .4; strand = mix(strand, .5, smoothstep(.0012, .006, hw)); diffuseColor.rgb *= .65 + 1.1 * strand; }`}`)
-      .replace('#include <roughnessmap_fragment>', `float roughnessFactor = mix(.56, .88, cloth); roughnessFactor = mix(roughnessFactor, ${plain ? '.55' : '.74 - .36 * strand'}, hairK); roughnessFactor = mix(roughnessFactor, .5, hardK); if (vK > 4.5) roughnessFactor = .32;`)
+        float strand = 0., relief = 0., skinFine = .5;
+        if (hairK > .5) {
+          // 横跨发束的坐标切出发丝，沿长度方向拉长。发梢处越细的发丝越早结束。
+          float sw = fwidth(vS.x), fade = 1. - smoothstep(.0004, .0019, sw);
+          float coarse = hn(vec3(vS.x * 620. + 40., vS.y * 3.1, 3.)), thin = hn(vec3(vS.x * 1900. + 90., vS.y * 4.7, 11.));
+          strand = mix(.5, coarse * .55 + thin * .45, fade);
+          relief = coarse * .00075 * fade * fade;
+          diffuseColor.rgb *= .58 + 1.05 * strand;
+          float cut = (vS.y - .52) / .5, tuft = mix(.5, .35 * coarse + .65 * thin, fade);
+          diffuseColor.a = 1. - smoothstep(-.16, .16, cut - .14 - tuft * .86);
+        } else if (vK < .5) {
+          // 肤色有大片的深浅与血色变化，近看才显出毛孔和细纹。
+          float near = 1. - smoothstep(.0005, .0021, hw), tone = hn(q0 * vec3(41., 47., 41.)) - .5;
+          skinFine = hn(q0 * 640.);
+          relief = (skinFine * .6 + hn(q0 * 1430.) * .4) * .00009 * near;
+          diffuseColor.rgb *= 1. + tone * vec3(.045, .1, .095) + (hn(q0 * 230.) - .5) * vec3(.02, .045, .045) * near;
+        } else if (vK > 1.1 && vK < 1.4) {
+          // 裤装：斜纹、外侧缝、斜插袋和后贴袋。缝份鼓起，明线压出浅沟。
+          float ax = abs(vB.x), near = 1. - smoothstep(.0008, .0045, hw), twill = 1. - smoothstep(.0003, .0011, hw);
+          float side = abs(vB.z + .002) + step(vB.y, .17) + step(ax, .105);
+          float slant = abs((ax - .152) + (vB.y - .752) * .46) + step(vB.z, .005) + step(vB.y, .752) + step(.862, vB.y);
+          vec2 pocket = abs(vec2(ax - .088, vB.y - .765)) - vec2(.037, .057);
+          float patchLine = abs(max(pocket.x, pocket.y)) + step(-.02, vB.z);
+          float line = min(side, min(slant, patchLine)), seam = (1. - smoothstep(.0008, .0026, line)) * near;
+          float stitch = (1. - smoothstep(.0004, .0013, abs(line - .0052))) * step(.35, fract(vB.y * 260.)) * near;
+          relief = (.0011 * (1. - smoothstep(.001, .0055, line)) - .0016 * seam) * near;
+          diffuseColor.rgb *= 1. - .42 * seam + .16 * stitch + .07 * twill * sin((vB.x + vB.y + vB.z) * 4100.);
+          diffuseColor.rgb *= 1. + .13 * smoothstep(.06, .1, vB.z) * smoothstep(.36, .5, vB.y);
+        }`}`)
+      .replace('#include <roughnessmap_fragment>', `float roughnessFactor = mix(${plain ? '.56' : 'mix(.47, .63, skinFine)'}, .9, cloth); roughnessFactor = mix(roughnessFactor, ${plain ? '.55' : '.72 - .3 * strand'}, hairK); roughnessFactor = mix(roughnessFactor, .5, hardK); if (vK > 4.5) roughnessFactor = .32;`)
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = .55 * step(5.5, vK);')
       .replace('#include <normal_fragment_maps>', plain ? '#include <normal_fragment_maps>' : `#include <normal_fragment_maps>
+        if (hairK > .5 || vK < .5 || (vK > 1.1 && vK < 1.4)) normal = bumped(normal, relief);
         if (cloth > .5) { // 衣褶：斜向拉伸的噪声当高度，按屏幕导数扰动法线
           vec3 w = q0 + (hn(q0 * 5.) - .5) * .12; normal = bumped(normal, (hn(w * vec3(11., 26., 11.) + w.yxz * 6.) * .62 + hn(w * vec3(30., 46., 30.)) * .2) * .0085 * (1. - smoothstep(.003, .014, hw))); }`)
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
@@ -81,7 +111,7 @@ export function humanMaterial(plain = false) { // plain：给远处人群用，�
           reflectedLight.indirectSpecular += skyLight * vec3(.79, .78, .89) * sheen;
         }`}
         #if NUM_DIR_LIGHTS > 0
-        if (vK < .5) { float nl = dot(normal, directionalLights[0].direction); reflectedLight.directDiffuse += diffuseColor.rgb * vec3(.55, .16, .09) * directLight.color * smoothstep(-.35, .05, nl) * (1. - smoothstep(.05, .55, nl)) * .16; }
+        if (vK < .5) { float nl = dot(normal, directionalLights[0].direction); reflectedLight.directDiffuse += diffuseColor.rgb * vec3(.55, .16, .09) * directLight.color * smoothstep(-.32, .05, nl) * (1. - smoothstep(.05, .5, nl)) * .11; }
         #endif`);
   };
   return m;
@@ -284,7 +314,7 @@ export class Human {
   constructor(geo: THREE.BufferGeometry, height = 1) {
     sharedMat ??= humanMaterial();
     REST.forEach(([p, x, y, z]) => { const b = new THREE.Bone(); b.position.set(x, y, z); b.rotation.order = 'YXZ'; this.bones.push(b); if (p >= 0) this.bones[p].add(b); });
-    this.mesh = new THREE.SkinnedMesh(geo, sharedMat); this.mesh.add(this.bones[0]); this.mesh.bind(new THREE.Skeleton(this.bones)); /* 绑定之后再放大头部、压短脖子 */ this.bones[B.head].scale.set(1.145, 1.084, 1.105); this.bones[B.neck].position.y -= 0.024; this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.6); this.group.add(this.mesh); this.group.scale.setScalar(height); const g = this.group, up = g.updateMatrixWorld; g.updateMatrixWorld = (f) => { if (g.visible) up.call(g, f); }; // 隐藏的路人不必更新骨骼
+    this.mesh = new THREE.SkinnedMesh(geo, sharedMat); this.mesh.add(this.bones[0]); this.mesh.bind(new THREE.Skeleton(this.bones)); /* 头模偏宽，绑定后按七头身收窄，脖子略微压短 */ this.bones[B.head].scale.set(0.955, 1.035, 1.015); this.bones[B.neck].position.y -= 0.027; this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.6); this.group.add(this.mesh); this.group.scale.setScalar(height); const g = this.group, up = g.updateMatrixWorld; g.updateMatrixWorld = (f) => { if (g.visible) up.call(g, f); }; // 隐藏的路人不必更新骨骼
   }
   /** 共用同一份骨骼、绑定矩阵和包围球，无需再解算一次动作。 */
   attachShadow(geometry: THREE.BufferGeometry) {

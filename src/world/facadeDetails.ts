@@ -7,13 +7,15 @@ import { hash2 } from '../util/math';
 import { balcony, bayCount, openBay, BAY } from './dormPlan';
 import { PIPE, RAIL_BARS, RAIL_POSTS, railRadius } from './dorms';
 import { facadeTrim, type Trim } from './facadeTrim';
+import { flatBalcony, flatBays, hasBalconies } from './apartments';
 
-type Part = 'teaching' | 'dorm' | 'rail' | 'canteen';
-const widths: Record<Part, number> = { teaching: 4.2, dorm: BAY, rail: BAY, canteen: 5 };
+type Part = 'teaching' | 'dorm' | 'rail' | 'canteen' | 'apart';
+const widths: Record<Part, number> = { teaching: 4.2, dorm: BAY, rail: BAY, canteen: 5, apart: 3.8 };
 const anchors: Record<Trim, [number, number, number]> = {
   awning: [2.65, 3.38, .073], louver: [.65, 1.82, 0], condenser: [2.83, 2.31, 0],
   shirts: [1.38, 2.52, .68], trousers: [1.38, 2.52, .68],
   flowers: [.73, .8, -.03], linen: [2.72, 1.1, -.07],
+  ledge: [3.8, 1, 0], cage: [1.9, 1.7, 0], downpipe: [.12, 2.4, 0],
 };
 const distance: Record<Quality, number> = { high: 82, medium: 58, low: 32 };
 const aluminum = 0xbfc4c5, graphite = 0x4b5860, stone = 0xe7e1d3, brass = 0xc49856;
@@ -53,6 +55,13 @@ function moduleGeometry(kind: Part) {
     for (const y of [.45, 2.55]) box(3.37, y, .109, .143, .056, .227, graphite);
     box(1.38, 2.496, .68, 2.45, .044, .045, aluminum);
     for (const x of [.35, 2.4]) box(x, 2.52, .68, .03, .435, .03, aluminum);
+  } else if (kind === 'apart') {
+    // 窗套、外挑窗台、窗楣和推拉窗的铝框
+    box(1.9, .82, .09, 2.62, .11, .24, stone);
+    box(1.9, 2.67, .15, 2.72, .09, .36, stone);
+    for (const x of [.655, 3.145]) box(x, .93, .045, .09, 1.74, .15, stone);
+    for (const x of [.72, 1.87, 3.08]) box(x, .95, .012, .05, 1.7, .05, aluminum);
+    for (const y of [.95, 2.6]) box(1.9, y, .012, 2.4, .05, .05, aluminum);
   } else {
     const school = kind === 'teaching', w = widths[kind], a = school ? 0.16 : 0.34;
     const y = school ? 1.02 : 0.45, top = school ? 3.45 : 3.7, mid = school ? 2.68 : 2.38;
@@ -77,6 +86,7 @@ interface Bay {
   cx: number; cz: number;
   x: number; z: number; nx: number; nz: number; width: number;
   bottom: number; height: number; floors: number; seed: number;
+  /** 公寓：阳台开间没有窗套，只晾衣物；ledge 表示右侧窗间墙放得下外机 */ bare?: boolean; ledge?: boolean;
 }
 
 class Batch {
@@ -123,7 +133,7 @@ class Bays {
     const rail = this.kind === 'rail';
     const dorm = this.kind === 'dorm';
     if (dorm ? !balcony(e) : e.L < (rail ? 1 : 3)) return;
-    const nominal = widths[this.kind], count = dorm ? bayCount(e.L) : Math.round(e.L / nominal) || 1, w = e.L / count;
+    const nominal = widths[this.kind], flat = this.kind === 'apart', count = dorm ? bayCount(e.L) : flat ? flatBays(e.L) : Math.round(e.L / nominal) || 1, w = e.L / count;
     const height = b.fh, top = Math.floor((y1 + 0.01) / height) * height;
     for (let i = 0; i < count; i++) {
       if (dorm && !openBay(i)) continue;
@@ -131,13 +141,16 @@ class Bays {
       const cx = x + e.nz * w * 0.5, cz = z - e.nx * w * 0.5;
       let bottom = Math.ceil((y0 - 0.01) / height) * height;
       if (!rail && b.doors.some(d => Math.abs(d.y - bottom) < 1 && (d.x - cx) ** 2 + (d.z - cz) ** 2 < (w * 0.5 + 1.65) ** 2)) bottom += height;
+      const balconies = flat && hasBalconies(b), bare = balconies && flatBalcony(e.L, i);
+      if (bare) bottom = Math.max(bottom, height);
       const floors = Math.round((top - bottom) / height);
       if (floors < 1) continue;
       const seed = Math.floor(hash2(cx * 16, cz * 16) * 1000000);
       const key = Math.floor(cx / tileSize) + ',' + Math.floor(cz / tileSize);
       let tile = this.tiles.get(key);
       if (!tile) this.tiles.set(key, tile = []);
-      tile.push({ x, z, cx, cz, nx: e.nx, nz: e.nz, width: w / nominal, bottom, height, floors, seed });
+      tile.push({ x, z, cx, cz, nx: e.nx, nz: e.nz, width: w / nominal, bottom, height, floors, seed, bare,
+        ledge: flat && i < count - 1 && !(balconies && (flatBalcony(e.L, i) || flatBalcony(e.L, i + 1))) });
       this.capacity += floors;
     }
   }
@@ -145,10 +158,16 @@ class Bays {
     const k = hash2(b.seed, i);
     if (this.kind === 'teaching') return k < 0.24 ? 'awning' : k > 0.86 ? 'louver' : undefined;
     if (this.kind === 'dorm') return k < 0.69 ? 'condenser' : undefined;
+    if (this.kind === 'apart') return b.ledge && k < .8 ? 'ledge' : undefined;
+    if (this.kind === 'canteen') return hash2(b.seed, 71) < .42 ? 'downpipe' : undefined;
     if (this.kind === 'rail' && b.width > 0.72) return k < 0.045 ? 'flowers' : k > 0.9 ? 'linen' : undefined;
     return undefined;
   }
   private laundry(b: Bay, i: number): Trim | undefined {
+    if (this.kind === 'apart') {
+      const k = hash2(b.seed, i + 35);
+      return b.bare ? k < .34 ? 'shirts' : k < .6 ? 'trousers' : undefined : k < .3 ? 'cage' : undefined;
+    }
     if (this.kind !== 'dorm') return;
     const k = hash2(b.seed, i + 35);
     return k < .42 ? 'shirts' : k < .74 ? 'trousers' : undefined;
@@ -186,7 +205,7 @@ class Bays {
   }
   update(cam: THREE.Vector3, frustum: THREE.Frustum, range: number) {
     const bounds = this.bounds, rail = this.kind === 'rail', range2 = range * range;
-    const trimRange = this.kind === 'dorm' ? range - 9 : Math.min(40, range * .56);
+    const trimRange = this.kind === 'dorm' || this.kind === 'apart' ? range - 9 : Math.min(40, range * .56);
     for (const batch of this.batches) batch.mesh.count = 0;
     this.select(cam, range);
     for (const b of this.nearby) {
@@ -203,7 +222,7 @@ class Bays {
         // 在距离阈值之前将附墙件逐步收回，栏杆沿挑板布置，不能向墙内平移。
         const d = Math.sqrt(d2), inset = rail ? 0 : Math.max(0, d - range + 9) * 0.075;
         this.matrix.set(nz * width, 0, nx, b.x - nx * inset, 0, 1, 0, y, -nx * width, 0, nz, b.z - nz * inset, 0, 0, 0, 1);
-        this.base.add(this.matrix);
+        if (!b.bare) this.base.add(this.matrix);
         if (d >= trimRange) continue;
         const kind = this.trim(b, i), clothes = this.laundry(b, i);
         const size = Math.min(1, (trimRange - d) / 4);
@@ -230,7 +249,7 @@ class Bays {
 
 export class FacadeDetails {
   group = new THREE.Group();
-  private sets = { teaching: new Bays('teaching'), canteen: new Bays('canteen'), dorm: new Bays('dorm'), rail: new Bays('rail') };
+  private sets = { teaching: new Bays('teaching'), canteen: new Bays('canteen'), apart: new Bays('apart'), dorm: new Bays('dorm'), rail: new Bays('rail') };
   private batches = Object.values(this.sets);
   private view = new THREE.Matrix4();
   private projected = new THREE.Matrix4();
@@ -245,7 +264,7 @@ export class FacadeDetails {
         continue;
       }
       const set = b.kind === 'teach' || b.kind === 'eng' ? this.sets.teaching :
-        b.kind === 'canteen' ? this.sets.canteen : null;
+        b.kind === 'canteen' ? this.sets.canteen : b.kind === 'apart' ? this.sets.apart : null;
       if (!set) continue;
       for (const slab of b.slabs) for (const poly of slab.polys) poly.forEach((ring, i) => {
         for (const e of outward(ring, i > 0)) set.add(b, e, slab.y0, slab.y1);
