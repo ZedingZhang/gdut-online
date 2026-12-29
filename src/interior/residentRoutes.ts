@@ -1,12 +1,12 @@
 // 外景和室内共用同一对门。法线始终从门指向当前场景的可见一侧。
 import type { Campus, Door } from '../world/campus';
-import { ParkingRows, type Rack } from '../world/parking';
+import { DINING, EAST, TEACHING, VENUES } from '../world/residentStops';
+import { AISLE, atSlot, ParkingRows, type Rack, type BikeSlot } from '../world/parking';
+import { BikeLanes, distance } from './bikeLanes';
 import { floorY, LOBBY, type DormPosition } from './eastDorm';
 
-export const EAST = '东区五栋', OUTSIDE = '校道';
-export const DINING = ['第一饭堂', '第二饭堂'] as const;
-export const TEACHING = ['教学四号楼', '教学六号楼'] as const;
-export const VENUES = [EAST, ...DINING, ...TEACHING] as const;
+export { DINING, EAST, TEACHING, VENUES };
+export const OUTSIDE = '校道';
 export type Venue = typeof VENUES[number];
 export type Place = Venue | typeof OUTSIDE;
 export const isDining = (v: Venue) => v === DINING[0] || v === DINING[1];
@@ -51,10 +51,21 @@ export type Walk = {points: DormPosition[]; length: number};
 export class ResidentRoutes {
   readonly gates = new Map<Venue,Passage>();
   readonly rows: ParkingRows;
+  readonly bikes: BikeLanes;
+  readonly slots = new Map<Venue,BikeSlot[]>();
   private paths = new Map<string,Walk>();
   constructor(readonly campus: Campus, racks: Rack[] = []) {
     this.rows = new ParkingRows(racks);
-    for (const v of VENUES) this.gates.set(v,new Passage(v,campus.building(v).doors[0]));
+    this.bikes=new BikeLanes(campus,this.rows);
+    for (const v of VENUES) {
+      const gate=new Passage(v,campus.building(v).doors[0]);
+      this.gates.set(v,gate);
+      // 倒出停车线后必须还有转动车头的空间，排除紧贴树池、立柱的空位。
+      const slots=racks.filter(r=>r.door===gate.door && r.access>=0).flatMap(r=>r.slots)
+        .filter(s=>!campus.collider.resolve(atSlot(s,AISLE),0,.96))
+        .sort((a,b)=>distance(a,gate.outer)-distance(b,gate.outer));
+      this.slots.set(v,slots);
+    }
   }
 
   passage(door: Door) {

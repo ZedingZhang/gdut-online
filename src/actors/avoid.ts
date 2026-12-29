@@ -18,15 +18,61 @@ function gapOf(dx: number, dz: number, sa: number, ca: number, ha: number, sb: n
   let u = 0, v = 0;
   if (!ha) v = clamp(dx * sb + dz * cb, -hb, hb);
   else if (!hb) u = clamp(-dx * sa - dz * ca, -ha, ha);
-  else for (let k = 0; k < 4; k++) {
-    u = clamp((sb * v - dx) * sa + (cb * v - dz) * ca, -ha, ha);
+  else {
+    // 先求两条轴线的交点，再限制到前后轮之间。若交点超出另一辆车，
+    // 把最近的轮心再投影回来。近乎平行时也能得到对称的车身间距。
+    const det = sa * cb - ca * sb;
+    u = clamp(Math.abs(det) > 1e-7 ? (dz * sb - dx * cb) / det : -dx * sa - dz * ca, -ha, ha);
     v = clamp((dx + sa * u) * sb + (dz + ca * u) * cb, -hb, hb);
+    u = clamp((sb * v - dx) * sa + (cb * v - dz) * ca, -ha, ha);
   }
   NX = dx + sa * u - sb * v; NZ = dz + ca * u - cb * v; return Math.hypot(NX, NZ);
 }
+/** 用两轮间的线段量距离，迎面单车可以并排错身，不能让前轮穿过行人。 */
+export function bodyGap(a: {x:number; z:number}, yaw: number, riding: boolean,
+  b: {x:number; z:number}, facing=0, bike=false) {
+  return gapOf(a.x-b.x,a.z-b.z,Math.sin(yaw),Math.cos(yaw),riding?HALF:0,
+    Math.sin(facing),Math.cos(facing),bike?HALF:0);
+}
+/** 玩家可以步行或骑车。根据最近轮轴段修正位置，车头车尾也参与碰撞。 */
+export function pushBody(p: {x:number; z:number}, yaw:number | undefined, b:{x:number; z:number},
+  facing:number | undefined, gap:number) {
+  const d=bodyGap(p,yaw ?? 0,yaw!==undefined,b,facing,facing!==undefined);
+  if (d>=gap || d<1e-4) return;
+  p.x+=NX*(gap/d-1);
+  p.z+=NZ*(gap/d-1);
+}
 /** 把骑车的玩家（位置 p、朝向 yaw）从某个人或某辆车里推出来 */
 export function pushRider(p: { x: number; z: number }, yaw: number, b: { x: number; z: number; yaw: number; mode: string }) {
-  const d = gapOf(p.x - b.x, p.z - b.z, Math.sin(yaw), Math.cos(yaw), HALF, Math.sin(b.yaw), Math.cos(b.yaw), b.mode === 'ride' ? HALF : 0), o = R * 2 - d; if (o > 0 && d > 1e-3) { p.x += (NX / d) * o; p.z += (NZ / d) * o; }
+  pushBody(p,yaw,b,b.mode==='ride' ? b.yaw : undefined,R*2);
+}
+
+/** 常驻住户按自己的路线和时钟移动。校道人流按相对速度预判交会，
+ * 在长直路上也能及时侧让，不必等下一个路网节点。 */
+export function passCyclists(w:Body, visitors:readonly Body[], dt:number) {
+  if (w.fixed) return;
+  const riding=w.mode==='ride';
+  for (const b of visitors) {
+    if (b.mode!=='ride' || Math.abs(w.y-b.y)>1) continue;
+    const dx=w.x-b.x, dz=w.z-b.z;
+    if (Math.abs(dx)>11 || Math.abs(dz)>11) continue;
+    const s=Math.sin(w.yaw), c=Math.cos(w.yaw), bs=Math.sin(b.yaw), bc=Math.cos(b.yaw);
+    const vx=s*w.v-bs*b.v, vz=c*w.v-bc*b.v, closing=Math.hypot(vx,vz);
+    if (closing>.6) {
+      const t=-(dx*vx+dz*vz)/(closing*closing);
+      if (t>0 && t<.86) {
+        // 沿相对运动的法线留出侧向净空。横穿时还要算上车身投影。
+        const nx=-vz/closing, nz=vx/closing, side=nx*dx+nz*dz;
+        const target=.76+HALF*(Math.abs(nx*bs+nz*bc)+(riding ? Math.abs(nx*s+nz*c) : 0));
+        const step=clamp((target-Math.abs(side))/Math.max(.23,t-.12),0,riding ? 1.75 : 1.35)*dt;
+        const shift=side<-.001 ? -step : step;
+        w.x+=nx*shift;
+        w.z+=nz*shift;
+      }
+    }
+    // 常规人群的分离发生在移动之前，刚过弯时在本帧落脚处再核对车轮。
+    if (dx*dx+dz*dz<4) pushBody(w,riding ? w.yaw : undefined,b,b.yaw,2*R);
+  }
 }
 
 export class Avoid {

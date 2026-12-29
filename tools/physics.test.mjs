@@ -18,7 +18,7 @@ const { module: { spatialMesh } } = await runnerImport('./src/world/visibility.t
 const { module: { Entrances } } = await runnerImport('./src/world/entrances.ts');
 const { module: { FacadeDetails } } = await runnerImport('./src/world/facadeDetails.ts');
 const { module: { CrowdMesh, shadowGeometry } } = await runnerImport('./src/actors/crowdmesh.ts');
-const { module: { Avoid } } = await runnerImport('./src/actors/avoid.ts');
+const { module: { Avoid, bodyGap, passCyclists } } = await runnerImport('./src/actors/avoid.ts');
 const { module: { BASKET, Shot, SPOTS } } = await runnerImport('./src/game/basketball.ts');
 const { module: { Splashes } } = await runnerImport('./src/world/splashes.ts');
 const { module: { reuseReflection, reflectionRows } } = await runnerImport('./src/world/water.ts');
@@ -188,6 +188,37 @@ test('骑车跨格相遇，车头和车身都能让行，玩家停车后保持�
     avoid.begin([crossing, player]); avoid.steer(1 / 60); avoid.settle(4, .05);
     assert.ok(Math.abs(crossing.x + 2.01) < 1e-6);
     assert.equal(crossing.z, .51);
+  }
+});
+
+test('近乎平行的车身按最近轮心量距，交换前后顺序不改变结果', () => {
+  const a = walker(0, 0, 'ride'), b = walker(.51, 0, 'ride');
+  for (const yaw of [0, .06, Math.PI, Math.PI + .06]) {
+    const expected = .51 - .65 * Math.abs(Math.sin(yaw));
+    assert.ok(Math.abs(bodyGap(a, 0, true, b, yaw, true) - expected) < 1e-6);
+    assert.ok(Math.abs(bodyGap(b, yaw, true, a, 0, true) - expected) < 1e-6);
+  }
+});
+
+test('校道骑手与住户迎面交会时提前侧让，错身后保持车速，桥上车辆不受影响', () => {
+  for (const dt of [1/18, 1/30, 1/60]) {
+    const rider = walker(0, -5, 'ride'), upper = walker(0, -5, 'ride', false, 4);
+    const visitor = walker(0, 5, 'ride', true);
+    rider.v = upper.v = visitor.v = 5;
+    visitor.yaw = Math.PI;
+    while (rider.z < 5) {
+      rider.z += rider.v * dt;
+      upper.z += upper.v * dt;
+      visitor.z -= visitor.v * dt;
+      const x = rider.x;
+      passCyclists(rider, [visitor], dt);
+      passCyclists(upper, [visitor], dt);
+      assert.ok(Math.abs(rider.x - x) < 1.8 * dt);
+      assert.ok(bodyGap(rider, 0, true, visitor, Math.PI, true) >= .5);
+      assert.equal(upper.x, 0);
+      assert.equal(visitor.x, 0);
+    }
+    assert.ok(rider.x < -.65 && rider.v === 5);
   }
 });
 

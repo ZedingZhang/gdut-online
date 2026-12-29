@@ -5,7 +5,7 @@ import { looseBag, withoutBag } from './figure';
 import { Human, buildHumanGeometry, randomLook, strideOf, type Action } from './humanoid';
 import { Footing } from './footing';
 import { CLIP, CrowdMesh, shadowGeometry } from './crowdmesh';
-import { Avoid, pushRider, type Body } from './avoid';
+import { Avoid, passCyclists, pushRider, type Body } from './avoid';
 import { BikeTrip } from './bikeTrip';
 import { keepBikeOffSteps } from './bike';
 import { ParkingRows, type Rack } from '../world/parking';
@@ -229,6 +229,7 @@ export class Crowd {
       if (o && !(ride && o.camo) && this.start(o, w.path, w.i - 1, fraction, ride ? 'ride' : 'walk',
         w.trip?.speed ?? w.speed, w.lat > .5 ? w.lat - .5 : w.lat + .5)) {
         this.side(o);
+        if (this.taken(o,w)) this.off(o);
       }
     }
     return true;
@@ -267,9 +268,10 @@ export class Crowd {
     this.rows.avoid(w, w.mode === 'ride');
     if (w.mode === 'ride') keepBikeOffSteps(this.c, w, w.y, w.yaw, w.trip!.bike.scale);
   }
-  private taken(w: Walker) {
-    return this.list.some(q => q !== w && (q.mode === 'walk' || q.mode === 'ride') && Math.abs(q.y - w.y) < 1 &&
-      Math.hypot(q.x - w.x, q.z - w.z) < (w.mode === 'ride' ? 1 : .55) + (q.mode === 'ride' ? .8 : 0));
+  private taken(w: Walker, companion?: Walker) {
+    const occupied = (q: Body) => q !== w && q !== companion && (q.mode === 'walk' || q.mode === 'ride') && Math.abs(q.y - w.y) < 1 &&
+      Math.hypot(q.x - w.x, q.z - w.z) < (w.mode === 'ride' ? 1 : .55) + (q.mode === 'ride' ? .8 : 0);
+    return this.visitors.some(occupied) || this.list.some(occupied);
   }
   private moving: Body[] = [];
   private bodies(px: number, py: number, pz: number): Body[] {
@@ -324,13 +326,21 @@ export class Crowd {
     const q = m.mode === 'ride' ? clamp(dx * ms + dz * mc, -0.65, 0.65) : 0, ex = dx - ms * q, ez = dz - mc * q, e = Math.hypot(ex, ez); // 玩家骑车时，按离车身最近的地方算
     if (e < 2.4 && Math.abs(w.y - py) < 1.5) { const f = (2.4 - e) * (door && w.mode === 'walk' ? .4 : .9); tx += (ex / (e || 1)) * f + (-tz / (tl || 1)) * f * 0.6; tz += (ez / (e || 1)) * f + (tx / (tl || 1)) * f * 0.6; }
     const block = e < (w.mode === 'ride' ? 1.2 : 0.75) && -ex * Math.sin(w.yaw) - ez * Math.cos(w.yaw) > e * 0.7 && Math.abs(w.y - py) < 1.5 && w.jam < 2, /* 玩家挡在正前方才停；挡久了就绕 */ dir = Math.atan2(tx, tz); w.yaw = dampAngle(w.yaw, dir, w.mode === 'ride' ? 3.5 : 6, dt); { const to = block ? 0 : Math.min(w.cap, w.speed * (steep ? 0.75 : 1)); w.v = damp(w.v, to, to < w.v ? 9 : 2.5, dt); } w.x += Math.sin(w.yaw) * w.v * dt; w.z += Math.cos(w.yaw) * w.v * dt;
-    if (steep || g[b + 1] > 0.8) { const l = ((w.x - g[a]) * -sz + (w.z - g[a + 2]) * sx) / L, over = l - clamp(l, -1.5, 1.5); w.x += (sz / L) * over; w.z -= (sx / L) * over; } // 楼梯和连廊上不会被挤出栏杆
+    if (steep || g[b + 1] > .8) {
+      const l = ((w.x - g[a]) * -sz + (w.z - g[a + 2]) * sx) / L;
+      let over = l - clamp(l, -1.5, 1.5);
+      // 楼梯和连廊有栏杆，桥下坡道却是宽路。弯前已经切到下一段路线时逐步并线。
+      if (Math.min(g[a + 1], g[b + 1]) < -.05) over = clamp(over, -1.5 * dt, 1.5 * dt);
+      w.x += (sz / L) * over;
+      w.z -= (sx / L) * over;
+    }
     const t = clamp(((w.x - g[a]) * sx + (w.z - g[a + 2]) * sz) / (L * L));
     const yy = g[a + 1] + (g[b + 1] - g[a + 1]) * t;
     // 近处脚底与台阶同帧对齐。只在远处用插值代替地形采样。
     const ground = w.rig ? this.c.heightAt(w.x, w.z, yy + .1) : yy;
     w.y = w.rig && Math.abs(ground - yy) < .7 ? ground : damp(w.y, yy, 14, dt);
     if (Math.abs(w.y - yy) > 1.2) w.y = yy;
+    passCyclists(w,this.visitors,dt);
     this.clearance(w);
     return true;
   }

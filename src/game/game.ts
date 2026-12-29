@@ -95,6 +95,7 @@ export class Game {
     this.locations = mapPlaces(this.campus, d.dorm, this.courier, this.play.start, this.play.field);
     this.ui.setMapPlaces(this.locations);
     this.s = new GameState(d); this.setLook(d.look); this.leaveRoom(true);
+    this.residents?.life.dispose();
     this.residents?.dispose();
     for (const g of this.routes.gates.values()) { g.user=undefined; g.inside=g.outside=0; }
     // 开局就有住户在校道和楼里，绝不等到玩家进楼才创建。
@@ -125,7 +126,7 @@ export class Game {
         this.lesson.collide(p, r);
         return;
       }
-      this.residents?.life.collide(p,y,r,OUTSIDE);
+      this.residents?.life.collide(p,y,r,OUTSIDE,this.player.riding ? this.player.yaw : undefined);
       this.crowd.collide(p, y, r, this.player.yaw, this.player.riding);
       this.world.traffic.collide(p, y, r);
       for (const q of this.people) if (q.h.group.visible && Math.abs(q.y - y) < 1.5) {
@@ -391,7 +392,8 @@ export class Game {
     // 校道、门厅、教室、饭堂和东五走廊共用同一个时钟。
     if (!this.ui.busy && this.residents) {
       const place=this.room?this.room.passage?.venue:OUTSIDE;
-      this.residents.life.update(dt,d.hour,place?p.pos:undefined,place);
+      const player=p.riding ? {x:p.pos.x,y:p.pos.y,z:p.pos.z,bikeYaw:p.yaw} : p.pos;
+      this.residents.life.update(dt,d.hour,place?player:undefined,place);
       this.residents.pose(dt,p.pos,this.world.sky.rain>.4);
     }
     const mv = Math.hypot(p.pos.x - px, p.pos.z - pz); if (mv < 3) { if (p.riding) { d.ridden += mv; if (d.ridden > 3000) this.achieve('rider'); } else { d.walked += mv; if (d.walked > 5000) this.achieve('walker'); } } if (Math.abs(p.speed) > 4.5 && !p.riding) s.xp('fit', dt * 0.012);

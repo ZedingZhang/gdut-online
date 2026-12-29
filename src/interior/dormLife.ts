@@ -1,5 +1,6 @@
 // 每个住户从自己的床位出发，开门、出行、停留再沿可行走的路线回房。
 // 位置、门角和行程不依赖相机或楼层的绘制状态。
+import { pushBody } from '../actors/avoid';
 import { clamp, damp, dampAngle, hash2, lerp, smooth, wrapPi } from '../util/math';
 import {
   type DormPosition, type EastDorm, END, floorY, LEAF, LEFT, LOBBY, NEIGHBOURS,
@@ -9,6 +10,7 @@ import { Outing } from './outing';
 import { approach, EAST, lane as exitLane, type Place, type ResidentRoutes } from './residentRoutes';
 import { hours } from './residentSchedule';
 
+export type PlayerPose = DormPosition & { bikeYaw?: number };
 type Point = { x: number; z: number };
 type Stop = Point & { floor: number; yaw: number; phone: boolean; exit?: boolean };
 const { start } = STAIRS;
@@ -408,7 +410,7 @@ export class Resident implements DormPosition {
     return false;
   }
 
-  step(dt: number, now: number, world: EastDorm, all: Resident[], player?: DormPosition) {
+  step(dt: number, now: number, world: EastDorm, all: Resident[], player?: PlayerPose) {
     const x=this.x, z=this.z, yaw=this.yaw, door=roomX(this.id)+.074, place=this.place;
     this.clock+=dt;
     this.reach=0;
@@ -536,7 +538,7 @@ export class DormLife {
     this.now=day*24+hour-elapsed*hours;
     this.update(elapsed,hour);
   }
-  update(dt: number, hour: number, player?: DormPosition, place: Place=EAST) {
+  update(dt: number, hour: number, player?: PlayerPose, place: Place=EAST) {
     const steps=Math.ceil(dt*(this.routes && dt>.5 ? 18 : 30));
     const step=dt/steps;
     for(let i=0;i<steps;i++) {
@@ -546,13 +548,15 @@ export class DormLife {
       }
     }
   }
-  collide(p: Point, y: number, r: number, place: Place=EAST) {
+  dispose() {
+    for (const r of this.people) r.outing?.cancelRide();
+  }
+  collide(p: Point, y: number, r: number, place: Place=EAST, bikeYaw?: number) {
     for (const person of this.people) {
       if (person.place!==place || Math.abs(y-person.y) > 1.04 || person.behindDoor) continue;
-      const dx=p.x-person.x, dz=p.z-person.z, d=dx*dx+dz*dz, gap=r+radius-.035;
-      if (d >= gap*gap || d < 1e-8) continue;
-      const k=gap/Math.sqrt(d)-1;
-      p.x+=dx*k; p.z+=dz*k;
+      if (Math.abs(p.x-person.x)>2 || Math.abs(p.z-person.z)>2) continue;
+      const yaw=person.outing?.ride?.mounted ? person.yaw : undefined;
+      pushBody(p,bikeYaw,person,yaw,bikeYaw===undefined ? r+radius-.035 : .51);
     }
   }
 }

@@ -167,15 +167,19 @@ export function bikeLodGeometry() {
   return mergeGeometries(parts)!;
 }
 
+let distantBike: THREE.BufferGeometry | undefined;
 export class RideBike {
   group = new THREE.Group();
   private tint = new THREE.Color();
+  private distant?: THREE.Mesh;
+  private material = bikeMaterial(this.tint);
   private steering = new THREE.Group();
   private rear: THREE.Mesh;
   private front: THREE.Mesh;
   private crank: THREE.Mesh;
   constructor(color = 0x2f7fd6) {
-    const m = bikeMaterial(this.tint.set(color));
+    const m = this.material;
+    this.setColor(color);
     this.rear = new THREE.Mesh(wheelGeo, m); this.rear.position.set(0, R, REAR);
     this.front = new THREE.Mesh(wheelGeo, m); this.front.position.set(0, R, FRONT - HANDLE.pivot);
     this.steering.position.z = HANDLE.pivot;
@@ -187,6 +191,19 @@ export class RideBike {
     }
     this.group.add(new THREE.Mesh(bodyGeo, m), this.rear, this.steering, this.crank);
     this.group.traverse((o) => { o.castShadow = o.receiveShadow = true; });
+  }
+  /** 远处只绘制一次，保留车漆与尺寸。近景零件仍跟踪轮相，切回时不会重置。 */
+  setDistant(far: boolean) {
+    if (!!this.distant?.visible === far) return;
+    if (!this.distant) {
+      this.distant = new THREE.Mesh(distantBike ??= bikeLodGeometry(), this.material);
+      this.group.add(this.distant);
+    }
+    for (const part of this.group.children) part.visible = (part === this.distant) === far;
+  }
+  dispose() {
+    this.group.removeFromParent();
+    this.material.dispose(); // 车架、前叉和车轮的几何由所有车共用
   }
   setColor(c: number) { this.tint.set(c); }
   spin(dist: number, phase: number, steer = 0) {

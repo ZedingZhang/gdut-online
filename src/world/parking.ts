@@ -14,6 +14,19 @@ export interface Rack {
   door: Door; access: number; slots: BikeSlot[];
 }
 export const SLOT_WIDTH = 1.1, PARK_HEIGHT = .035, AISLE = 2.45;
+export const WALK_SIDE = -1.6;
+
+/** 车头朝楼。沿车位向外是倒车，右手边是上下车的空隙。 */
+export function atSlot(s: BikeSlot, out: number, side = 0) {
+  const {nx,nz}=s.rack.door;
+  return {x:s.x+nx*out+nz*side, z:s.z+nz*out-nx*side};
+}
+
+/** 车位和骑手交接时同帧重画停车区，约车本身不改变画面。 */
+export function setSlotBike(slot: BikeSlot, bike: ParkedBike | null) {
+  slot.bike=bike;
+  slot.redraw?.();
+}
 const colors = [0x2f7fd6, 0xf2b632, 0x46b06a, 0xeeeeee, 0x2f7fd6, 0xf2b632];
 
 /** 接入路网和楼门的短路径不能横穿绿化、台阶、其他车位或另一层的道路。 */
@@ -108,7 +121,7 @@ export class ParkingRows {
     }
   }
 
-  avoid(p: { x: number; z: number; y: number }, ride: boolean, target?: { x: number; z: number }) {
+  avoid(p: { x: number; z: number; y: number }, ride: boolean, target?: { x: number; z: number }, lane = false) {
     if (Math.abs(p.y) > 1.4) return;
     const rows = this.cells.get(this.key(p.x, p.z));
     if (!rows) return;
@@ -117,6 +130,11 @@ export class ParkingRows {
       if (Math.abs(dx) > 10 || Math.abs(dz) > 10) continue;
       const { nx, nz } = r.door, x = dx*nz - dz*nx, z = dx*nx + dz*nz;
       const half = r.slots.length * SLOT_WIDTH / 2 + (ride ? .8 : .22), depth = ride ? 1.95 : 1.4;
+      // 规划骑行路线时把整段中线压到车排外侧，避免车道在相邻采样点之间穿过车排。
+      if (lane && Math.abs(x)<half+1.2 && z>-2.4 && z<depth+.61) {
+        p.x+=nx*(depth+.61-z); p.z+=nz*(depth+.61-z);
+        continue;
+      }
       const sx = Math.sign(x) || 1, sz = Math.sign(z) || 1;
       if (!target) {
         const side = half - Math.abs(x), out = depth - Math.abs(z);

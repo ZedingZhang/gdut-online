@@ -5,7 +5,7 @@ import { DINING, EAST, TEACHING, type ResidentRoutes, type Venue } from './resid
 
 export const hours = TIME_SCALE / 3600;
 export type Visit = { venue: Venue; until?: number; lecture?: boolean };
-export type Trip = { at: number; visits: Visit[] };
+export type Trip = { at: number; visits: Visit[]; byBike: boolean };
 
 // 相邻两位分在不同楼，走廊旁的位置按两人一排固定下来。
 export const diningHall = (index: number) => DINING[index%2];
@@ -25,7 +25,10 @@ export function schedule(routes: ResidentRoutes, day: number, index: number, flo
   const road = (a: Venue,b: Venue) => routes.path(a,b).length/pace*hours;
   const trips: Trip[] = [];
   const plan = (at: number, ...visits: Visit[]) => {
-    trips.push({at:date+Math.max(6,at-down), visits:[...visits,{venue:EAST}]});
+    // 同一位同学不同天、不同趟也会换出行方式。先按步行预留时间，有车再推迟出门。
+    const mode=(index+2*day+3*trips.length)%5;
+    const byBike=mode%2===0;
+    trips.push({at:date+Math.max(6,at-down), visits:[...visits,{venue:EAST}], byBike});
   };
   const direct = period.start - road(EAST,room) - .265 - noise*.15;
   // 先到窗口、用餐、送回餐盘再去上课。路程较远的同学早一些离开宿舍。

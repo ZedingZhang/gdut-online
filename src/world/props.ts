@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { Gate } from './gate';
 import { avenueSeats } from './landmarks';
 import { Surf, type Campus } from './campus';
+import { paveStops } from './residentStops';
 import { buildRacks, PARK_HEIGHT, SLOT_WIDTH, type Rack } from './parking';
 import { approachLamps, grade, LIGHT_ROWS, LIGHT_Z, lower, onBridge, SOFFIT, streetLights, underBridge } from './crossing';
 import { ColoredMesher, Mesher, outward } from './geo';
@@ -184,6 +185,7 @@ export class Props {
   private buildParking() {
     this.racks = buildRacks(this.c);
     const pads = new ColoredMesher(), tiles = new Map<string, Rack[]>();
+    paveStops(this.c,this.racks,pads);
     for (const rack of this.racks) {
       const { x, z, rot, door: { nx, nz }, slots } = rack;
       const width = SLOT_WIDTH * slots.length;

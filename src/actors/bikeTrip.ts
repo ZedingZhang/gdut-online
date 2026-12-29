@@ -1,5 +1,5 @@
 import type { Walker } from './crowd';
-import { AISLE, PARK_HEIGHT, SLOT_WIDTH, type BikeSlot, type ParkedBike, type Rack } from '../world/parking';
+import { AISLE, PARK_HEIGHT, SLOT_WIDTH, WALK_SIDE, setSlotBike, type BikeSlot, type ParkedBike, type Rack } from '../world/parking';
 import { clamp, damp, dampAngle, wrapPi } from '../util/math';
 
 type Phase = 'collect' | 'beside' | 'unlock' | 'reverse' | 'turnOut' | 'road' | 'approach' | 'align' | 'dock' | 'lock' | 'stepOff' | 'leave';
@@ -79,14 +79,14 @@ export class BikeTrip {
     };
     switch (this.phase) {
       case 'collect':
-        if (move(side, -1.6, w.speed)) { w.fixed = true; this.phase = 'beside'; }
+        if (move(side, WALK_SIDE, w.speed)) { w.fixed = true; this.phase = 'beside'; }
         break;
       case 'beside':
         if (move(side, 0, 1)) this.phase = 'unlock';
         break;
       case 'unlock':
         if (move(0, 0, .75, rot)) {
-          w.yaw = rot; slot.bike = null; slot.redraw?.();
+          w.yaw = rot; setSlotBike(slot,null);
           this.change(w, true);
           this.phase = 'reverse';
         }
@@ -121,7 +121,7 @@ export class BikeTrip {
       case 'lock':
         this.pause += dt;
         if (this.pause >= .45) {
-          slot.bike = this.bike; slot.redraw?.();
+          setSlotBike(slot,this.bike);
           this.change(w, false);
           this.phase = 'stepOff';
         }
@@ -130,7 +130,7 @@ export class BikeTrip {
         if (move(side, 0, .8, rot)) this.phase = 'leave';
         break;
       case 'leave':
-        if (move(side, -1.6, w.speed, rot)) {
+        if (move(side, WALK_SIDE, w.speed, rot)) {
           this.drop.reserved = false;
           w.fixed = false;
           w.trip = null;

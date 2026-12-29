@@ -1,15 +1,17 @@
 // 一次出楼行程持续使用原住户。门、过道、餐盘、座位都由模拟驱动，场景只读取状态。
+import { bodyGap, pushBody } from '../actors/avoid';
 import { clamp, damp, dampAngle, hash2, lerp, smooth } from '../util/math';
-import type { Resident } from './dormLife';
-import type { DormPosition } from './eastDorm';
+import type { Rack } from '../world/parking';
+import type { PlayerPose, Resident } from './dormLife';
 import {
   approach, atDoor, EAST, isDining, lane, OUTSIDE, pocket, seatFor,
   type Passage, type Place, type ResidentRoutes, type Venue,
 } from './residentRoutes';
 import { hours, schedule, type Trip, type Visit } from './residentSchedule';
+import { ResidentRide } from './residentRide';
 
 type Point = {x: number; z: number};
-type Phase = 'home' | 'queue' | 'through' | 'emerge' | 'road' | 'counter' | 'order' |
+type Phase = 'home' | 'queue' | 'through' | 'emerge' | 'pickup' | 'cycle' | 'road' | 'counter' | 'order' |
   'chair' | 'sit' | 'eat' | 'class' | 'stand' | 'returnTray' | 'drop' | 'exit';
 
 const slideTime=.42, walkTime=1.56, crossing=slideTime*2+walkTime;
@@ -18,6 +20,7 @@ const distance = (a: Point,b: Point) => Math.hypot(a.x-b.x,a.z-b.z);
 const point = (x:number,z:number) => ({x,z});
 
 export class Outing {
+  ride?:ResidentRide;
   place: Place = EAST;
   phase: Phase = 'home';
   private day = -1;
@@ -29,11 +32,20 @@ export class Outing {
   private chair!: ReturnType<typeof seatFor>;
   private path: Point[] = [];
   private next = 0;
+  private parkedAt?:Rack;
   private speed = 0;
   private target = {x:0,z:0};
   private candidate = {x:0,y:0,z:0};
 
   constructor(private routes: ResidentRoutes, readonly index: number) {}
+
+  // 只在实际出门取车或停车离开时占用窄通道。吃饭、上课期间仍可用同一排的其他车位。
+  get parking() {
+    if (this.phase==='road' && this.next<2) return this.parkedAt;
+    if (this.phase==='pickup' || (this.phase==='through' && this.place!==OUTSIDE) ||
+        (this.phase==='emerge' && this.place===OUTSIDE)) return this.ride?.leg.from.rack;
+    return this.ride?.parking;
+  }
 
   get destination() { return this.visits[0]?.venue; }
   get lecture() { return !!this.visits[0]?.lecture; }
@@ -63,15 +75,30 @@ export class Outing {
   intent(now: number, r: Resident) {
     const day=Math.floor(now/24);
     if (day!==this.day) {
+      this.cancelRide();
       this.day=day;
       this.pending=schedule(this.routes,day,this.index,r.floor,r.pace);
     }
-    while (this.pending.length && this.pending[0].at<now-1) this.pending.shift();
+    while (this.pending.length && this.pending[0].at<now-1) {
+      this.cancelRide();
+      this.pending.shift();
+    }
+    const trip=this.pending[0];
+    if (trip?.byBike && now>=trip.at) {
+      trip.byBike=false;
+      this.ride=ResidentRide.book(this.routes,r,trip.visits);
+      if (this.ride) trip.at+=this.ride.delay;
+    }
     const left=(this.pending[0]?.at ?? Infinity)-now;
     if (left<=0) return 'leave';
     const hour=now-day*24;
     // 早班集中下楼时，留出窄梯给赶早课和早餐的同学。
-    return hour<7.6 || hour>22.7 || left<.52 ? 'wait' : 'visit';
+    return this.ride || hour<7.6 || hour>22.7 || left<.52 ? 'wait' : 'visit';
+  }
+
+  cancelRide() {
+    this.ride?.cancel();
+    this.ride=undefined;
   }
 
   depart() {
@@ -80,6 +107,7 @@ export class Outing {
   }
   private start(phase: Phase, path: Point[] = []) {
     this.phase=phase;
+    this.parkedAt=undefined;
     this.clock=this.next=0;
     this.path=path;
     if (!path.length) this.speed=0;
@@ -90,19 +118,25 @@ export class Outing {
   }
 
   // 同一门亭内只有一人。第一道门完全合上之后再换坐标系，第二道门从全闭开始。
-  private blocked(r: Resident, p: Point, all: Resident[], player?: DormPosition) {
+  private blocked(r: Resident, p: Point, all: Resident[], player?: PlayerPose) {
     for (let i=-1;i<all.length;i++) {
       const b=i<0?player:all[i];
       if (!b || b===r || (i>=0 && all[i].place!==r.place) || Math.abs(r.y-b.y)>1) continue;
       const gap=i<0?.51:.486;
-      if (Math.abs(p.x-b.x)>gap || Math.abs(p.z-b.z)>gap) continue;
-      const d=distance(p,b);
-      if (d<gap && d<distance(r,b)-1e-5) return true;
+      const bike=i<0 ? player?.bikeYaw : all[i].outing?.ride?.mounted ? all[i].yaw : undefined;
+      if (Math.abs(p.x-b.x)>1.2 || Math.abs(p.z-b.z)>1.2) continue;
+      if (bike!==undefined) {
+        const d=bodyGap(p,0,false,b,bike,true);
+        if (d<gap && d<bodyGap(r,0,false,b,bike,true)-1e-5) return true;
+      } else {
+        const d=distance(p,b);
+        if (d<gap && d<distance(r,b)-1e-5) return true;
+      }
     }
     return false;
   }
 
-  private pass(r: Resident, dt: number, all: Resident[], player?: DormPosition) {
+  private pass(r: Resident, dt: number, all: Resident[], player?: PlayerPose) {
     const g=this.gate, out=this.place===OUTSIDE, d=out?g.outer:g.inner;
     const arriving=this.phase==='through';
     const dir=this.phase==='emerge'?1:-1;
@@ -110,6 +144,14 @@ export class Outing {
     if (this.phase==='queue') {
       r.yaw=dampAngle(r.yaw,Math.atan2(-d.nx,-d.nz),9,dt);
       if (g.user===undefined) {
+        // 先让从门口横过的人走完窄道，再从另一侧开门。
+        if (all.some(q=>{
+          const a=q.outing;
+          if (a?.gate!==g || a.next>=2) return false;
+          return a.phase==='pickup' || (a.phase==='road' && !a.parkedAt && distance(q,g.outer)<2.12);
+        })) return;
+        const take=!out && this.ride?.leg.from.rack;
+        if (take && all.some(q=>q!==r && q.outing?.parking===take)) return;
         // 楼梯错峰时前一位可能还在门垫上等候。另一侧有位置才放行。
         const landing=atDoor(out?g.inner:g.outer,approach,-lane);
         if (all.some(q=>q.place===(out?g.venue:OUTSIDE) && Math.abs(q.y-landing.y)<.8 && distance(q,landing)<.68)) return;
@@ -150,6 +192,7 @@ export class Outing {
     }
     g.user=undefined;
     if (!out) this.enterBuilding(g);
+    else if (this.ride) this.start('pickup',this.ride.footpath(g,true,player));
     else this.start('road',this.routes.path(g.venue,this.destination).points);
   }
 
@@ -191,7 +234,7 @@ export class Outing {
     }
   }
 
-  private settle(r: Resident,dt: number,all: Resident[],player?: DormPosition) {
+  private settle(r: Resident,dt: number,all: Resident[],player?: PlayerPose) {
     const {x,z,yaw}=this.chair, meal=isDining(this.gate.venue);
     const sitting=this.phase==='sit', a=smooth(.04,1.02,this.clock);
     r.yaw=dampAngle(r.yaw,yaw,9,dt);
@@ -211,18 +254,38 @@ export class Outing {
     }
   }
 
-  private walk(r: Resident, dt: number, all: Resident[], player?: DormPosition): boolean {
+  private walk(r: Resident, dt: number, all: Resident[], player?: PlayerPose): boolean {
     const road=this.place===OUTSIDE;
     const goal=this.path[this.next], last=this.next===this.path.length-1;
     const remaining=distance(goal,r);
-    if (remaining<(last?.021:road?.27:.115)) {
+    const pickup=this.phase==='pickup';
+    const tolerance=pickup ? (last ? .001 : .085) : last ? .021 : road ? .27 : .115;
+    if (remaining<tolerance) {
       if (last) return true;
       this.next++;
       return this.walk(r,dt,all,player);
     }
-    const doorway=road || this.phase==='exit';
+    const doorway=this.phase==='road' || this.phase==='exit';
+    if (road && doorway && this.next===this.path.length-2 && remaining<1.04) {
+      // 车排出来的人和校道来的人在等候线汇合。给已经进入路口的人留出前进空间。
+      for (const q of all) {
+        const a=q.outing;
+        if (q===r || q.place!==OUTSIDE || a?.phase!=='road' || a.destination!==this.destination ||
+            a.next<a.path.length-2) continue;
+        const d=distance(q,goal);
+        if (d<1.04 && (a.next===a.path.length-1 || d<remaining || (d===remaining && q.id<r.id))) {
+          this.speed=0;
+          return false;
+        }
+      }
+    }
     if (last && doorway) {
       const g=road?this.routes.gates.get(this.destination)!:this.gate;
+      // 饭堂的出门路线会横过进门通道，在交叉口前等到门厅空出来。
+      if (!road && isDining(g.venue) && g.user!==undefined && r.x>g.inner.x+1.3) {
+        this.speed=0;
+        return false;
+      }
       // 门垫是单人通道。先到者通过后，下一位才越过等候线，排队者不能绕到门扇前。
       for (const q of all) {
         if (q===r || q.place!==this.place || !q.outing) continue;
@@ -240,7 +303,9 @@ export class Outing {
     target.x=goal.x; target.z=goal.z;
     if (road) {
       // 长边可能超过百米。错身后瞄准眼前的道路中线，避免贴着墙一直斜走到下个路口。
-      if (this.next && remaining>2.1) {
+      // 合流前的两人要瞄准同一个等候点，否则各自追逐中线的垂足会互相截停。
+      const merging=doorway && this.next>=this.path.length-2 && remaining<10;
+      if (this.next && remaining>2.1 && !merging) {
         const prev=this.path[this.next-1], dx=goal.x-prev.x, dz=goal.z-prev.z;
         const length=Math.hypot(dx,dz);
         if (length>2.1) {
@@ -255,24 +320,38 @@ export class Outing {
     const len=distance(target,r)||1;
     const ux=(target.x-r.x)/len, uz=(target.z-r.z)/len;
     let speed=r.pace*(road?1:.89), side=0;
+    let nearbyBike=false;
     if (last) speed=Math.min(speed,Math.sqrt(5*remaining));
     // 同向留出跟随距离，迎面时各向右侧绕开。另一扇门背后、另一层的人不参与。
     for (let i=-1;i<all.length;i++) {
       const other=i<0?undefined:all[i], b=other ?? player;
       if (!b || b===r || (other && other.place!==this.place) || Math.abs(b.y-r.y)>1) continue;
-      const dx=b.x-r.x, dz=b.z-r.z;
-      if (Math.abs(dx)>1.86 || Math.abs(dz)>1.86) continue;
+      let dx=b.x-r.x, dz=b.z-r.z;
+      if (Math.abs(dx)>2.52 || Math.abs(dz)>2.52) continue;
+      const bike=other ? other.outing?.ride?.mounted ? other.yaw : undefined : player?.bikeYaw;
+      if (bike!==undefined) {
+        if (road && this.phase==='road' && !this.parkedAt && this.next<this.path.length-2 &&
+            remaining<1.72 && distance(goal,b)<1.36) {
+          // 路口的中间点被车占着时沿下一条边绕过，不和车头争同一点。
+          this.next++;
+          return false;
+        }
+        nearbyBike=true;
+        // 以最近的轮轴为避让点，行人走到车头前时也能提前侧身。
+        const sx=Math.sin(bike), sz=Math.cos(bike), t=clamp(-sx*dx-sz*dz,-.65,.65);
+        dx+=sx*t; dz+=sz*t;
+      }
       if (last && remaining<.28 && distance(b,goal)>.532) continue;
       const queue=doorway && this.next>=this.path.length-2 &&
         other?.outing?.phase===this.phase && other.outing.destination===this.destination;
-      if (queue && last) continue;
+      if (queue && (last || remaining<distance(b,goal))) continue;
       const ahead=dx*ux+dz*uz, across=dz*ux-dx*uz;
       if (ahead<0 || ahead>1.86 || Math.abs(across)>.72) continue;
       if (!last && remaining<(other?.57:1) && distance(b,goal)<.55 && !queue) {
         this.next++;
         return false;
       }
-      const follow=queue || (other && other.speed>.22 && Math.cos(other.yaw-r.yaw)>.76);
+      const follow=queue || (bike===undefined && other && other.speed>.22 && Math.cos(other.yaw-r.yaw)>.76);
       if (!follow && (!last || distance(b,goal)>.5)) {
         const sign=across<-.093?1:-1;
         side+=sign*smooth(1.86,.56,ahead)*smooth(.72,.18,Math.abs(across));
@@ -289,6 +368,10 @@ export class Outing {
     p.z=r.z+uz*step+ux*shift;
     p.y=r.y;
     if (road) {
+      if (nearbyBike) {
+        for (const q of all) if (q.place===OUTSIDE && q.outing?.ride?.mounted &&
+            Math.abs(q.y-r.y)<1 && distance(q,p)<1.2) pushBody(p,undefined,q,q.yaw,.5);
+      }
       this.routes.rows.avoid(p,false);
       const c=this.routes.campus;
       c.collider.resolve(p,r.y,.26);
@@ -302,12 +385,28 @@ export class Outing {
     return false;
   }
 
-  step(r: Resident, dt: number, now: number, all: Resident[], player?: DormPosition) {
+  step(r: Resident, dt: number, now: number, all: Resident[], player?: PlayerPose) {
     this.clock+=dt;
     switch(this.phase) {
       case 'queue': case 'through': case 'emerge':
         this.pass(r,dt,all,player);
         break;
+      case 'pickup':
+        if (this.walk(r,dt,all,player)) {
+          this.ride!.begin(r);
+          this.start('cycle');
+        }
+        break;
+      case 'cycle': {
+        const ride=this.ride!;
+        if (ride.step(r,dt,all,player)) {
+          this.start('road',ride.footpath(this.routes.gates.get(this.destination)!,false));
+          this.parkedAt=ride.leg.to.rack;
+          ride.parked();
+          if (this.destination===EAST) this.ride=undefined;
+        }
+        break;
+      }
       case 'road':
         if (this.walk(r,dt,all,player)) this.queue(this.destination);
         break;
@@ -338,7 +437,7 @@ export class Outing {
         break;
       case 'drop':
         r.yaw=dampAngle(r.yaw,Math.PI/2,7,dt);
-        if (this.clock>1.68) this.start('exit',[point(11.1,7.48),point(4.48,7.57),atDoor(this.gate.inner,approach,lane)]);
+        if (this.clock>1.68) this.start('exit',[point(11.1,7.48),point(5.66,7.57),atDoor(this.gate.inner,approach,lane)]);
         break;
       case 'exit':
         if (this.walk(r,dt,all,player)) {
