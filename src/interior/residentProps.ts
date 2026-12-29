@@ -3,7 +3,8 @@ import { B } from '../actors/figure';
 import type { Human } from '../actors/humanoid';
 import { ColoredMesher } from '../world/geo';
 import { lerp, makeRng } from '../util/math';
-import { mound, sheet } from './furniture';
+import { helping, rice } from './dishes';
+import { sheet } from './furniture';
 import type { Outing } from './outing';
 
 /** 餐盘、饭菜、勺子、笔和摊开的笔记本。住户、玩家和就座的同学用同一套造型。 */
@@ -18,12 +19,10 @@ export function tableware() {
   tray.box(.13,-.012,.019,.033,.14,.009);
   // 米饭、炒青菜、红烧肉、番茄炒蛋，各占一格
   const rng=makeRng(23);
-  mound(food,-.131,0,.02,.066,.05,[0xf6f0e2,0xfffaf0,0xece4d2],rng,.1,16);
-  mound(food,0,0,.02,.047,.03,[0x4f7f36,0x6b9545,0x3b672b,0x8fae62],rng,.3);
-  mound(food,.001,-.078,.02,.04,.026,[0x4f7f36,0x7fa04f,0xc9742f],rng,.34);
-  mound(food,.001,.078,.02,.04,.026,[0x5d8a3c,0x3b672b,0x9dbb70],rng,.34);
-  mound(food,.131,.062,.02,.056,.034,[0x7a3018,0x93411f,0x5f2412,0xb0592c],rng,.26);
-  mound(food,.131,-.078,.02,.052,.03,[0xe3b24a,0xf0c869,0xc4472a,0xd9973a],rng,.3);
+  rice(food,-.131,0,.02,.066,.047,rng);
+  helping(food,0,0,0,.022,.088,.215,rng);
+  helping(food,1,.131,.062,.022,.112,.115,rng);
+  helping(food,2,.131,-.078,.022,.112,.1,rng);
   const spoon=new ColoredMesher(), pen=new ColoredMesher();
   spoon.color(steel).rod([-.014,.022,-.014],[.012,-.123,.001],.005);
   // 勺头前端略尖，中间凹下去

@@ -1,18 +1,18 @@
-// 饭堂的陈设：档口、保温菜盆、防护玻璃、后厨墙、餐桌上的筷筒和纸巾。座位和取餐位置由 Room 决定。
+// 饭堂的陈设：档口、保温菜盆、煮面炉、烧腊橱窗、砂锅蒸笼、后厨墙、餐桌上的筷筒和纸巾。座位和取餐位置由 Room 决定。
 import { ColoredMesher } from '../world/geo';
-import { makeRng } from '../util/math';
-import { heap, mound, slab } from './furniture';
+import { makeRng, type Rng } from '../util/math';
+import { bird, charSiu, claypot, crispyPork, dish, dishCount, noodleTop, steamer } from './dishes';
+import { slab } from './furniture';
 
-const FOODS: [number[], number][] = [
-  [[0x9c3a1e, 0xb5492a, 0x7d2c18, 0xc4683a], .05], [[0xd9a53c, 0xe6bb58, 0xc98a2c, 0xc94a2e], .045], [[0x4e7f35, 0x638f3f, 0x3c682c, 0x86a85a], .055],
-  [[0xe9dfc6, 0xf3ecd9, 0xddd0b2], .06], [[0x6b3520, 0x7f452a, 0x54281a, 0x93603a], .045], [[0xc7662e, 0xd98343, 0xa84f22, 0x5d8238], .05], [[0xcfc3a2, 0xb8ab84, 0x86a05a], .045],
-];
+/** 各档口的菜盆数。粉面档、烧腊档和风味档右侧让给煮面炉、烧腊橱窗和砂锅蒸笼 */
+export const PANS = [3, 3, 6, 3];
+export const dishAt = (stall: number, pan: number) => (stall * 2 + pan) % dishCount;
 export interface Stall { x: number; z: number; L: number; accent: number }
 
 export function serveStalls(stalls: Stall[], H: number, back: number) {
-  const body = new ColoredMesher(), steel = new ColoredMesher(), glass = new ColoredMesher(), r = makeRng(61);
-  for (const { x, z, L, accent } of stalls) {
-    const front = z + .4;
+  const body = new ColoredMesher(), steel = new ColoredMesher(), glass = new ColoredMesher(), food = new ColoredMesher(), wood = new ColoredMesher(), steam: { x: number; y: number; z: number; w: number }[] = [], r = makeRng(61);
+  for (const [stall, { x, z, L, accent }] of stalls.entries()) {
+    const front = z + .4, pans = PANS[stall % 4], end = pans < 6 ? x - 2 + pans * .8 - .4 : x + L / 2;
     // 台体：踢脚内收、不锈钢面板分缝、一条主色
     body.color(0x3b3f43).box(x, z, 0, .1, L - .06, .68);
     steel.color(0xc3c8cb).box(x, z, .1, .9, L, .8);
@@ -20,15 +20,14 @@ export function serveStalls(stalls: Stall[], H: number, back: number) {
     body.color(accent).box(x, front + .006, .5, .74, L - .01, .012); body.color(0xf1ece0).box(x, front + .007, .47, .497, L - .01, .012);
     // 台面在菜盆四周留边
     steel.color(0xd7dbdd).box(x, z + .36, .9, .955, L + .04, .24); steel.box(x, z - .4, .9, .955, L + .04, .16);
-    for (let t = 0; t <= 6; t++) steel.box(x - 2.4 + t * .8, z - .04, .9, .955, t % 6 ? .13 : .24, .56);
-    for (let t = 0; t < 6; t++) {
-      const px = x - 2 + t * .8, [cols, h] = FOODS[Math.floor(r() * FOODS.length)];
+    for (let t = 0; t <= pans; t++) steel.box(x - 2.4 + t * .8, z - .04, .9, .955, t % 6 ? .13 : .24, .56);
+    if (pans < 6) steel.box((end + x + L / 2 + .02) / 2, z - .04, .9, .955, x + L / 2 + .02 - end, .56);
+    for (let t = 0; t < pans; t++) {
+      const px = x - 2 + t * .8;
       steel.color(0xeef0f1);
       for (const s of [-1, 1]) { steel.box(px + s * .33, z - .04, .952, .966, .022, .58); steel.box(px, z - .04 + s * .28, .952, .966, .66, .022); }
       body.color(0x6f767a).box(px, z - .04, .86, .872, .66, .56);
-      heap(body, px, z - .04, .63, .53, .92, h, cols, r, 13, 10);
-      // 面上散着大小不一的肉块和菜叶
-      for (let q = 0; q < 17; q++) mound(body, px + (r() - .5) * .52, z - .04 + (r() - .5) * .42, .915 + h * .8, .024 + r() * .022, .014 + r() * .016, [cols[q % cols.length], cols[(q + 1) % cols.length]], r, .55, 6, 2);
+      dish(food, dishAt(stall, t), px, z - .04, .63, .53, .905, r); if (t % 2 === 0) steam.push({ x: px, y: .97, z: z - .06, w: .42 });
       // 勺子搁在盆沿
       const s = t % 2 ? 1 : -1;
       steel.color(0xdfe3e5).rod([px + s * .12, .945, z - .02], [px + s * .2, 1.07, z - .4], .007, 6); steel.rod([px + s * .12, .93, z - .02], [px + s * .12, .955, z - .02], .034, 10, .046);
@@ -38,14 +37,15 @@ export function serveStalls(stalls: Stall[], H: number, back: number) {
     for (const d of [.1, .17, .24]) steel.rod([x - L / 2 + .05, .845, front + d], [x + L / 2 - .05, .845, front + d], .011, 8);
     for (let i = 0; i < 4; i++) { const u = x - L / 2 + .3 + i * (L - .6) / 3; steel.box(u, front + .13, .805, .835, .025, .27); }
     // 防护玻璃与上层搁板，立柱落在台面上
-    const zf = z + .4, zb = z + .1, top = 1.44;
-    for (let i = 0; i <= 3; i++) { const u = x - L / 2 + .06 + i * (L - .12) / 3; steel.color(0xc9ced1).rod([u, .955, zf], [u, top, zf], .012, 8); steel.rod([u, top, zf], [u, top, zb], .01, 8); }
-    steel.rod([x - L / 2 + .06, top, zf], [x + L / 2 - .06, top, zf], .011, 8);
-    glass.color(0xffffff).box(x, zf - .005, 1.0, top - .02, L - .14, .008); glass.box(x, (zf + zb) / 2, top + .008, top + .016, L - .1, .34, 0, 1, true);
+    const zf = z + .4, zb = z + .1, top = 1.44, g0 = x - L / 2 + .06, g1 = pans < 6 ? end - .02 : x + L / 2 - .06, gl = g1 - g0, gn = pans < 6 ? 2 : 3;
+    for (let i = 0; i <= gn; i++) { const u = g0 + i * gl / gn; steel.color(0xc9ced1).rod([u, .955, zf], [u, top, zf], .012, 8); steel.rod([u, top, zf], [u, top, zb], .01, 8); }
+    steel.rod([g0, top, zf], [g1, top, zf], .011, 8);
+    glass.color(0xffffff).box((g0 + g1) / 2, zf - .005, 1.0, top - .02, gl - .02, .008); glass.box((g0 + g1) / 2, (zf + zb) / 2, top + .008, top + .016, gl + .02, .34, 0, 1, true);
+    if (stall % 4 === 0) boiler(steel, body, food, steam, x + 1.1, z - .02, r); else if (stall % 4 === 1) roast(steel, body, food, glass, wood, x + 1.1, z, r); else if (stall % 4 === 3) clayAndBamboo(steel, body, food, wood, steam, x + 1.1, z - .02, r);
     // 刷卡机
     body.color(0x24272b).box(x + L / 2 - .3, z + .38, .955, 1.0, .13, .16); body.box(x + L / 2 - .3, z + .36, 1.0, 1.13, .15, .035); body.color(0x7fd0b4).box(x + L / 2 - .3, z + .379, 1.03, 1.1, .11, .003);
     // 灯箱下的保温灯
-    for (const d of [-1.6, 0, 1.6]) { steel.color(0x74797d).rod([x + d, 2.55, z - .05], [x + d, 2.06, z - .05], .006, 6); steel.color(0xb0774a).rod([x + d, 1.95, z - .05], [x + d, 2.07, z - .05], .11, 16, .03); body.color(0xfff1cf).disc(x + d, z - .05, .001, 1.95, 1, 6); }
+    for (const d of pans < 6 ? [-1.6, -.4] : [-1.6, 0, 1.6]) { steel.color(0x74797d).rod([x + d, 2.55, z - .05], [x + d, 2.06, z - .05], .006, 6); steel.color(0xb0774a).rod([x + d, 1.95, z - .05], [x + d, 2.07, z - .05], .11, 16, .03); body.color(0xfff1cf).disc(x + d, z - .05, .001, 1.95, 1, 6); }
     // 后厨：置物架、碗碟、锅、调料
     const w = back + .16;
     for (const y of [1.42, 1.0]) {
@@ -65,7 +65,40 @@ export function serveStalls(stalls: Stall[], H: number, back: number) {
   // 档口之间的隔墙，连同招牌上方的吊墙，把后厨与餐厅分开
   const xs = [...stalls.slice(1).map((s, i) => (s.x + stalls[i].x) / 2), stalls[0].x - 2.95, stalls[stalls.length - 1].x + 2.95], z = stalls[0].z;
   for (const x of xs) { body.color(0xeae5d8).box(x, (back + z - .1) / 2, 0, H, .26, z - .1 - back); body.color(0xb9b2a2).box(x, z - .09, 0, 2.55, .28, .02); }
-  return { body: body.build(), steel: steel.build(), glass: glass.build() };
+  return { geo: { body: body.build(), steel: steel.build(), glass: glass.build(), food: food.build(), wood: wood.build() }, steam };
+}
+type M = ColoredMesher; type Puffs = { x: number; y: number; z: number; w: number }[];
+/** 煮面炉：两口沸水、长柄笊篱、一锅汤底，旁边备着碗和面饼 */
+function boiler(steel: M, body: M, food: M, steam: Puffs, x: number, z: number, r: Rng) {
+  steel.color(0xc9ced1).box(x - .28, z, .955, 1.16, .92, .5); steel.color(0xdde1e3).box(x - .28, z, 1.16, 1.175, .95, .53, 0, 1, true);
+  for (const s of [-1, 1]) {
+    const u = x - .28 + s * .22; steel.color(0xeef1f2).rod([u, 1.172, z + .02], [u, 1.185, z + .02], .185, 22); body.color(0x8f9a94).disc(u, z + .02, .172, 1.187, 1, 22); body.color(0x2b2f32).rod([u, 1.05, z + .25], [u, 1.05, z + .275], .024, 12); body.color(0x4a5054).rod([u, 1.05, z + .275], [u, 1.05, z + .2765], .024, 12, .001); body.color(0xe8e4da).box(u, z + .278, 1.05, 1.07, .004, .003);
+    for (const q of [-1, 1]) { const a = u + q * .075; steel.color(0xb4bbbf).rod([a, 1.15, z + .02], [a, 1.225, z + .02], .058, 12, .066); food.color(0xeed9a2).disc(a, z + .02, .056, 1.2, 1, 12); for (let i = 0; i < 5; i++) { const t = r() * 6.3; food.color(0xf5e6b8).rod([a + Math.cos(t) * .04, 1.202, z + .02 + Math.sin(t) * .04], [a + Math.cos(t + 2) * .035, 1.208, z + .02 + Math.sin(t + 2) * .035], .004, 4); } steel.color(0xd7dcde).rod([a, 1.225, z - .04], [a, 1.4, z - .33], .006, 6); body.color(0x6b4528).rod([a, 1.36, z - .264], [a, 1.43, z - .38], .012, 7); }
+    steam.push({ x: u, y: 1.2, z: z + .02, w: .5 });
+  }
+  const p = x + .42; steel.color(0xbfc6ca).rod([p, .955, z - .04], [p, 1.3, z - .04], .17, 24); steel.color(0x8f979c).rod([p, 1.29, z - .04], [p, 1.31, z - .04], .178, 24); steel.disc(p, z - .04, .178, 1.31, 1, 24); food.color(0xd6b56e).disc(p, z - .04, .158, 1.3115, 1, 20); steel.color(0xe3e7e9).rod([p + .05, 1.3, z], [p + .16, 1.56, z + .1], .008, 7); steam.push({ x: p, y: 1.31, z: z - .04, w: .42 });
+  // 出好的一碗粉放在台沿
+  const b = x + .82; body.color(0xf4f1ea).rod([b, .957, z + .22], [b, 1.02, z + .22], .055, 18, .1); body.color(0x3d6f9a).rod([b, 1.012, z + .22], [b, 1.02, z + .22], .0995, 18, .102); food.color(0xb4662c).disc(b, z + .22, .093, 1.012, 1, 18); noodleTop(food, b, z + .22, 1.014, r);
+  for (let i = 0; i < 9; i++) body.color(i % 2 ? 0xf4f1ea : 0xe3ded2).rod([b, .955 + i * .022, z - .12], [b, .995 + i * .022, z - .12], .058, 16, .098);
+}
+/** 烧腊橱窗：钩上挂着烧鸭、白切鸡、叉烧和烧肉，下面是砧板 */
+function roast(steel: M, body: M, food: M, glass: M, wood: M, x: number, z: number, r: Rng) {
+  const w = 1.9, y0 = .955, y1 = 1.96, zf = z + .36, zb = z - .26, zm = z + .06;
+  for (const s of [-1, 1]) for (const q of [zf, zb]) steel.color(0xd3d8da).box(x + s * w / 2, q, y0, y1, .028, .028);
+  steel.color(0xd9dddf).box(x, (zf + zb) / 2, y1, y1 + .07, w + .04, zf - zb + .04, 0, 1, true); steel.box(x, zf, y0, y0 + .03, w, .028); body.color(0xffe2ad).box(x, zf - .06, y1 - .014, y1 - .002, w - .1, .03, 0, 1, true);
+  glass.color(0xffffff).box(x, zf, y0 + .03, y1, w - .03, .006); for (const s of [-1, 1]) glass.box(x + s * w / 2, (zf + zb) / 2, y0, y1, .006, zf - zb - .03);
+  steel.color(0xe6eaec).rod([x - w / 2, y1 - .075, zm], [x + w / 2, y1 - .075, zm], .011, 9);
+  const hang = (u: number, drop = .06) => { steel.color(0xdfe3e5).rod([u, y1 - .064, zm], [u, y1 - .075 - drop, zm], .0035, 5); return y1 - .075 - drop; };
+  [-.8, -.58, -.36].forEach((d, i) => bird(food, x + d, zm, hang(x + d), i % 2 ? 0xc9772c : 0xb8621f, 0x743410, r)); [-.12, .1].forEach(d => bird(food, x + d, zm, hang(x + d), 0xecca7c, 0xd4a24e, r));
+  for (let i = 0; i < 5; i++) { const u = x + .28 + i * .078; charSiu(food, u, zm, hang(u, .04), r); } for (const d of [.73, .87]) { const u = x + d - .02; if (d < .8) crispyPork(food, u + .04, zm, hang(u + .04, .04), r); }
+  wood.color(0xb98a55).rod([x - .45, y0, zm], [x - .45, y0 + .07, zm], .19, 26); wood.color(0xd0a670).disc(x - .45, zm, .19, y0 + .0705, 1, 26); steel.color(0xcdd3d6).box(x - .4, zm + .02, y0 + .071, y0 + .078, .2, .1, .5); body.color(0x2a2320).box(x - .29, zm - .045, y0 + .071, y0 + .092, .11, .026, .5);
+  for (let i = 0; i < 9; i++) food.color(i % 2 ? 0xb8621f : 0x8a4416).box(x - .54 + (i % 5) * .028, zm - .05 + Math.floor(i / 5) * .05, y0 + .071, y0 + .092, .02, .07, .15);
+  steel.color(0xe4e8ea).box(x + .4, zm + .02, y0, y0 + .012, .8, .34); for (let k = 0; k < 3; k++) for (let i = 0; i < 9; i++) food.color(k === 1 ? i % 2 ? 0xe9c677 : 0xf3e0b0 : i % 2 ? 0xb5411f : 0x943015).box(x + .13 + k * .27 + (i % 5) * .03 - .06, zm - .04 + Math.floor(i / 5) * .09, y0 + .012, y0 + .034, .022, .08, .12);
+}
+/** 砂锅与蒸笼 */
+function clayAndBamboo(steel: M, body: M, food: M, wood: M, steam: Puffs, x: number, z: number, r: Rng) {
+  steel.color(0x4a5054).box(x - .42, z, .955, 1.03, .98, .54); for (let i = 0; i < 6; i++) { const u = x - .74 + (i % 3) * .32, v = z + (i < 3 ? .13 : -.13); body.color(0x1f2224).rod([u, 1.03, v], [u, 1.045, v], .1, 14); claypot(body, food, u, v, 1.045, r); if (i % 2 === 0) steam.push({ x: u, y: 1.11, z: v, w: .3 }); }
+  steamer(wood, food, x + .32, z, .957, 3, true, r); steamer(wood, food, x + .7, z, .957, 5, false, r); steam.push({ x: x + .32, y: 1.2, z, w: .42 }, { x: x + .7, y: 1.42, z, w: .34 });
 }
 
 /** 餐桌：圆角台面、钢脚，中间放筷筒、纸巾和辣椒罐 */

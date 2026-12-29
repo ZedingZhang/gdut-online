@@ -19,7 +19,13 @@ import { acoustic, cleaning, deskAndStool, doorTrim, drapes, sashes, wallLines }
 import { worn } from './wear';
 import { CANTEENS } from '../game/data';
 import { diningTables, serveStalls } from './canteenView';
-import { greenery, readingTable, serviceDesk, stacks, wallCase } from './libraryView';
+import { canteenHall } from './canteenHall';
+import type { Hall } from './fit';
+import { Gloss } from './gloss';
+import { canteenArt, HALL_ART, libraryArt } from './hallArt';
+import { doubleDoor, libraryHall } from './libraryHall';
+import { readingTable, serviceDesk, stacks, wallCase } from './libraryView';
+import { steam } from './steam';
 import { plasticChair, slab, woodChair } from './furniture';
 import { ceilingPanel, menuBoard, poster, wallTile } from './roomart';
 import { bulletin, chalkGround, classMural, hallMural, ledClock, notices, slide } from './classart';
@@ -109,8 +115,8 @@ export class Room implements Space {
   private blob(x: number, z: number, sx: number, sz: number, y = 0) { this.blobs.push(new THREE.Matrix4().makeScale(sx, 1, sz).setPosition(x, y + 0.012, z)); }
 
   /** 四面墙 + 地板 + 天花 + 一侧整排窗。x 从 -W/2 到 W/2，z 从 -D/2 到 D/2；窗在 -x 一侧 */
-  private shell(W: number, D: number, floor: { tex: T.Pbr; s: number; col: number }, wall: number, skirt: number, win: { y0: number; y1: number; n: number; frame?: number; blind?: number } | null, wallTop = wall) {
-    const H = this.H, k = this.kit, hw = W / 2, hd = D / 2, f = new Mesher(); f.flat([Float32Array.of(-hw, -hd, hw, -hd, hw, hd, -hw, hd)], 0, floor.s); const fm = new THREE.Mesh(f.build(), new THREE.MeshStandardMaterial({ map: floor.tex.map, normalMap: floor.tex.normalMap, color: floor.col, roughness: 0.34 })); fm.receiveShadow = true; this.scene.add(fm);
+  private shell(W: number, D: number, floor: { tex: T.Pbr; s: number; col: number; gloss?: Gloss }, wall: number, skirt: number, win: { y0: number; y1: number; n: number; frame?: number; blind?: number } | null, wallTop = wall) {
+    const H = this.H, k = this.kit, hw = W / 2, hd = D / 2, f = new Mesher(); f.flat([Float32Array.of(-hw, -hd, hw, -hd, hw, hd, -hw, hd)], 0, floor.s); const mat = new THREE.MeshStandardMaterial({ map: floor.tex.map, normalMap: floor.tex.normalMap, color: floor.col, roughness: 0.34 }), fm = new THREE.Mesh(f.build(), floor.gloss?.apply(mat, 'floor', floor.s / 4) ?? mat); fm.receiveShadow = true; this.scene.add(fm);
     const panel = (a: number[], b: number[], n: number[], y0: number, y1: number, c: number) => k.quad([a[0], y0, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]], [a[0], y1, a[1]], n, c), side = (a: number[], b: number[], n: number[]) => { panel(a, b, n, 0, 1.1, skirt); panel(a, b, n, 1.1, H, wallTop); };
     side([-hw, -hd], [hw, -hd], [0, 0, 1]);
     // 开真实门洞，保留整圈碰撞供玩家按 E 进出，住户则由门厅驱动穿过。
@@ -146,6 +152,23 @@ export class Room implements Space {
   private light(x: number, z: number, sx: number, sz: number, y = this.H - 0.02) {
     this.lightPanels.box(x,z,y-.025,y+.025,sx,sz,0,1,true);
   }
+  /** 嵌在吊顶里的格栅灯：白色边框压住灯板，中间一道隔条 */
+  private troffer(x: number, z: number, sx: number, sz: number) {
+    const k = this.kit, h = this.H, long = sx > sz; this.light(x, z, sx, sz, h - .012);
+    for (const s of [-1, 1]) { k.box(x + s * (sx / 2 + .02), z, h - .055, h, .04, sz + .08, 0xe4e5e1); k.box(x, z + s * (sz / 2 + .02), h - .055, h, sx, .04, 0xe4e5e1); }
+    if (long) k.box(x, z, h - .048, h - .03, sx, .016, 0xd9dad6); else k.box(x, z, h - .048, h - .03, .016, sz, 0xd9dad6);
+  }
+  private gloss?: Gloss; private puffs?: ReturnType<typeof steam>;
+  /** 并入大厅陈设：各材质一次绘制，登记碰撞、接触阴影和热气 */
+  private furnish(h: Hall, M: ReturnType<Room['surfaces']>, art: (g: CanvasRenderingContext2D) => void, cloth = false) {
+    this.add(h.paint.build(), worn(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .6 }), 'paint')); this.add(h.wood.build(), M.wood); this.add(h.steel.build(), M.steel); this.add(h.glass.build(), M.glass, false); this.add(h.food.build(), M.food);
+    if (cloth) this.add(h.cloth.build(), worn(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .95 }), 'cloth'));
+    const t = canvasTex(HALL_ART, HALL_ART, art); this.add(h.print.build(), new THREE.MeshStandardMaterial({ map: t, roughness: .55, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: .16 }), false);
+    const p = this.lightPanels, o = p.count; p.pos.push(...h.glow.pos); p.nor.push(...h.glow.nor); p.uv.push(...h.glow.uv); for (const i of h.glow.idx) p.idx.push(o + i);
+    // 顶到天花的柱子连镜头一起挡住，矮家具只挡人
+    for (const s of h.solids) if (s.y1 > this.H) this.collider.addRing(Float32Array.of(s.x - s.sx / 2, s.z - s.sz / 2, s.x + s.sx / 2, s.z - s.sz / 2, s.x + s.sx / 2, s.z + s.sz / 2, s.x - s.sx / 2, s.z + s.sz / 2), 0, this.H + 1); else this.kit.solid(s.x, s.z, s.sx, s.sz, s.y1);
+    for (const b of h.blobs) this.blob(b.x, b.z, b.sx + .3, b.sz + .3);
+  }
   private fan(x: number, z: number, col = 0xe9ecee, drop = 0.48) { const g = new THREE.Group(), m = new THREE.MeshStandardMaterial({ color: col, roughness: 0.4 }); g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.14, 14), m)); for (let i = 0; i < 3; i++) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.012, 0.13).translate(0.4, 0, 0), m); b.rotation.y = (i * Math.PI * 2) / 3; b.rotation.x = 0.1; g.add(b); } const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, drop, 6), m); rod.position.set(x, this.H - drop / 2, z); this.scene.add(rod); g.position.set(x, this.H - drop, z); this.fans.push(g); this.scene.add(g); }
   /** 挂在横梁上的摇头扇 */
   private wallFan(x: number, y: number, z: number, turn: number) {
@@ -158,7 +181,6 @@ export class Room implements Space {
   private doorAt(x: number, z: number, axis: 'x' | 'z', inward: number, label = '离开', col = 0x7a4a2c) {
     const k = this.kit;
     if (!this.passage && axis === 'x') { k.box(x, z, 0, 2.2, 0.1, 1.3, col); doorTrim(k, x + inward * .05, z, 0, inward, col, 0x565b5e); }
-    else if (!this.passage) { k.box(x, z, 0, 2.2, 1.3, 0.1, 0x7a4a2c); k.box(x + 0.4, z + inward * 0.06, 0.95, 1.05, 0.14, 0.06, 0xd0d3d6); }
     const px = axis === 'x' ? x + inward * 0.75 : x, pz = axis === 'z' ? z + inward * 0.75 : z; this.spots.push({ x: px, z: pz, r: 1.1, label, act: 'exit' }); this.spawn = { x: axis === 'x' ? x + inward * 2.5 : x, z: axis === 'z' ? z + inward * 2.5 : z, yaw: axis === 'x' ? (inward * Math.PI) / 2 : inward > 0 ? 0 : Math.PI }; }
 
   // ---------------------------------------------------------------- 教室
@@ -253,7 +275,8 @@ export class Room implements Space {
   private add(g: THREE.BufferGeometry, m: THREE.Material, cast = true) { const q = new THREE.Mesh(g, m); q.castShadow = cast; q.receiveShadow = true; this.scene.add(q); return q; }
   private surfaces() {
     const std = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial({ vertexColors: true, ...o });
-    return { wood: std({ map: grainTex(.62), roughness: .46 }), paint: std({ roughness: .62 }), steel: std({ roughness: .36, metalness: .32 }),
+    const steel = std({ roughness: .36, metalness: .32 });
+    return { wood: std({ map: grainTex(.62), roughness: .46 }), paint: std({ roughness: .62 }), steel: this.gloss?.apply(steel, 'steel') ?? steel, food: std({ roughness: .34 }),
       glass: std({ transparent: true, opacity: .15, roughness: .06, depthWrite: false }) };
   }
   /** 每个座位一把椅子，按座位的位置和朝向摆 */
@@ -284,8 +307,8 @@ export class Room implements Space {
 
   // ---------------------------------------------------------------- 图书馆
   private library() {
-    const W = 24, D = 20, k = this.kit, r = this.r, M = this.surfaces();
-    this.shell(W, D, { tex: T.tileTex(), s: 3.2, col: 0xd9c9b2 }, 0xf2efe8, 0xd9c6a8, { y0: .5, y1: this.H - .5, n: 7, frame: 0x4b5054, blind: 0xe2dccd });
+    const W = 24, D = 20, k = this.kit, r = this.r; this.gloss = new Gloss({ W, D, H: this.H, px: 6, ox: 3, sx: .15, pz: 5, oz: 2.5, sz: 1.3, win: { y0: .5, y1: this.H - .5, n: 7 } }); const M = this.surfaces();
+    this.shell(W, D, { tex: T.tileTex(), s: 3.2, col: 0xd9c9b2, gloss: this.gloss }, 0xf2efe8, 0xd9c6a8, { y0: .5, y1: this.H - .5, n: 7, frame: 0x4b5054, blind: 0xe2dccd });
     const at = Array.from({ length: 6 }, (_, i) => ({ x: 6.6, z: -D / 2 + 1.8 + i * 2.15, L: 8 })), { wood, vol, steel } = stacks(at, r), glass = new ColoredMesher();
     at.forEach(({ x, z, L }, i) => {
       this.collider.addRing(Float32Array.of(x - L / 2, z - 0.33, x + L / 2, z - 0.33, x + L / 2, z + 0.33, x - L / 2, z + 0.33), 0, 2.2); this.blob(x, z, L + 0.8, 1.6);
@@ -300,16 +323,16 @@ export class Room implements Space {
     }
     this.chairs(woodChair(), M.wood);
     serviceDesk(wood, steel, vol, 6.8, 7.2, r); k.solid(6.8, 7.2, 5.2, 0.85, 1.2); this.blob(6.8, 7.2, 6, 1.8); this.staff.push({ x: 6.8, z: 8.2, rot: Math.PI }); this.spots.push({ x: 6.8, z: 6.2, r: 1.4, label: '和图书管理员说话', act: 'librarian' });
-    const green: [number, number, number][] = [[-11.35, 9.3, 1.25], [1.7, 9.35, 1.05], [11.4, 5.1, 1.15]]; greenery(vol, green, r); for (const [x, z] of green) { k.solid(x, z, .4, .4, .9); this.blob(x, z, .9, .9); }
-    for (let i = 0; i < 4; i++) for (const x of [-8.5, -3.2, 3, 8.5]) this.light(x, -7.5 + i * 5, 0.3, 2.6);
-    this.panelCeiling(W, D, [[-5.85, -5], [-5.85, 3], [5.8, -5], [5.8, 3]]);
+    const hall = libraryHall(W, D, this.H, this.seats); hall.put(-2, D / 2, Math.PI, p => doubleDoor(p)); this.furnish(hall, M, libraryArt, true);
+    for (let i = 0; i < 4; i++) for (const x of [-9, -3, 3, 9]) this.troffer(x, -7.5 + i * 5, 0.3, 2.6);
+    this.panelCeiling(W, D, [[-4.5, -6.4], [-4.5, 0], [4.8, -6.4], [4.8, 0], [4.8, 7]]);
     this.add(wood.build(), M.wood); this.add(vol.build(), M.paint); this.add(steel.build(), M.steel); this.add(glass.build(), M.glass, false);
     // 走道一侧的踢脚线和木压条
     k.box(0, D / 2 - .01, 1.08, 1.12, W, .02, 0xb08a5c); k.box(W / 2 - .01, 0, 1.08, 1.12, .02, D, 0xb08a5c); k.box(W / 2 - .008, 0, 0, .1, .016, D, 0x7d6a52); k.box(0, D / 2 - .008, 0, .1, W, .016, 0x7d6a52);
-    this.posters([[-9.4, D / 2, 4], [-7.9, D / 2, 5], [-6.4, D / 2, 7], [W / 2, 3.4, 6, true]], 1.95);
-    this.sign(canvasTex(1024, 160, (g) => { g.fillStyle = '#16202e'; g.fillRect(0, 0, 1024, 160); g.fillStyle = '#f3efe6'; g.font = `bold 72px ${T.FONT}`; g.textAlign = 'center'; g.fillText('图 书 馆 · 三 楼 阅 览 区', 512, 104); }), 6.8, 2.9, D / 2 - 0.04, 5.4, 0.85, Math.PI, 0.12);
-    this.wallClock(-2, 2.72, D / 2);
-    this.sign(canvasTex(1536, 160, (g) => { g.fillStyle = '#f2efe8'; g.fillRect(0, 0, 1536, 160); g.fillStyle = '#7a5636'; g.font = `600 104px "KaiTi","STKaiti",${T.FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; ['博 学', '审 问', '慎 思', '明 辨', '笃 行'].forEach((s, i) => g.fillText(s, 160 + i * 304, 84)); }), -5.2, 3.35, -D / 2 + .012, 7.2, .75, 0, 0);
+    this.posters([[-9.4, D / 2, 4], [-7.9, D / 2, 5], [-6.4, D / 2, 7], [W / 2, 6.3, 6, true]], 1.95);
+    this.sign(canvasTex(1024, 160, (g) => { g.fillStyle = '#16202e'; g.fillRect(0, 0, 1024, 160); g.fillStyle = '#f3efe6'; g.font = `bold 72px ${T.FONT}`; g.textAlign = 'center'; g.fillText('图 书 馆 · 三 楼 阅 览 区', 512, 104); }), 6.8, 2.75, D / 2 - 0.07, 5.4, 0.85, Math.PI, 0.12);
+    this.wallClock(-2, 2.98, D / 2);
+    this.sign(canvasTex(1536, 160, (g) => { g.fillStyle = '#f2efe8'; g.fillRect(0, 0, 1536, 160); g.fillStyle = '#7a5636'; g.font = `600 104px "KaiTi","STKaiti",${T.FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; ['博 学', '审 问', '慎 思', '明 辨', '笃 行'].forEach((s, i) => g.fillText(s, 160 + i * 304, 84)); }), -2.7, 3.35, -D / 2 + .012, 6, .625, 0, 0);
     this.doorAt(-2, D / 2 - 0.05, 'z', -1); this.me = this.seats[26]; this.me.taken = true; this.maxCam = 5;
   }
   /** 门上方的电子钟 */
@@ -317,13 +340,13 @@ export class Room implements Space {
 
   // ---------------------------------------------------------------- 饭堂
   private canteen() {
-    const W = 26, D = 18, H = this.H, k = this.kit, M = this.surfaces(), back = -D / 2 + .25, z = -D / 2 + 2, accents = [0xb8402f, 0xc67a2e, 0x3c7a62, 0x38638a];
-    this.shell(W, D, { tex: T.tileTex(), s: 2.4, col: 0xeadfce }, 0xf4efe4, 0xe3dccd, { y0: 0.9, y1: H - 0.6, n: 6, frame: 0x54595c });
+    const W = 26, D = 18, H = this.H, k = this.kit; this.gloss = new Gloss({ W, D, H, px: 6, ox: 3, sx: .6, pz: 4.4, oz: 2.8, sz: .15, win: { y0: .9, y1: H - .6, n: 6 } }); const M = this.surfaces(), back = -D / 2 + .25, z = -D / 2 + 2, accents = [0xb8402f, 0xc67a2e, 0x3c7a62, 0x38638a];
+    this.shell(W, D, { tex: T.tileTex(), s: 2.4, col: 0xeadfce, gloss: this.gloss }, 0xf4efe4, 0xe3dccd, { y0: 0.9, y1: H - 0.6, n: 6, frame: 0x54595c });
     const stalls = accents.map((accent, i) => ({ x: -9 + i * 5.6, z, L: 5, accent })), names = ['粉面档', '烧腊档', '盖饭档', '风味档'], foods = (CANTEENS[this.title] ?? CANTEENS['第一饭堂']).main;
-    const kitchen = serveStalls(stalls, H, back); this.add(kitchen.body, M.paint); this.add(kitchen.steel, M.steel); this.add(kitchen.glass, M.glass, false);
+    const { geo: kitchen, steam: puffs } = serveStalls(stalls, H, back); this.add(kitchen.body, M.paint); this.add(kitchen.steel, M.steel); this.add(kitchen.glass, M.glass, false); this.add(kitchen.food, M.food); this.add(kitchen.wood, M.wood);
     stalls.forEach(({ x, L, accent }, i) => {
       k.solid(x, z, L, 0.95, 1.1); this.blob(x, z + .3, L + .5, 1.5); const css = `#${accent.toString(16).padStart(6, '0')}`;
-      k.box(x, z - 0.2, 2.55, 3.15, L + 0.34, 0.12, accent);
+      k.box(x, z - 0.2, 2.55, 3.15, L + 0.34, 0.12, accent); this.lightPanels.box(x, z - .32, 2.53, 2.552, L - .1, .06, 0, 1, true);
       this.sign(canvasTex(1024, 120, (g) => { g.fillStyle = css; g.fillRect(0, 0, 1024, 120); g.fillStyle = '#fff3dc'; g.font = `bold 72px ${T.FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(names[i].split('').join(' '), 512, 63); g.fillStyle = 'rgba(255,243,220,.5)'; g.fillRect(40, 58, 240, 3); g.fillRect(744, 58, 240, 3); }), x, 2.85, z - 0.138, L + .3, .59, 0, .22);
       this.sign(canvasTex(1536, 258, (g) => menuBoard(g, 1536, 258, foods.map((_, q) => foods[(q + i) % foods.length]), css, i)), x, 2.12, back + .045, 4.3, .72, 0, .42); k.box(x, back + .02, 1.73, 2.51, 4.4, .04, 0x2a2826);
       this.staff.push({ x, z: z - 1, rot: 0 }); this.spots.push({ x, z: z + 1.1, r: 1.5, label: `看看${names[i]}有什么`, act: 'order' });
@@ -337,7 +360,10 @@ export class Room implements Space {
     const face = (a: number[], b: number[], n: number[], y1: number) => tiles.quad([a[0], 0, a[1]], [b[0], 0, b[1]], [b[0], y1, b[1]], [a[0], y1, a[1]], n, [0, 0, Math.hypot(b[0] - a[0], b[1] - a[1]) / .8, y1 / .8]);
     face([-W / 2, back + .006], [W / 2, back + .006], [0, 0, 1], 3.2); face([W / 2 - .008, z], [W / 2 - .008, D / 2], [-1, 0, 0], 1.1); face([-W / 2 + .008, D / 2], [-W / 2 + .008, z], [1, 0, 0], .86);
     for (const [a, b] of this.passage ? [[W / 2, 4.76], [3.24, -W / 2]] : [[W / 2, -W / 2]]) { face([a, D / 2 - .008], [b, D / 2 - .008], [0, 0, -1], 1.1); k.box((a + b) / 2, D / 2 - .012, 1.1, 1.145, a - b, .024, 0xc27a45); }
-    k.box(W / 2 - .012, 1, 1.1, 1.145, .024, 16, 0xc27a45); this.add(tiles.build(), new THREE.MeshStandardMaterial({ map: tt, color: 0xf2e9d8, roughness: .24 }), false);
+    k.box(W / 2 - .012, 1, 1.1, 1.145, .024, 16, 0xc27a45);
+    const hall = canteenHall(W, D, H); if (!this.passage) hall.put(4, D / 2, Math.PI, p => doubleDoor(p, 0x8f979b, 0x5e676c)); this.furnish(hall, M, canteenArt); this.puffs = steam([...puffs, ...hall.steam]); this.scene.add(this.puffs.mesh);
+    { const o = tiles.count, t = hall.tile; tiles.pos.push(...t.pos); tiles.nor.push(...t.nor); tiles.uv.push(...t.uv); for (const i of t.idx) tiles.idx.push(o + i); }
+    this.add(tiles.build(), new THREE.MeshStandardMaterial({ map: tt, color: 0xf2e9d8, roughness: .24 }), false);
     const spots: [number, number][] = [];
     for (let i = 0; i < 5; i++) for (let j = 0; j < 4; j++) {
       const x = -9.8 + i * 4.7, zz = -2.8 + j * 2.9; spots.push([x, zz]); k.solid(x, zz, 1.9, 0.8, 0.8); this.blob(x, zz, 2.8, 2.6);
@@ -345,19 +371,9 @@ export class Room implements Space {
     }
     const set = diningTables(spots, [0xdcb98a, 0xd3ad7c]), chair = plasticChair(); this.add(set.wood, M.wood); this.add(set.steel, M.steel); this.add(set.bits, M.paint);
     this.chairs(chair.shell, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .42 }), [0xc9743c, 0xd9d3c4, 0x5d8f8a, 0xd9d3c4]); this.chairs(chair.frame, M.steel);
-    for (let i = 0; i < 4; i++) for (const x of [-9, -3, 3, 9]) this.light(x, -6 + i * 4.4, 1.2, 0.3); for (const x of [-7, 0, 7]) this.fan(x, 1.5);
-    this.panelCeiling(W, D, [[-5.7, -1.6], [6.3, -1.6], [-5.7, 5.2], [6.3, 5.2]]);
-    this.posters([[-9.6, D / 2, 0], [-8.1, D / 2, 1], [-1.4, D / 2, 2], [8.2, D / 2, 3], [9.7, D / 2, 0]], 1.98); this.wallClock(4, 2.62, D / 2);
-    this.sign(canvasTex(1024, 128, (g) => { g.fillStyle = '#f4efe4'; g.fillRect(0, 0, 1024, 128); g.fillStyle = '#9e3a2c'; g.font = `bold 64px ${T.FONT}`; g.textAlign = 'center'; g.fillText('一粥一饭 当思来处不易', 512, 86); }), W / 2 - 0.02, 2.7, 1.5, 6, 0.75, -Math.PI / 2, 0);
-    k.box(12.2,-4.5,0,.94,.8,2.2,0x9aa4ab);
-    k.solid(12.2,-4.5,.8,2.2,1.3);
-    k.box(12.16,-4.5,.94,.99,.96,2.27,0xc6cecf);
-    k.box(12.56,-4.5,.99,1.37,.073,2.2,0x315f61);
-    for (let i=0;i<4;i++) k.box(12.07,-3.82,.99+i*.037,1.023+i*.037,.35,.48,0x85979c);
-    this.sign(canvasTex(512,96,g=>{
-      g.fillStyle='#285e5f'; g.fillRect(0,0,512,96); g.textAlign='center';
-      g.fillStyle='#fff'; g.font=`bold 59px ${T.FONT}`; g.fillText('餐 盘 回 收',256,68);
-    }),12.519,1.19,-4.5,1.52,.293,-Math.PI/2,.08);
+    for (let i = 0; i < 4; i++) for (const x of [-9, -3, 3, 9]) this.troffer(x, -6 + i * 4.4, 1.2, 0.3); for (const [x, z] of [[-10.6, 5], [-.4, 5], [10.2, 5], [-.4, -3.8]]) this.fan(x, z);
+    this.panelCeiling(W, D, [[-7.4, -1.4], [6.8, -1.4], [-7.4, 5.2], [6.8, 5.2]]);
+    this.posters([[-9.6, D / 2, 0], [-8.1, D / 2, 1], [-1.4, D / 2, 2], [8.2, D / 2, 3], [9.7, D / 2, 0]], 1.98); this.wallClock(4, 2.98, D / 2);
     this.doorAt(4,D/2-.05,'z',-1);
     // 最后一排椅背在 z=6.62，进场时落在门内横向过道，避开取餐队伍和就坐者。
     if (this.passage) this.spawn={x:5.68,z:7.44,yaw:Math.PI};
@@ -438,6 +454,8 @@ export class Room implements Space {
       this.outside?.(day);
       this.leaves.emissiveIntensity = .19*day+.43*warmth;
       this.lamps.emissiveIntensity = 1.64-clear*1.22;
+      this.gloss?.update((.12+.88*(1-overcast*.5))*day*1.5,.35+this.lamps.emissiveIntensity*.75);
+      this.puffs?.update(dt,.75+.2*day);
     }
   }
   dispose() {

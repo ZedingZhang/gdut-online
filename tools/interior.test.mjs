@@ -10,7 +10,10 @@ const { Human } = await load('actors/humanoid');
 const { DEFAULT_LOOK } = await load('game/start');
 const { ColoredMesher } = await load('world/geo');
 const { books, plasticChair, woodChair } = await load('interior/furniture');
-const { diningTables, serveStalls } = await load('interior/canteenView');
+const { diningTables, dishAt, PANS, serveStalls } = await load('interior/canteenView');
+const { CANTEEN_COLUMNS, canteenHall } = await load('interior/canteenHall');
+const { LIBRARY_COLUMNS, libraryHall } = await load('interior/libraryHall');
+const { CANTEEN_CELLS, HALL_ART, LIBRARY_CELLS } = await load('interior/hallArt');
 const { readingTable, stacks } = await load('interior/libraryView');
 const { layTables, pastime } = await load('interior/seatProps');
 const { makeRng } = await load('util/math');
@@ -107,7 +110,7 @@ test('书本不穿出层板和隔板，数量有上限', () => {
 });
 
 test('饭堂档口不侵占取餐队伍，餐桌与阅览桌高度不变', () => {
-  const k = serveStalls([{ x: -9, z: -7, L: 5, accent: 0xb8402f }, { x: -3.4, z: -7, L: 5, accent: 0xb8402f }], 4.2, -8.75);
+  const k = serveStalls([{ x: -9, z: -7, L: 5, accent: 0xb8402f }, { x: -3.4, z: -7, L: 5, accent: 0xb8402f }], 4.2, -8.75).geo;
   for (const g of Object.values(k)) { finite(g); assert.ok(box(g).max.z < -6.3); }
   const t = diningTables([[0, 0]], [0xdcb98a]), b = box(t.wood);
   assert.ok(Math.abs(b.max.y - .75) < 1e-6 && b.max.x <= .951 && b.max.z <= .401);
@@ -115,6 +118,48 @@ test('饭堂档口不侵占取餐队伍，餐桌与阅览桌高度不变', () =>
   readingTable(w, s, g, 0, 0);
   const d = box(w.build());
   assert.ok(Math.abs(d.max.y - .76) < 1e-6 && d.max.x <= 1.601 && d.max.z <= .651);
+});
+
+// 陈设的占地与一个矩形（中心、宽、深）是否重叠
+const hits = (hall, x, z, sx, sz) => hall.solids.filter((s) => Math.abs(s.x - x) < (s.sx + sx) / 2 && Math.abs(s.z - z) < (s.sz + sz) / 2);
+const LAYERS = ['paint', 'wood', 'steel', 'glass', 'food', 'cloth', 'glow', 'print'];
+const checkHall = (hall, W, D, H) => {
+  for (const k of LAYERS) {
+    const m = hall[k]; if (!m.count) continue;
+    const g = m.build(), b = box(g); finite(g); if (g.attributes.color) assert.equal(g.attributes.color.count, g.attributes.position.count, k);
+    assert.ok(b.min.x >= -W / 2 - .06 && b.max.x <= W / 2 + .06 && b.min.z >= -D / 2 - .06 && b.max.z <= D / 2 + .06 && b.min.y >= -.02 && b.max.y <= H + .02, `${k} 超出房间`);
+  }
+};
+
+test('饭堂柱子、水池、冰柜和回收台让开座位、过道、档口和大门', () => {
+  const hall = canteenHall(26, 18, 4.2); checkHall(hall, 26, 18, 4.2);
+  // 取餐队伍走的两条纵向过道、档口前的横向过道，以及门内落脚处
+  for (const x of [1.95, 6.65]) assert.deepEqual(hits(hall, x, 1.4, 1.2, 12.4), []);
+  assert.deepEqual(hits(hall, 0, -5.4, 22, 1.2), []);
+  assert.deepEqual(hits(hall, 4, 8, 2.2, 1.9), []); assert.deepEqual(hits(hall, 5.68, 7.44, .7, .7), []);
+  for (let i = 0; i < 5; i++) for (let j = 0; j < 4; j++) assert.deepEqual(hits(hall, -9.8 + i * 4.7, -2.8 + j * 2.9, 1.9, 1.9), [], `餐桌 ${i},${j}`);
+  assert.equal(hall.solids.filter((s) => s.y1 > 4.2).length, CANTEEN_COLUMNS.length);
+});
+
+test('图书馆柱子、沙发、机器和书架让开座位、书架走道与大门，座位号一位一枚', () => {
+  const seats = [];
+  for (const x of [-8.6, -3.4]) for (const z of [-6.6, -2.6, 1.4]) for (const a of [-1, 0, 1]) for (const s of [-1, 1]) seats.push({ x: x + a, y: 0, z: z + s * .95, rot: s < 0 ? 0 : Math.PI, h: .46 });
+  const hall = libraryHall(24, 20, 4.4, seats); checkHall(hall, 24, 20, 4.4);
+  for (const s of seats) assert.deepEqual(hits(hall, s.x, s.z, .5, .6), []);
+  assert.deepEqual(hits(hall, -2, 8.6, 1.1, 2.6), []); assert.deepEqual(hits(hall, 6.8, 6.2, 5, .8), []);
+  assert.equal(hall.solids.filter((s) => s.y1 > 4.4).length, LIBRARY_COLUMNS.length);
+  assert.equal(Object.keys(LIBRARY_CELLS).filter((k) => /^seat\d+$/.test(k)).length, seats.length);
+});
+
+test('每个菜盆都有对应的价签，图集里的格子互不重叠', () => {
+  PANS.forEach((n, i) => { for (let t = 0; t < n; t++) assert.ok(CANTEEN_CELLS['tag' + dishAt(i, t)]); });
+  for (const cells of [CANTEEN_CELLS, LIBRARY_CELLS]) {
+    const all = Object.entries(cells);
+    all.forEach(([n, [x, y, w, h]], i) => { assert.ok(x >= 0 && y >= 0 && x + w <= HALL_ART && y + h <= HALL_ART, n); for (const [m, [a, b, c, d]] of all.slice(i + 1)) assert.ok(x + w <= a || a + c <= x || y + h <= b || b + d <= y, `${n} 与 ${m} 重叠`); });
+  }
+  const s = serveStalls([0, 1, 2, 3].map((i) => ({ x: -9 + i * 5.6, z: -7, L: 5, accent: 0xb8402f })), 4.2, -8.75);
+  for (const [k, g] of Object.entries(s.geo)) { finite(g); assert.equal(g.attributes.color.count, g.attributes.position.count, k); }
+  for (const p of s.steam) for (const v of [p.x, p.y, p.z, p.w]) assert.ok(Number.isFinite(v));
 });
 
 test('每位就座同学面前都有对应的东西，离场时全部收走', () => {

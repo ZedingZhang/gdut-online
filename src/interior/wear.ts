@@ -2,7 +2,7 @@
 // 全部按世界坐标在着色器里计算，不增加贴图和几何；细颗粒随距离淡出，远看不闪烁。
 import type { MeshStandardMaterial } from 'three';
 
-const NOISE = `
+export const NOISE = `
 varying vec3 vWearP; varying vec3 vWearN;
 float wh(vec3 p){ p = fract(p * .1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 float wn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
@@ -33,17 +33,20 @@ const TONE = {
 const GRAIN = { paint: [150, .055], cloth: [16, .09], wood: [60, .02] } as const;
 const ROUGH = { paint: '.16*(wa-.5)', cloth: '0.', wood: '.26*(.5-wa)' } as const;
 
+/** 顶点着色器里算出世界坐标和法线，实例化的物体也适用 */
+export const place = (vertex: string) => vertex.replace('#include <common>', '#include <common>\nvarying vec3 vWearP; varying vec3 vWearN;')
+  .replace('#include <begin_vertex>', `#include <begin_vertex>
+    vec4 wearP = vec4(position,1.); vec3 wearN = normal;
+    #ifdef USE_INSTANCING
+      wearP = instanceMatrix * wearP; wearN = mat3(instanceMatrix) * wearN;
+    #endif
+    vWearP = (modelMatrix * wearP).xyz; vWearN = mat3(modelMatrix) * wearN;`);
+
 /** storey 是层高；贴着多层楼体的墙按各自楼面计算离地高度 */
 export function worn<M extends MeshStandardMaterial>(mat: M, kind: keyof typeof TONE, storey?: number): M {
   const [freq, amp] = GRAIN[kind], f = (n: number) => n.toFixed(4);
   mat.onBeforeCompile = s => {
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWearP; varying vec3 vWearN;')
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
-        vec4 wearP = vec4(position,1.); vec3 wearN = normal;
-        #ifdef USE_INSTANCING
-          wearP = instanceMatrix * wearP; wearN = mat3(instanceMatrix) * wearN;
-        #endif
-        vWearP = (modelMatrix * wearP).xyz; vWearN = mat3(modelMatrix) * wearN;`);
+    s.vertexShader = place(s.vertexShader);
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>' + NOISE)
       .replace('#include <color_fragment>', '#include <color_fragment>\n' +
         TONE[kind].replace('WEAR_Y', storey ? `mod(vWearP.y+.02,${f(storey)})` : 'vWearP.y'))

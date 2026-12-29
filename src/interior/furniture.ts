@@ -111,28 +111,3 @@ export function plant(m: ColoredMesher, x: number, z: number, h: number, r: Rng)
     sheet(m, 2, 7, (u, v) => { const q = u * 2 - 1, k = w * Math.sin(Math.PI * Math.min(1, .1 + v * .9)) ** .7, d = .03 + out * v ** 1.7 * h, y = .35 + len * (v - .42 * v ** 3.2 * out * 1.9); return [x + c * d - s * q * k, y + Math.abs(q) * k * .4, z + s * d + c * q * k]; }, .002);
   }
 }
-
-/** 份数盆里的菜：起伏的一堆，逐块换色 */
-export function heap(m: ColoredMesher, x: number, z: number, sx: number, sz: number, y: number, h: number, cols: number[], r: Rng, nx = 10, nz = 7) {
-  const H: number[] = [], a = new THREE.Vector3(), b = new THREE.Vector3();
-  for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) { const e = Math.min(1, 3.2 * Math.min(i / nx, 1 - i / nx, j / nz, 1 - j / nz)); H.push(y + h * (e ** .6 * (.62 + r() * .5))); }
-  const at = (i: number, j: number): P3 => [x + (i / nx - .5) * sx, H[j * (nx + 1) + i], z + (j / nz - .5) * sz];
-  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-    const p = [at(i, j + 1), at(i + 1, j + 1), at(i + 1, j), at(i, j)];
-    a.set(...p[1]).sub(b.set(...p[3])); const t = new THREE.Vector3(...p[2]).sub(b.set(...p[0])); a.cross(t).normalize();
-    m.color(pick(cols, r)).quad(p[0], p[1], p[2], p[3], [a.x, a.y, a.z]);
-  }
-}
-/** 餐盘格子里的一小份：圆鼓鼓的一团 */
-export function mound(m: ColoredMesher, x: number, z: number, y: number, rad: number, h: number, cols: number[], r: Rng, rough = .16, seg = 12, n = 4) {
-  const rows: P3[][] = [], a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
-  for (let j = 0; j <= n; j++) { const t = j / n; rows.push(Array.from({ length: seg }, (_, i) => { const q = (i + j * .5) / seg * Math.PI * 2, k = rad * Math.cos(t * Math.PI / 2 * .96) * (1 + (r() - .5) * rough); return [x + Math.cos(q) * k, y + h * Math.sin(t * Math.PI / 2) * (1 + (r() - .5) * rough), z + Math.sin(q) * k] as P3; })); }
-  for (let j = 0; j < n; j++) for (let i = 0; i < seg; i++) {
-    const k = (i + 1) % seg, p = [rows[j][k], rows[j][i], rows[j + 1][i], rows[j + 1][k]];
-    a.set(...p[2]).sub(c.set(...p[0])); b.set(...p[3]).sub(c.set(...p[1])); a.cross(b).normalize();
-    // 面法线与整团的圆弧法线各取一半，块面柔和但仍看得出是一块块的
-    m.color(pick(cols, r)); const o = m.count;
-    for (const q of p) { b.set(q[0] - x, q[1] - y + h * .25, q[2] - z).normalize().lerp(a, .42).normalize(); m.v(q[0], q[1], q[2], b.x, b.y, b.z, 0, 0); }
-    m.idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
-  }
-}

@@ -1,7 +1,7 @@
-// 图书馆的陈设：双面书架、靠墙书柜、阅览桌、服务台、还书车与绿植。座位、过道和服务台位置由 Room 决定。
+// 图书馆的陈设：双面书架、靠墙书柜、阅览桌、服务台、还书车。座位、过道和服务台位置由 Room 决定。
 import { ColoredMesher } from '../world/geo';
 import type { Rng } from '../util/math';
-import { books, plant, slab } from './furniture';
+import { books, slab } from './furniture';
 
 const LEVELS = 5, PITCH = .41;
 /** 竖板的木纹沿高度走 */
@@ -66,7 +66,7 @@ export function serviceDesk(wood: ColoredMesher, steel: ColoredMesher, vol: Colo
   steel.color(0x2f3337).box(x, z, 0, .09, 4.86, .58);
   wood.color(0xa9794a).box(x, z, .09, 1.05, 5, .68);
   // 正面竖向木格栅，朝向读者
-  for (let i = 0; i < 62; i++) wood.color(i % 3 ? 0xc59660 : 0xb68752).box(x - 2.44 + i * .08, z - .352, .11, 1.03, .042, .024);
+  for (let i = 0; i < 62; i++) upright(wood, i % 3 ? 0xc59660 : 0xb68752, x - 2.44 + i * .08, z - .352, .11, 1.03, .042, .024);
   slab(wood, x, z, 1.05, 1.1, 5.2, .85, .05, 0xe9e2d2, 0xb39468);
   const mon = (u: number, tilt: number) => { steel.color(0x24272b).box(u, z + .06, 1.1, 1.112, .22, .16, tilt); steel.box(u, z + .05, 1.112, 1.25, .035, .025, tilt); steel.box(u, z + .06, 1.2, 1.53, .54, .026, tilt); steel.color(0x8fb6cc).box(u, z + .075, 1.22, 1.51, .5, .002, tilt); steel.color(0x3a3f44).box(u, z + .27, 1.1, 1.115, .4, .13, tilt); };
   mon(x - .75, .1); mon(x + 1.3, -.08);
@@ -78,5 +78,3 @@ export function serviceDesk(wood: ColoredMesher, steel: ColoredMesher, vol: Colo
   for (const s of [-1, 1]) { steel.box(tx + s * .42, tz, .14, 1.02, .025, .4); for (const d of [-.15, .15]) { steel.color(0x24272b).rod([tx + s * .4 - .015, .05, tz + d], [tx + s * .4 + .015, .05, tz + d], .05, 12); steel.color(0x6a8088); } }
   for (const y of [.2, .62]) { steel.box(tx, tz, y - .02, y, .84, .38); books(vol, tx - .39, tx + .3, y, tz - .16, -1, .2, .36, r); }
 }
-
-export function greenery(m: ColoredMesher, at: [number, number, number][], r: Rng) { for (const [x, z, h] of at) plant(m, x, z, h, r); }

@@ -5,7 +5,8 @@ import { B } from '../actors/figure';
 import type { seatedLook } from '../actors/crowd';
 import type { Action, Human } from '../actors/humanoid';
 import { ColoredMesher } from '../world/geo';
-import { pick, type Rng } from '../util/math';
+import { makeRng, pick, type Rng } from '../util/math';
+import { noodleTop } from './dishes';
 import type { Room, RoomKind, Seat } from './room';
 import { tableware } from './residentProps';
 
@@ -92,8 +93,7 @@ function noodles() {
   m.color(0xe9e6de).rod([-.05, .02, 0], [-.05, .036, 0], .045, 16); m.rod([-.05, .03, 0], [-.05, .088, 0], .052, 18, .1);
   m.color(0xf4f1ea).rod([-.05, .088, 0], [-.05, .09, 0], .1, 18, .096);
   m.color(0xb4662c).disc(-.05, 0, .092, .08, 1, 18);
-  for (let i = 0; i < 16; i++) { const a = i * 2.4, r = .02 + .05 * ((i * 7 % 10) / 10), b = a + 1.1; m.color(i % 3 ? 0xf0dcae : 0xe4cb95).rod([-.05 + r * Math.cos(a), .081, r * Math.sin(a)], [-.05 + r * Math.cos(b), .084, r * Math.sin(b)], .0042, 5); }
-  for (let i = 0; i < 7; i++) m.color(i % 2 ? 0x8c4a2e : 0x54823c).box(-.075 + (i % 3) * .022, -.025 + Math.floor(i / 3) * .02, .081, .09, .026, .015, i * 1.3);
+  m.color(0x3d6f9a).rod([-.05, .0815, 0], [-.05, .0865, 0], .0975, 18, .1); noodleTop(m, -.05, 0, .081, makeRng(19));
   m.color(0xf3efe4).rod([.12, .02, -.05], [.12, .048, -.05], .03, 12, .045); m.color(0xcfae6a).disc(.12, -.05, .04, .044, 1, 12);
   m.color(0x8a5a38).rod([.09, .042, .08], [.2, .042, -.1], .0032, 5); m.rod([.1, .042, .085], [.206, .042, -.096], .0032, 5);
   return m.build();
