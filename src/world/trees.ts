@@ -57,19 +57,44 @@ class TreeGeo {
     }
   }
   /** 一张叶簇卡片，法线取自树冠球心方向，整体明暗更柔和 */
-  card(c: V3, size: number, center: V3, cell: number, rot: THREE.Euler, h = size, occ = 1) {
+  card(c: V3, size: number, center: V3, cell: number, rot: THREE.Euler, h = size, occ = 1, clump?: Clump) {
     const m = new THREE.Matrix4().makeRotationFromEuler(rot), k = this.pos.length / 3, A = T.ATLAS_CELL, u0 = (cell % 2) * A, v1 = 1 - (cell >> 1) * A;
     for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
       const p = new THREE.Vector3((a * size) / 2, (b * h) / 2, 0).applyMatrix4(m), x = c[0] + p.x, y = c[1] + p.y, z = c[2] + p.z, n = new THREE.Vector3(x - center[0], (y - center[1]) * 1.1 + 0.5, z - center[2]).normalize();
+      // 以所在叶团为主、整个树冠为辅，每一团都有自己的受光面和背光面。
+      if (clump) n.multiplyScalar(0.62).add(new THREE.Vector3(x - clump.c[0], (y - clump.c[1]) * 1.15, z - clump.c[2]).divideScalar(clump.r)).normalize();
       this.pos.push(x, y, z); this.nor.push(n.x, n.y, n.z); this.uv.push(u0 + (a * 0.488 + 0.5) * A, v1 - A + (b * 0.488 + 0.5) * A); this.sway.push(1); this.ao.push(occ);
     }
     this.idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
   }
   build() { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2)); g.setAttribute('sway', new THREE.Float32BufferAttribute(this.sway, 1)); g.setAttribute('ao', new THREE.Float32BufferAttribute(this.ao, 1)); g.setIndex(this.idx); return g; }
 }
-/** kind: 0 阔叶 1 榕树 2 棕榈 3 紫荆 */
-export function treeGeo(kind: number, lod: number): THREE.BufferGeometry {
-  const g = new TreeGeo(), r = makeRng(100 + kind);
+interface Clump { c: V3; r: number }
+interface Habit { th: number; cy: number; R: number; ry: number; n: number; s: number; tr: number; ring: number; top: number }
+/** 同一树种的两种株型：开展或直立。棕榈单独建模。 */
+const HABITS: (Habit[] | null)[] = [
+  [{ th: 3.1, cy: 5.75, R: 2.95, ry: 2.35, n: 92, s: 1.5, tr: 0.2, ring: 6, top: 2 }, { th: 3.4, cy: 6.5, R: 2.35, ry: 3.15, n: 88, s: 1.42, tr: 0.18, ring: 5, top: 3 }],
+  [{ th: 2.5, cy: 5.5, R: 4.5, ry: 2.35, n: 128, s: 1.86, tr: 0.46, ring: 8, top: 3 }, { th: 2.8, cy: 6.1, R: 3.85, ry: 2.9, n: 120, s: 1.8, tr: 0.42, ring: 7, top: 3 }],
+  null,
+  [{ th: 2.1, cy: 4.2, R: 2.45, ry: 1.75, n: 68, s: 1.3, tr: 0.15, ring: 5, top: 2 }, { th: 1.8, cy: 4.4, R: 2.1, ry: 2.1, n: 62, s: 1.26, tr: 0.13, ring: 4, top: 2 }],
+];
+/** 树冠由若干叶团拼成：一圈高低错落的侧团、顶上几团，中间一团填住透光的空洞。 */
+export function crownClumps(kind: number, form: number): Clump[] {
+  const h = HABITS[kind]![form], r = makeRng(kind * 577 + form * 91 + 13), out: Clump[] = [];
+  for (let i = 0; i < h.ring; i++) {
+    const a = ((i + (r() - 0.5) * 0.55) / h.ring) * Math.PI * 2, d = h.R * (0.52 + r() * 0.17);
+    out.push({ c: [Math.cos(a) * d, h.cy + h.ry * (r() * 0.72 - 0.46), Math.sin(a) * d], r: h.R * (0.36 + r() * 0.13) });
+  }
+  for (let i = 0; i < h.top; i++) {
+    const a = (i / h.top) * Math.PI * 2 + r() * 1.4, d = h.R * (0.16 + r() * 0.18);
+    out.push({ c: [Math.cos(a) * d, h.cy + h.ry * (0.42 + r() * 0.24), Math.sin(a) * d], r: h.R * (0.38 + r() * 0.1) });
+  }
+  out.push({ c: [0, h.cy - h.ry * 0.05, 0], r: h.R * 0.5 });
+  return out;
+}
+/** kind: 0 阔叶 1 榕树 2 棕榈 3 紫荆；form 选株型 */
+export function treeGeo(kind: number, lod: number, form = 0): THREE.BufferGeometry {
+  const g = new TreeGeo(), r = makeRng(100 + kind + form * 37);
   if (kind === 2) {
     const n = [8, 4, 1, 1][lod]; let p: V3 = [0, -0.12, 0];
     for (let i = 1; i <= n; i++) { const t = i / n, q: V3 = [Math.sin(t * 1.4) * 0.25, t * 8.2, 0]; g.limb(p, q, 0.24 - 0.05 * (i - 1) / n + (i === 1 ? 0.05 : 0), 0.24 - (0.05 * i) / n, 2, [12, 6, 4, 3][lod]); p = q; }
@@ -94,28 +119,26 @@ export function treeGeo(kind: number, lod: number): THREE.BufferGeometry {
     }
     return g.build();
   }
-  const cfg = [{ th: 3.1, cy: 5.9, R: 2.7, ry: 2.5, n: 64, s: 2.05, tr: 0.2 }, { th: 2.5, cy: 5.7, R: 4.1, ry: 2.6, n: 92, s: 2.35, tr: 0.46 }, null, { th: 2.1, cy: 4.3, R: 2.35, ry: 1.9, n: 50, s: 1.8, tr: 0.15 }][kind]!;
-  const C: V3 = [0, cfg.cy, 0];
+  const cfg = HABITS[kind]![form], C: V3 = [0, cfg.cy, 0], clumps = crownClumps(kind, form);
   if (lod === 0) g.stem(kind, cfg.th, cfg.tr);
   else g.limb([0, -0.2, 0], [0.08, lod > 1 ? cfg.cy - 0.35 : cfg.th, 0.05], cfg.tr * 1.25, cfg.tr * 0.85, kind, [0, 7, 4, 3][lod]);
   if (lod < 2) {
-    const nb = kind === 1 ? 6 : 4, twig = makeRng(kind * 431 + 27);
-    for (let i = 0; i < nb; i++) {
-      const a = (i / nb) * 6.28 + r(), R = cfg.R * 0.62;
-      const base: V3 = [0.08, cfg.th - 0.18, 0.05], tip: V3 = [Math.cos(a) * R, cfg.cy + (r() - 0.3) * 1.2, Math.sin(a) * R];
-      if (lod === 1) {
-        g.limb(base, tip, cfg.tr * 0.56, cfg.tr * 0.14, kind, 4);
-        continue;
+    const twig = makeRng(kind * 431 + 27 + form), base: V3 = [0.08, cfg.th - 0.18, 0.05];
+    // 每根主枝伸进一个叶团，从团底穿入，在团内分成细枝。
+    for (const { c, r: cr } of clumps.slice(0, -1)) {
+      const tip: V3 = [c[0] * 0.94, c[1] - cr * 0.12, c[2] * 0.94], side = Math.hypot(c[0], c[2]) > cfg.R * 0.4;
+      if (lod === 1) { if (side) g.limb(base, tip, cfg.tr * 0.5, cfg.tr * 0.14, kind, 4); continue; }
+      const k = 0.3 + twig() * 0.16;
+      const fork: V3 = [tip[0] * 0.5, cfg.th + (tip[1] - cfg.th) * k, tip[2] * 0.5], w = side ? 1 : 0.8;
+      g.limb(base, fork, cfg.tr * 0.68 * w, cfg.tr * 0.4 * w, kind, 8);
+      g.limb(fork, tip, cfg.tr * 0.425 * w, cfg.tr * 0.09, kind);
+      for (let j = 0; j < 2; j++) {
+        const a = Math.atan2(c[2], c[0]) + (j ? -1 : 1) * (0.6 + twig() * 0.7), q = 0.45 + twig() * 0.3;
+        const from: V3 = [fork[0] + (tip[0] - fork[0]) * q, fork[1] + (tip[1] - fork[1]) * q, fork[2] + (tip[2] - fork[2]) * q];
+        g.limb(from, [c[0] + Math.cos(a) * cr * 0.8, c[1] + cr * (twig() * 0.5 - 0.35), c[2] + Math.sin(a) * cr * 0.8], cfg.tr * 0.2, 0.014, kind, 4);
       }
-      const fork: V3 = [tip[0] * 0.48, cfg.th + (tip[1] - cfg.th) * (0.28 + twig() * 0.16), tip[2] * 0.48];
-      g.limb(base, fork, cfg.tr * 0.71, cfg.tr * 0.4, kind, 8);
-      g.limb(fork, tip, cfg.tr * 0.425, cfg.tr * 0.083, kind);
-      const b = a + (i % 2 ? -1 : 1) * 0.46;
-      const offshoot: V3 = [Math.cos(b) * R, cfg.cy - cfg.ry * 0.43, Math.sin(b) * R];
-      g.limb(fork, offshoot, cfg.tr * 0.26, 0.023, kind, 5);
-      g.card(offshoot, cfg.s * 0.66, C, kind, new THREE.Euler(-0.65, -a, twig()), undefined, 0.66);
     }
-    if (kind === 1) for (let i = 0; i < 7; i++) {
+  if (kind === 1) for (let i = 0; i < 7; i++) {
       const a = r() * 6.28, R = 0.5 + r() * 1.7, x = Math.cos(a) * R, z = Math.sin(a) * R;
       const top: V3 = [x * .91, cfg.cy - .64, z * .91], bottom: V3 = [x, i % 3 === 0 ? 1.5 + twig() : -.085, z];
       if (lod === 1) g.limb(bottom, top, 0.032, 0.038, 1, 3);
@@ -128,16 +151,29 @@ export function treeGeo(kind: number, lod: number): THREE.BufferGeometry {
       }
     }
   }
-  const n = [cfg.n, Math.ceil(cfg.n * 0.78), 12, 6][lod], s = cfg.s * [1, 1.1, 1.9, 2.25][lod];
-  for (let i = 0; i < n; i++) { // 斐波那契球面布点，内外两层
-    const y = 1 - (2 * (i + 0.5)) / n, q = Math.sqrt(1 - y * y), a = i * 2.39996 + r() * 0.5, d = lod >= 2 ? 0.62 : i % 4 ? 0.82 + r() * 0.2 : 0.45, yy = y < -0.3 ? y * 0.6 : y;
-    const lobe = lod >= 2 ? 1 : 0.86 + 0.2 * Math.sin(a * 3 + kind * 2 + y * 2.5) + 0.1 * Math.sin(a * 5 - y * 4); // 树冠分几团，轮廓不再是圆球
-    g.card([Math.cos(a) * q * cfg.R * d * lobe, cfg.cy + yy * cfg.ry * d * (0.92 + lobe * 0.1), Math.sin(a) * q * cfg.R * d * lobe], s * (0.85 + r() * 0.35), C, kind, new THREE.Euler((r() - 0.5) * 1.7, r() * 6.28, (r() - 0.5) * 1.7), undefined, Math.min(1, (0.42 + 0.58 * d) * (0.74 + 0.3 * y))); // 冠内和冠底更暗
-  }
+  const area = clumps.reduce((sum, q) => sum + q.r * q.r, 0), full = lod < 2;
+  clumps.forEach((q, index) => {
+    if (lod === 3 && index % 2 && index < clumps.length - 1) return;
+    // 斐波那契球面布点。埋在相邻叶团里的叶片看不见，不必画。
+    const n = full ? Math.ceil((cfg.n * [1.45, 1.1][lod] * q.r * q.r) / area) : lod === 2 ? 2 : 1;
+    const s = full ? cfg.s * [1, 1.14][lod] : q.r * [0, 0, 2.7, 3.7][lod];
+    for (let i = 0; i < n; i++) {
+      const y = full ? 1 - (2 * (i + 0.5)) / n : 0, w = Math.sqrt(1 - y * y), a = i * 2.39996 + index * 1.7 + r() * 0.5, d = q.r * (full ? (i % 5 ? 0.72 + r() * 0.22 : 0.4) : 0);
+      const p: V3 = [q.c[0] + Math.cos(a) * w * d, q.c[1] + y * d * 0.86, q.c[2] + Math.sin(a) * w * d];
+      if (full && clumps.some((o) => o !== q && Math.hypot(p[0] - o.c[0], p[1] - o.c[1], p[2] - o.c[2]) < o.r * 0.56)) continue;
+      const out = Math.min(1, Math.hypot(p[0] / cfg.R, (p[1] - cfg.cy) / cfg.ry, p[2] / cfg.R)), high = (p[1] - cfg.cy) / cfg.ry;
+      const occ = full ? (0.4 + 0.6 * out) * (0.76 + 0.2 * y + 0.12 * high) : 0.62 + 0.24 * out + 0.16 * high;
+      const tilt = full ? 1.7 : 0.9;
+      g.card(p, s * (0.82 + r() * 0.36), C, kind, new THREE.Euler((r() - 0.5) * tilt, full ? r() * 6.28 : (i / Math.max(1, n)) * Math.PI + r(), (r() - 0.5) * tilt), undefined, Math.max(0.24, Math.min(1, occ)), q); // 冠内、团底更暗
+    }
+  });
   return g.build();
 }
 
 const TREE_CELL = 32;
+/** 树种与株型的组合，各占四档批次 */
+const SPECIES: [kind: number, form: number][] = [[0, 0], [0, 1], [1, 0], [1, 1], [2, 0], [3, 0], [3, 1]];
+const speciesOf = (kind: number, id: number) => { const all = SPECIES.flatMap(([k], i) => (k === kind ? [i] : [])); return all[Math.floor(hash2(id, 21) * all.length)]; };
 const WIND = `
   vec2 ip = instanceMatrix[3].xz;
   float ph = dot(ip, vec2(.13,.17));
@@ -152,7 +188,7 @@ export class Trees {
   group = new THREE.Group();
   private chunks: Grove[] = [];
   private batches: THREE.InstancedMesh[] = [];
-  private dirty = new Uint8Array(16);
+  private dirty = new Uint8Array(SPECIES.length * 4);
   private frustum = new THREE.Frustum();
   private vp = new THREE.Matrix4();
   private lastPosition = new THREE.Vector3();
@@ -169,10 +205,11 @@ export class Trees {
       s.vertexShader = 'attribute float sway; uniform float uTime, uWind;\n' +
         s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + WIND);
     };
-    for (let kind = 0; kind < 4; kind++) {
-      const count = c.trees.filter((t) => t[2] === kind).length;
+    const species = c.trees.map((t, i) => speciesOf(t[2], i));
+    for (let k = 0; k < SPECIES.length; k++) {
+      const [kind, form] = SPECIES[k], count = species.filter((v) => v === k).length;
       for (let lod = 0; lod < 4; lod++) {
-        const im = new THREE.InstancedMesh(treeGeo(kind, lod), mat, count);
+        const im = new THREE.InstancedMesh(treeGeo(kind, lod, form), mat, count);
         im.count = 0; im.visible = im.frustumCulled = false;
         im.castShadow = im.receiveShadow = lod < 2;
         im.customDepthMaterial = depth;
@@ -182,8 +219,8 @@ export class Trees {
       }
     }
     const map = new Map<string, number[]>();
-    c.trees.forEach(([x, z, kind], i) => {
-      const k = `${Math.floor(x / TREE_CELL)},${Math.floor(z / TREE_CELL)},${kind}`;
+    c.trees.forEach(([x, z], i) => {
+      const k = `${Math.floor(x / TREE_CELL)},${Math.floor(z / TREE_CELL)},${species[i]}`;
       const a = map.get(k); if (a) a.push(i); else map.set(k, [i]);
     });
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
@@ -194,27 +231,37 @@ export class Trees {
       ids.forEach((id, i) => {
         const [x, z, , s] = c.trees[id], h = hash2(id, 3), h2 = hash2(id, 9), width = s * (0.92 + h2 * 0.16);
         pos.set(x, c.hillAt(x, z), z);
-        scale.set(width, s * (0.9 + h * 0.25), width);
+        scale.set(width, s * (0.88 + h * 0.34), width);
         m.compose(pos, q.setFromAxisAngle(up, h * 6.28), scale).toArray(matrices, i * 16);
-        const v = 1.12 + h2 * 0.5;
-        col.setRGB(v * (0.9 + h * 0.24), v, v * (0.84 + h * 0.2)).toArray(colors, i * 3);
+        const v = 1 + h2 * 0.42; // 株间有老叶的深绿，也有新叶的黄绿
+        col.setRGB(v * (0.92 + h * 0.3), v, v * (0.9 + h2 * 0.22)).toArray(colors, i * 3);
         // 同时包围树冠、风摆和水中的镜像，俯视山坡时不会漏掉靠近画面边缘的倒影。
         pos.y += 11 * scale.y;
         bounds.expandByPoint(pos); pos.y *= -1; bounds.expandByPoint(pos);
       });
       bounds.radius += 9;
-      this.chunks.push({ kind: c.trees[ids[0]][2], matrices, colors, bounds, batch: -1 });
+      this.chunks.push({ kind: species[ids[0]], matrices, colors, bounds, batch: -1 });
     }
   }
   private material() {
     const m = new THREE.MeshStandardMaterial({ map: T.foliageAtlas(), alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82, metalness: 0 }); m.alphaToCoverage = true; m.envMapIntensity = 0.5;
     m.onBeforeCompile = (s) => {
       s.uniforms.uTime = this.uTime; s.uniforms.uWind = this.uWind;
-      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float sway, ao; uniform float uTime, uWind; varying float vSw, vAo; varying float vCamD;')
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float sway, ao; uniform float uTime, uWind; varying float vSw, vAo; varying float vCamD; varying vec3 vBark;')
         .replace('#include <begin_vertex>', `#include <begin_vertex>
-          vSw = sway; vAo = ao; ${WIND}`)
+          vSw = sway; vAo = ao; vBark = position + vec3(0., instanceMatrix[3].x * 3.7, 0.); ${WIND}`)
         .replace('#include <project_vertex>', '#include <project_vertex>\nvCamD = -mvPosition.z;');
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vSw, vAo; varying float vCamD;')
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vSw, vAo; varying float vCamD; varying vec3 vBark;' + GN)
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          if (vSw < .01) { // 叶色的株间差异不该染到树皮上；近处补上纵裂和地衣
+            float l = dot(diffuseColor.rgb, vec3(.3,.59,.11)); diffuseColor.rgb = mix(l * vec3(1.05,1.,.9), diffuseColor.rgb, .42);
+            float near = 1. - smoothstep(9., 22., vCamD);
+            if (near > .01) {
+              float a = atan(vBark.z, vBark.x), c = abs(gn(vec2(a * 5.5 + gn(vBark.yy * 2.3) * .8, vBark.y * 1.7)) - .5) * 2., f = gn(vec2(a * 19., vBark.y * 9.));
+              diffuseColor.rgb *= mix(1., (.62 + .5 * smoothstep(.02, .3, c)) * (.84 + .32 * f), near);
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.33,.36,.28) * (.7 + .5 * f), near * .5 * smoothstep(.62, .8, gn(vec2(a * 1.6 + 5., vBark.y * 1.9))));
+            }
+          }`)
         .replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; float faceDirection = 1.;')
         .replace('#include <alphatest_fragment>', `if (vSw > .5 && vCamD < 2.6) { float dz = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.98, 78.23))) * 43758.5); if (dz > smoothstep(.7, 2.6, vCamD)) discard; }
           #include <alphatest_fragment>`)
@@ -301,19 +348,21 @@ export class Grass {
     const m = new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: 0.7 }); m.envMapIntensity = 0.5;
     m.onBeforeCompile = (s) => {
       s.uniforms.uTime = this.uTime; s.uniforms.uP = this.uP; s.uniforms.uR = this.uR;
-      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute float ht; attribute vec4 inst; uniform float uTime, uR; uniform vec3 uP; varying float vH; varying vec4 vG; ${GN}`)
+      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute float ht; attribute vec4 inst; uniform float uTime, uR; uniform vec3 uP; varying float vHt; varying vec4 vG; ${GN}`)
         .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nfloat rq = fract(inst.w) * 6.2832, rc = cos(rq), rs = sin(rq); objectNormal.xz = mat2(rc, rs, -rs, rc) * objectNormal.xz;')
         .replace('#include <begin_vertex>', `float S = floor(inst.w) * .01; vec2 dp = inst.xz - uP.xz; float pd = length(dp), far = smoothstep(uR, uR * .72, pd);
           vec3 transformed = vec3(mat2(rc, rs, -rs, rc) * position.xz * S * mix(1.5, 1., far), 0.).xzy; float tall = .55 + 1.15 * gn(inst.xz * .16) * gn(inst.xz * .9 + 5.); transformed.y = position.y * S * tall * far;
           vec2 wind = vec2(sin(uTime * 1.7 + inst.x * .35 + inst.z * .2), cos(uTime * 1.3 + inst.z * .4)) * .5 + sin(uTime * 4.1 + inst.x * 2.3 + inst.z * 1.7) * .25; transformed.xz += wind * ht * ht * .022;
-          float tr = smoothstep(.55, .12, pd); transformed.xz += dp / max(pd, .01) * ht * .07 * tr; transformed.y *= 1. - .6 * tr; transformed += inst.xyz; vH = ht; vG = vec4(inst.xz, fract(inst.w * 7.13), far);`);
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying float vH; varying vec4 vG; ${GN}`).replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; float faceDirection = 1.;')
+          float tr = smoothstep(.55, .12, pd); transformed.xz += dp / max(pd, .01) * ht * .07 * tr; transformed.y *= 1. - .6 * tr; transformed += inst.xyz; vHt = ht; vG = vec4(inst.xz, fract(inst.w * 7.13), far);`);
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying float vHt; varying vec4 vG; ${GN}`).replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; float faceDirection = 1.;')
         .replace('#include <color_fragment>', `#include <color_fragment>
+          float vH = clamp(vHt, 0., 1.); // 压扁的叶片在多重采样下会外推插值，过曝成白点
           float mac = gn(vG.xy * .045) * .6 + gn(vG.xy * .21) * .4, dry = smoothstep(.5, .85, gn(vG.xy * .09 + 31.) * .6 + vG.z * .4); vec3 tip = mix(vec3(.215,.325,.078), vec3(.36,.36,.15), dry * .8), root = vec3(.115,.175,.046);
-          diffuseColor.rgb = mix(root, tip, vH * vH * .75 + vH * .25) * (.8 + .4 * vG.z) * (1. + (mac - .5) * .7);`)
+          diffuseColor.rgb = mix(root, tip, vH * vH * .75 + vH * .25) * (.8 + .4 * vG.z) * (1. + (mac - .5) * .7);
+          diffuseColor.rgb = mix(vec3(dot(diffuseColor.rgb, vec3(.3,.59,.11))) * vec3(1.08,1.,.72), diffuseColor.rgb, .8);`)
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
           #if NUM_DIR_LIGHTS > 0
-          reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.1,1.15,.5) * directLight.color * min(pow(max(dot(normalize(vViewPosition), -directionalLights[0].direction), 0.), 3.), .5) * .2 * vH * vG.w; reflectedLight.directSpecular *= .25; reflectedLight.indirectSpecular *= .4;
+          reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.1,1.15,.5) * directLight.color * min(pow(max(dot(normalize(vViewPosition), -directionalLights[0].direction), 0.), 3.), .5) * .2 * vH * clamp(vG.w, 0., 1.); reflectedLight.directSpecular *= .25; reflectedLight.indirectSpecular *= .4;
           #endif`);
     };
     this.mesh = new THREE.Mesh(g, m); this.mesh.frustumCulled = false; this.mesh.receiveShadow = true;

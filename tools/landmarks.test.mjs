@@ -12,6 +12,9 @@ const { entryWall, FASCIA } = await load('dormPlan');
 const { FacadeDetails } = await load('facadeDetails');
 const { buildDorm, guardMaterial } = await load('dorms');
 const { buildBalconies, buildHallRoof, buildRooftop, flatBalcony, flatBays, hallBounds, hasBalconies } = await load('apartments');
+const { buildKerbs, crossingStripes, isCarRoad, KERB, kerbRuns, RoadIndex, roadDetails } = await load('kerbs');
+const { graphClearance, layPlants, plantGeometry } = await load('planting');
+const { crownClumps, treeGeo } = await load('trees');
 const { gateFootprints, nameStone, balconyColumns, floodlights } = await load('landmarks');
 const { graniteGeometry } = await load('gate');
 const { librarySides, libraryColumns } = await load('libraryPlan');
@@ -781,5 +784,70 @@ test('公寓阳台与立面开间对齐，外机不与阳台相撞，屋顶设�
     const batch = detail.group.children.find(q => q.name === name);
     assert.ok(batch.count > 0 && batch.count <= batch.instanceMatrix.count, name);
     validate(batch.geometry);
+  }
+});
+
+test('路缘石沿车行道外缘铺设，路口和过街处断开，拐角等高、通行口降坡', () => {
+  const index = new RoadIndex(campus.roads), runs = kerbRuns(campus, index);
+  assert.ok(runs.length > 200);
+  for (const { pts, nx, nz, road } of runs) for (let i = 1; i < nx.length; i++) {
+    const x = (pts[i*2] + pts[i*2-2]) / 2 + nx[i]*.07, z = (pts[i*2+1] + pts[i*2-1]) / 2 + nz[i]*.07;
+    assert.ok(!index.covers(x, z, -.25, r => r !== road && !r.bridge && isCarRoad(r)), '石条横在路口 ' + [x, z]);
+  }
+  const mesh = buildKerbs(runs); validate(mesh.build());
+  for (let i = 0; i < mesh.count; i++) assert.ok(mesh.pos[i*3+1] >= 0 && mesh.pos[i*3+1] <= KERB.height + 1e-6);
+  // 面的绕向与法线一致，任何一侧看过去都不会漏面
+  const P = i => new Vector3().fromArray(mesh.pos, i*3);
+  for (let t = 0; t < mesh.idx.length; t += 3) {
+    const [a, b, c] = mesh.idx.slice(t, t + 3), n = P(b).sub(P(a)).cross(P(c).sub(P(a)));
+    if (n.length() > 1e-5) assert.ok(n.dot(new Vector3().fromArray(mesh.nor, a*3)) > 0);
+  }
+  const single = join => { const m = buildKerbs([{ pts: [0,0,10,0], nx: [0,0], nz: [1,1], road: campus.roads[0], joined: [join, false] }]); let y = 0; for (let i = 0; i < m.count; i++) if (m.pos[i*3] === 0) y = Math.max(y, m.pos[i*3+1]); return y; };
+  near(single(true), KERB.height); assert.ok(single(false) < .02);
+  const { iron, patches } = roadDetails(campus, runs);
+  for (const m of [iron, patches]) { validate(m.build()); assert.ok(m.nor.every((v, i) => v === (i%3 === 1 ? 1 : 0))); }
+});
+
+test('斑马线只画在行车道内，不铺到草地上', () => {
+  const index = new RoadIndex(campus.roads), stripes = crossingStripes(campus, index);
+  assert.ok(stripes.length > 200);
+  const lane = r => !r.crossing && (isCarRoad(r) || r.kind === 'cycleway');
+  for (const s of stripes) for (const t of [.05, .5, .95]) assert.ok(index.covers(s[0]+(s[2]-s[0])*t, s[1]+(s[3]-s[1])*t, 0, lane));
+});
+
+test('绿篱和灌木让开步行路网、楼门、树干与灯具，网格有效', () => {
+  const c = Object.create(campus), index = new RoadIndex(campus.roads);
+  const solid = campus.buildings.map(b => ({ box: b.box, polys: b.dorm ? [...b.dorm.deck, ...b.dorm.ground] : b.slabs[0].polys }));
+  c.groundSurface = (x, z) => solid.some(({ box, polys }) => x > box[0]-3 && x < box[2]+3 && z > box[1]-3 && z < box[3]+3 && polys.some(p => pointInPoly(x, z, p))) ? 6
+    : campus.water.some(p => pointInPoly(x, z, p)) ? 4 : index.covers(x, z, .3, () => true) ? 2 : 0;
+  const lamp = [170, -221, .4], plants = layPlants(c, [lamp]), clear = graphClearance(campus);
+  assert.ok(plants.filter(p => p.kind === 'hedge').length > 2000 && plants.filter(p => p.kind === 'ball').length > 500);
+  const doors = campus.buildings.flatMap(b => b.doors);
+  for (const p of plants) {
+    assert.ok(clear(p.x, p.z) >= 1.2, '灌木挡住步道 ' + [p.x, p.z]);
+    assert.ok(Math.hypot(p.x-lamp[0], p.z-lamp[1]) > .7);
+    for (const d of doors) {
+      const dx = p.x-d.x, dz = p.z-d.z, along = dx*d.nx+dz*d.nz;
+      assert.ok(along < -.5 || along > 9 || Math.abs(dx*d.nz-dz*d.nx) > 1.6, '灌木挡住楼门 ' + [p.x, p.z]);
+    }
+  }
+  for (const kind of ['hedge', 'ball']) {
+    const near = plantGeometry(kind, true), far = plantGeometry(kind, false);
+    validate(near); validate(far);
+    assert.ok(far.index.count * 4 < near.index.count * 3);
+  }
+});
+
+test('树冠各叶团彼此相接，两种株型四档网格有效且逐级精简', () => {
+  for (const [kind, form] of [[0,0],[0,1],[1,0],[1,1],[2,0],[3,0],[3,1]]) {
+    let last = Infinity;
+    for (let lod = 0; lod < 4; lod++) {
+      const g = treeGeo(kind, lod, form); validate(g);
+      assert.ok(g.index.count < last); last = g.index.count;
+      g.computeBoundingBox(); assert.ok(g.boundingBox.max.y > 4 && g.boundingBox.max.y < 13 && g.boundingBox.min.y > -.6);
+    }
+    if (kind === 2) continue;
+    const clumps = crownClumps(kind, form);
+    for (const a of clumps) assert.ok(clumps.some(b => b !== a && Math.hypot(...a.c.map((v, i) => v-b.c[i])) < a.r + b.r), '叶团悬空');
   }
 });

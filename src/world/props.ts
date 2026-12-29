@@ -19,7 +19,7 @@ export type { Hoop };
 
 export class Props {
   group = new THREE.Group(); benches: Bench[] = []; racks: Rack[] = []; hoops: Hoop[] = [];
-  lamps: [number, number][] = []; private lampMat: THREE.MeshStandardMaterial; private pool: THREE.InstancedMesh; private lights: THREE.PointLight[] = []; private entrances!: Entrances; private signMat!: THREE.MeshStandardMaterial; private gate: Gate; private tiles: THREE.InstancedMesh[] = [];
+  lamps: [number, number][] = []; readonly bins: [number, number][] = []; private lampMat: THREE.MeshStandardMaterial; private pool: THREE.InstancedMesh; private lights: THREE.PointLight[] = []; private entrances!: Entrances; private signMat!: THREE.MeshStandardMaterial; private gate: Gate; private tiles: THREE.InstancedMesh[] = [];
 
   private doorLights: [number, number, number][] = [];
   private rackDetail = bikeGeometry();
@@ -65,8 +65,13 @@ export class Props {
       glow.elements[1] = .88 * (grade(lower,x+.5,z) - grade(lower,x-.5,z));
       pools.push(glow);
     }
-    const pole = new Mesher(); pole.box(0, 0, 0, 0.35, 0.26, 0.26); pole.box(0, 0, 0.35, 4.6, 0.11, 0.11); pole.box(0, 0, 4.6, 4.68, 0.5, 0.5); this.tile(pole.build(), metal, lm);
-    const head = new Mesher(); head.box(0, 0, 4.18, 4.6, 0.3, 0.3); this.lampMat = new THREE.MeshStandardMaterial({ color: 0xf4efe2, emissive: 0xffd9a0, emissiveIntensity: 0, roughness: 0.4 }); inst(head.build(), this.lampMat, lm, false);
+    // 庭院灯：法兰底座、套筒、收分灯杆，灯罩上大下小，四根细肋托住伞形灯帽。
+    const pole = new Mesher(), turned = (m: Mesher, rings: [number, number][], sides: number) => { for (let i = 1; i < rings.length; i++) m.rod([0, rings[i - 1][0], 0], [0, rings[i][0], 0], rings[i - 1][1], sides, rings[i][1]); };
+    turned(pole, [[0, 0.17], [0.05, 0.17], [0.07, 0.1], [0.52, 0.088], [0.56, 0.1], [0.6, 0.062], [3.98, 0.043], [4.02, 0.07], [4.06, 0.05], [4.17, 0.165], [4.185, 0.12]], 10);
+    turned(pole, [[4.585, 0.2], [4.595, 0.29], [4.62, 0.29], [4.7, 0.13], [4.74, 0.035], [4.82, 0.012]], 12);
+    for (let i = 0; i < 4; i++) { const a = (i + 0.5) * Math.PI / 2; pole.rod([Math.cos(a) * 0.158, 4.17, Math.sin(a) * 0.158], [Math.cos(a) * 0.205, 4.6, Math.sin(a) * 0.205], 0.011, 4); }
+    this.tile(pole.build(), metal, lm);
+    const head = new Mesher(); turned(head, [[4.18, 0.145], [4.59, 0.19]], 14); this.lampMat = new THREE.MeshStandardMaterial({ color: 0xf4efe2, emissive: 0xffd9a0, emissiveIntensity: 0, roughness: 0.4 }); inst(head.build(), this.lampMat, lm, false);
     const pg = new THREE.PlaneGeometry(15, 15).rotateX(-Math.PI / 2).translate(0, 0.05, 0), pm = new THREE.MeshBasicMaterial({ map: T.glowTex(), color: 0xffc67c, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }); this.pool = inst(pg, pm, pools, false); this.pool.renderOrder = 3; this.pool.receiveShadow = false;
     for (let i = 0; i < 6; i++) { const l = new THREE.PointLight(0xffc988, 0, 22, 1.7); this.lights.push(l); this.group.add(l); }
 
@@ -88,6 +93,24 @@ export class Props {
     this.tile(bw.build(), new THREE.MeshStandardMaterial({ color: 0x9a6a42, roughness: 0.75 }), bm); this.tile(bf.build(), metal, bm); for (const b of this.benches) col.addCircle(b.x, b.z, 0.42, 0.9);
     for (const { x,z,rot } of avenueSeats) this.benches.push({ x,z,rot,y:0 });
 
+
+    // 分类垃圾桶：隔一张长椅放一组，与椅子同向
+    const bin = new ColoredMesher(), bins: THREE.Matrix4[] = [];
+    bin.color(0x3a3f42).box(0, 0, 0, 0.09, 1.02, 0.4); for (const s of [-0.5, 0, 0.5]) bin.box(s, 0, 0.09, 1.02, 0.035, 0.42);
+    for (const [s, body, lid] of [[-0.25, 0x5e666a, 0x474e52], [0.25, 0x1f5f9c, 0x184a7a]]) {
+      bin.color(body).box(s, 0, 0.09, 0.74, 0.45, 0.38); bin.color(0x14181a).box(s, 0, 0.74, 0.9, 0.43, 0.3); bin.color(lid).box(s, 0, 0.9, 0.96, 0.46, 0.4);
+      bin.color(0x9aa2a5).box(s + 0.17, 0.193, 0.36, 0.5, 0.02, 0.02);
+    }
+    // 桶面图标：左为带盖的桶，右为三角循环标志
+    bin.color(0xe6ebec).box(-0.27, 0.191, 0.42, 0.53, 0.09, 0.006); bin.box(-0.27, 0.191, 0.545, 0.562, 0.12, 0.006);
+    for (let i = 0; i < 3; i++) { const P = (k: number) => { const a = Math.PI / 2 + (k * Math.PI * 2) / 3; return [0.23 + Math.cos(a) * 0.075, 0.475 + Math.sin(a) * 0.075, 0.192]; }, a = P(i), b = P(i + 1); bin.rod(a, b.map((v, k) => a[k] + (v - a[k]) * 0.78), 0.011, 4); }
+    bin.color(0x3a3f42).box(0, 0, 1.02, 1.06, 1.12, 0.52, 0, 1, true);
+    this.benches.slice(0, bm.length).forEach((b, i) => {
+      if (i % 2) return; const s = i % 4 ? 1.62 : -1.62, x = b.x + Math.cos(b.rot) * s, z = b.z - Math.sin(b.rot) * s;
+      if (!free(x, z) || c.trees.some((t) => (t[0] - x) ** 2 + (t[1] - z) ** 2 < 1.4)) return;
+      bins.push(RY(x, 0, z, b.rot)); this.bins.push([x, z]); col.addCircle(x, z, 0.46, 1.05);
+    });
+    this.tile(bin.build(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.15 }), bins);
 
     this.gate = new Gate(c);
     this.group.add(this.gate);
@@ -246,6 +269,13 @@ export class Props {
       if (k.n) { const u = at.uv[si++]; let bi = 0, bl = 0; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) { const L = Math.hypot(r[i] - r[j], r[i + 1] - r[j + 1]); if (L > bl) { bl = L; bi = i; } } void bi; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) { const L = Math.hypot(r[i] - r[j], r[i + 1] - r[j + 1]); if (L < 5) continue; let nx = -(r[i + 1] - r[j + 1]) / L, nz = (r[i] - r[j]) / L; const mx = (r[i] + r[j]) / 2, mz = (r[i + 1] + r[j + 1]) / 2; if ((mx - cx) * nx + (mz - cz) * nz < 0) { nx = -nx; nz = -nz; } const h = 0.9, w = Math.min(h * u.ar, L), tx = nz, tz = -nx, ox = mx + nx * 0.08, oz = mz + nz * 0.08; sg.quad([ox - (tx * w) / 2, y - 0.6, oz - (tz * w) / 2], [ox + (tx * w) / 2, y - 0.6, oz + (tz * w) / 2], [ox + (tx * w) / 2, y + 0.3, oz + (tz * w) / 2], [ox - (tx * w) / 2, y + 0.3, oz - (tz * w) / 2], [nx, 0, nz], [u.u0, u.v0, u.u1, u.v1]); } }
     }
     add(fr, metal); add(rf, white); add(sg, new THREE.MeshStandardMaterial({ map: at.tex, emissive: 0xffffff, emissiveMap: at.tex, emissiveIntensity: 0.12, roughness: 0.5 }), false);
+  }
+
+  /** 灌木要让开的构件：[x, z, 半径] */
+  footprints(): [number, number, number][] {
+    return [...this.lamps.map(([x, z]): [number, number, number] => [x, z, 0.4]), ...this.bins.map(([x, z]): [number, number, number] => [x, z, 1.1]),
+      ...this.benches.flatMap((b): [number, number, number][] => [[b.x, b.z, 1.2], [b.x + Math.sin(b.rot) * 1.1, b.z + Math.cos(b.rot) * 1.1, 1.2]]),
+      ...this.racks.flatMap((r) => r.slots.map((s): [number, number, number] => [s.x, s.z, 1.7]))];
   }
 
   update(p: THREE.Vector3, night: number, time: number, cam: THREE.Camera) {

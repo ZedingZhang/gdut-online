@@ -1,7 +1,7 @@
 // 地面：在立交处按道路层级分坡。建筑之后，从标线到草地只着色最上层，避免反复覆盖和远处闪面。
 import * as THREE from 'three';
-import type { Campus, Poly, Ring } from './campus';
-import { EAST, edgeZ, lower, upper, WEST } from './crossing';
+import { Surf, type Campus, type Poly, type Ring } from './campus';
+import { EAST, edgeZ, lower, onBridge, upper, WEST } from './crossing';
 import { fitRoad } from './grading';
 import { campusPaving } from './paving';
 import { sprintLines } from './track';
@@ -10,18 +10,34 @@ import { Mesher } from './geo';
 import { spatialMesh } from './visibility';
 import * as T from '../engine/textures';
 import type { Water } from './water';
+import { buildKerbs, crossingStripes, custom, kerbRuns, RoadIndex, roadDetails } from './kerbs';
+import type { GroundMask } from './groundMask';
+import { NEAR_SHADOW } from '../engine/layers';
 
-type GroundUniforms = Water['puddles'] & { uWet: { value: number }; uNightK: { value:number } };
+type GroundUniforms = Water['puddles'] & GroundMask & { uWet: { value: number }; uNightK: { value:number } };
 
 export const groundNoiseGLSL = /* glsl */ `
 float gh(vec2 p){ p = mod(p, 1024.); vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }
 float puddle(vec2 p){ return smoothstep(.48, .72, gn(p * .33) * .7 + gn(p * 1.1) * .3); }
 `;
+// 落叶：每格至多一片，朝向、大小和枯黄程度各异。像素大于叶片时淡成底色。
+const LITTER = /* glsl */ `
+void litter(inout vec3 col, vec2 p, float amount, float px){
+  float vis = 1. - smoothstep(.012, .05, px); if (amount * vis < .01) return;
+  for (int i = 0; i < 2; i++) {
+    vec2 q = p * (i == 0 ? 5.2 : 6.7) + float(i) * 17.3, c = floor(q); float h = gh(c + 3.); if (h > amount) continue;
+    vec2 d = fract(q) - .5 - (vec2(gh(c + 11.), gh(c + 29.)) - .5) * .4; float a = gh(c + 47.) * 6.283, s = .2 + .13 * gh(c + 61.);
+    d = mat2(cos(a), -sin(a), sin(a), cos(a)) * d; d.y *= 2.1 + 1.2 * abs(d.x) / s;
+    float r = length(d) / s, m = 1. - smoothstep(.82, 1., r), k = gh(c + 83.);
+    vec3 leaf = mix(vec3(.23,.12,.045), vec3(.4,.27,.075), k); if (k > .8) leaf = vec3(.17,.21,.06);
+    col = mix(col, leaf * (.75 + .4 * smoothstep(.0, .12, abs(d.y))), m * vis * .92);
+  }
+}`;
 // 用与遮雨判定相同的桥缘界线，在桥口逐渐衰减积水与天光。
 const limits = (x: number) => `vec2(${edgeZ(x,1).toFixed(3)}, ${edgeZ(x,2).toFixed(3)})`;
 /** 地表材质：贴图 + 大尺度明暗斑驳 + 雨天湿润 */
-function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: number; uniforms: GroundUniforms; overlay?: boolean; ns?: number }): THREE.MeshStandardMaterial {
+function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: number; uniforms: GroundUniforms; overlay?: boolean; ns?: number; worn?: boolean }): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ map: p.map, normalMap: p.normalMap ?? null, color: o.color ?? 0xffffff, roughness: o.rough ?? 0.95, metalness: 0 });
   if (p.normalMap) m.normalScale.set(o.ns ?? 0.7, o.ns ?? 0.7);
   if (o.overlay) {
@@ -29,16 +45,39 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
     m.stencilZPass = THREE.ReplaceStencilOp;
   }
   const mac = (o.macro ?? 0.25).toFixed(3), soft = p === T.grassTex() || p === T.forestTex() || p === T.turfTex(); // 草地渗水，不积水
+  const wild = soft && p !== T.turfTex(), tar = p === T.asphaltTex(), worn = !!o.worn;
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, o.uniforms);
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.)).xyz;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uWet;${groundNoiseGLSL}`)
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uWet; uniform sampler2D uMask; uniform vec4 uMaskBox;${groundNoiseGLSL}${LITTER}`)
       .replace('#include <map_fragment>', `#include <map_fragment>
         float mac = gn(vWP.xz * .045) * .6 + gn(vWP.xz * .21) * .4;
         ${soft ? `vec3 tb = texture2D(map, vMapUv * .37 + .31).rgb, tc = texture2D(map, vMapUv * mat2(.8,.6,-.6,.8) * 1.63).rgb; diffuseColor.rgb = diffuse * mix(mix(sampledDiffuseColor.rgb, tc, .4), tb, .3 + .4 * gn(vWP.xz * .5)); // 三种尺度混合，看不出重复
-        float dry = smoothstep(.5, .85, gn(vWP.xz * .09 + 31.) * .75 + gn(vWP.xz * 1.3) * .25); diffuseColor.rgb *= mix(vec3(1.), vec3(1.42,1.08,.78), dry * .7);`
+        float dry = smoothstep(.5, .85, gn(vWP.xz * .09 + 31.) * .75 + gn(vWP.xz * 1.3) * .25); diffuseColor.rgb *= mix(vec3(1.), vec3(1.42,1.08,.78), dry * .7);
+        // 混播草坪一片偏黄一片偏蓝，整体比纯绿沉一些
+        diffuseColor.rgb *= mix(vec3(.9,.97,1.05), vec3(1.06,1.,.88), smoothstep(.3,.7,gn(vWP.xz * .023 + 7.)));
+        diffuseColor.rgb = mix(vec3(dot(diffuseColor.rgb, vec3(.3,.59,.11))) * vec3(1.08,1.,.72), diffuseColor.rgb, .78) * .94;`
         : `float gw = max(fwidth(vWP.x), fwidth(vWP.z)), dk = 1. - smoothstep(.003, .03, gw), sp = gn(vWP.xz * 61.) * .55 + gn(vWP.xz * 137.) * .45, stain = smoothstep(.42, .8, gn(vWP.xz * 1.7) * .5 + gn(vWP.xz * .37 + 9.) * .5);
-        diffuseColor.rgb *= (1. + (sp - .5) * .34 * dk) * (1. - .16 * stain);`}
+        diffuseColor.rgb *= (1. + (sp - .5) * .34 * dk) * (1. - .16 * stain);
+        ${tar ? `// 贴近时看得出骨料：深色沥青里嵌着浅色石子
+        float px = 1. - smoothstep(.0025, .009, gw), ag = gn(vWP.xz * 173.) * .5 + gn(vWP.xz * 311.) * .5;
+        diffuseColor.rgb *= 1. + px * ((ag - .5) * .8 + .55 * smoothstep(.68, .8, ag));
+        // 细裂缝只出现在老化的路段；近处才看得见
+        float old = smoothstep(.5, .72, gn(vWP.xz * .06 + 3.)), near = 1. - smoothstep(.006, .035, gw);
+        if (old * near > .01) {
+          vec2 cq = vWP.xz * .8 + (vec2(gn(vWP.xz * 2.1), gn(vWP.xz * 2.1 + 40.)) - .5) * 1.1;
+          float cw = min(abs(gn(cq) - .5), abs(gn(cq * 1.7 + 19.) - .5) * 1.3);
+          diffuseColor.rgb *= 1. - .55 * old * near * (1. - smoothstep(.004, .016 + gw * .8, cw));
+        }` : ''}
+        ${worn ? `// 标线被车轮磨掉一部分，露出底下的沥青
+        float rub = smoothstep(.5, .74, gn(vWP.xz * 2.3) * .42 + gn(vWP.xz * 19.) * .34 + gn(vWP.xz * 71.) * .24 + (gn(vWP.xz * .31) - .5) * .3);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.09), rub * mix(.35, .78, dk));` : ''}`}
+        ${soft && !wild ? '' : `vec3 gm = texture2D(uMask, (vWP.xz - uMaskBox.xy) * uMaskBox.zw).rgb;
+        ${wild ? `if (gm.r + gm.g + gm.b > .02) { float ns = gn(vWP.xz * 1.9) * .5 + gn(vWP.xz * 7.3) * .32 + gn(vWP.xz * 23.) * .18;
+        float bare = smoothstep(.5, .8, max(gm.r, max(gm.g * .82, gm.b * .72)) + (ns - .5) * 1.05);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.135,.098,.06) * (.7 + .6 * gn(vWP.xz * 31.)), bare * .8); }`
+        : `diffuseColor.rgb *= mix(vec3(1.), vec3(.74,.71,.65), clamp(gm.g * .75 + gm.r * .5 * (.4 + stain), 0., .85));`}
+        litter(diffuseColor.rgb, vWP.xz, gm.r * ${wild ? '.62' : '.3'}, max(fwidth(vWP.x), fwidth(vWP.z)));`}
         diffuseColor.rgb *= 1. + (mac - .5) * 2. * ${mac};
         float roof = 0.;
         if (vWP.y <= 0. && vWP.x > ${WEST}. && vWP.x < ${EAST}.) {
@@ -93,7 +132,7 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
         }
         #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => 'surf' + mac + soft;
+  m.customProgramCacheKey = () => 'surf' + mac + soft + wild + tar + worn;
   return m;
 }
 
@@ -156,25 +195,27 @@ export function buildGround(c: Campus, uniforms: GroundUniforms): { group: THREE
     return m;
   };
   const curb = S(T.concreteTex(), { color: 0xc9c5bb, macro: 0.1 });
-  const asphalt = S(T.asphaltTex(), { macro: 0.16, rough: 0.92 });
+  const asphalt = S(T.asphaltTex(), { macro: 0.16, rough: 0.92, ns: 0.42 });
 
   add(areaMesh('apron', 4), S(T.courtTex(), { color: 0x277f70, macro: .15 }));
   add(areaMesh('parking', 4), S(T.asphaltTex(), { color: 0xd5d8da, macro: 0.12 }));
   const cars = kinds(['primary', 'secondary', 'secondary_link', 'tertiary', 'tertiary_link', 'residential', 'unclassified', 'service']);
-  add(rib(cars, 0.5, 3), curb);
-  const walks = kinds(['footway', 'pedestrian', 'path', 'steps']).filter((r) => !r.crossing);
+  add(rib(cars, 0.34, 3), curb);
+  const walks = kinds(['footway', 'pedestrian', 'path', 'steps']); // 过街处的引道也铺砖，车行道会盖在上面
   add(rib(walks, 0.3, 3), curb);
   add(areaMesh('plaza', 4), S(T.plazaTex(), { macro: 0.14 }));
   add(rib(walks, 0, 2.2), S(T.pavingTex(), { macro: 0.16 }));
   const white = new Mesher(), yellow = new Mesher();
   const road = rib(cars, 0, 4);
   const paving = campusPaving(c, road, white, yellow);
-  const paint = (col: number) => S(T.courtTex(), { color: col, macro: 0.1, rough: 0.7 });
+  const paint = (col: number, worn = false) => S(T.courtTex(), { color: col, macro: 0.1, rough: 0.7, worn });
   add(paving.bands, S(T.plazaTex(), { color: 0xb7bbc2, macro: .14 }));
   add(rib(kinds(['cycleway']).filter(r => !teachingLane(r)), 0, 4), S(T.asphaltTex(), { color: 0xf0a894, macro: 0.12 }));
   add(paving.blue, paint(0x109cd4));
   add(paving.red, paint(0xc56653));
   add(road, asphalt);
+  const runs = kerbRuns(c), index = new RoadIndex(c.roads), { iron, patches } = roadDetails(c, runs);
+  add(patches, S(T.asphaltTex(), { color: 0x8d9096, macro: 0.05 }));
   add(paving.squares, S(T.grassTex(), { color: 0xb5be92, macro: .19 }));
 
   // 标线
@@ -187,15 +228,23 @@ export function buildGround(c: Campus, uniforms: GroundUniforms): { group: THREE
     fitRoad(yellow, r.bridge ? upper : lower, yi);
   }
   const crossings = white.idx.length;
-  for (const r of c.roads) if (r.crossing) { // 斑马线：条纹平行于车行方向
-    const p = r.pts;
-    for (let i = 2; i < p.length; i += 2) {
-      const ax = p[i - 2], az = p[i - 1], dx = p[i] - ax, dz = p[i + 1] - az, L = Math.hypot(dx, dz), ux = dx / L, uz = dz / L;
-      for (let t = 0.5; t < L - 0.2; t += 0.95) { const x = ax + ux * t, z = az + uz * t; white.ribbon(Float32Array.of(x - uz * 1.8, z + ux * 1.8, x + uz * 1.8, z - ux * 1.8), 0.46, 0, 1, false); }
-    }
-  }
+  for (const s of crossingStripes(c, index)) white.ribbon(s, 0.46, 0, 1, false); // 斑马线：条纹平行于车行方向
   fitRoad(white, lower, crossings);
-  add(white, paint(0xe8e8e4)); add(yellow, paint(0xd9a92e));
+  add(white, paint(0xe8e8e4, true)); add(yellow, paint(0xd9a92e, true));
+  fitRoad(iron, lower); add(iron, S(T.ironTex(), { macro: 0.05, rough: 0.62, ns: 1 }));
+  // 铺装上的树留出方形树池：石条围边，中间是露土和落叶
+  const soil = new Mesher(), pits = new Mesher();
+  for (const [x, z, kind, s] of c.trees) {
+    if (c.groundSurface(x, z) !== Surf.Pave || Math.abs(c.hillAt(x, z)) > 0.001 || custom(x, z) || onBridge(x, z, 2)) continue;
+    const h = (kind === 1 ? 1.15 : 0.62) * Math.max(0.9, s), near = c.roads.some((r) => !r.crossing && r.kind !== 'steps' && r.w < 5 && Math.abs(r.pts[0] - x) + Math.abs(r.pts[1] - z) < 400 && index.covers(x, z, 0.2, (o) => o === r));
+    if (near) continue; // 贴着窄步道的树不围，免得石条伸进路中
+    soil.flat([Float32Array.of(x - h, z - h, x + h, z - h, x + h, z + h, x - h, z + h)], 0, 5);
+    for (const t of [-1, 1]) { pits.box(x, z + t * (h + 0.06), 0, 0.09, 2 * h + 0.24, 0.12, 0, 2); pits.box(x + t * (h + 0.06), z, 0, 0.09, 0.12, 2 * h, 0, 2); }
+  }
+  add(soil, S(T.forestTex(), { macro: 0.2 }));
+  if (pits.count) { const mesh = spatialMesh(pits, new THREE.MeshStandardMaterial({ map: T.concreteTex().map, color: 0xd6d1c6, roughness: 0.9 })); mesh.receiveShadow = mesh.castShadow = true; mesh.matrixAutoUpdate = false; mesh.name = 'kerbs'; group.add(mesh); }
+  const kerbMat = new THREE.MeshStandardMaterial({ ...T.kerbTex(), roughness: 0.9 }), kerbs = spatialMesh(buildKerbs(runs), kerbMat);
+  kerbs.receiveShadow = true; kerbs.castShadow = true; kerbs.layers.enable(NEAR_SHADOW); kerbs.matrixAutoUpdate = false; kerbs.name = 'kerbs'; group.add(kerbs);
 
   // 运动场
   const courts: Court[] = [];

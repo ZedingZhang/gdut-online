@@ -65,6 +65,23 @@ export class Sky {
   private rainMesh: THREE.LineSegments; private rainMat: THREE.ShaderMaterial;
   private pm: THREE.PMREMGenerator; private envScene = new THREE.Scene(); private envRT: THREE.WebGLRenderTarget | null = null; private envKey = '';
   readonly far = new THREE.Group();
+  /** 两三公里外的楼群：隔着霭气，白天隐约看得出窗带，入夜亮起零星灯火 */
+  private farMat = new THREE.ShaderMaterial({ uniforms: { uHaze: { value: new THREE.Color() }, uAmb: { value: new THREE.Color() }, uSunCol: { value: new THREE.Color() }, uSun: { value: new THREE.Vector3() }, uThick: { value: 0.7 }, uNight: { value: 0 } },
+    vertexShader: `varying vec3 vN, vP; varying float vId; void main(){ mat4 M = modelMatrix; vId = .5;
+      #ifdef USE_INSTANCING
+      M = modelMatrix * instanceMatrix; vId = fract(sin(dot(instanceMatrix[3].xz, vec2(12.98, 78.23))) * 437.58);
+      #endif
+      vec4 p = M * vec4(position, 1.); vN = normalize(mat3(M) * normal); vP = p.xyz - modelMatrix[3].xyz; gl_Position = projectionMatrix * viewMatrix * p; }`,
+    fragmentShader: `uniform vec3 uHaze, uAmb, uSunCol, uSun; uniform float uThick, uNight; varying vec3 vN, vP; varying float vId;
+      float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      void main(){ vec3 n = normalize(vN); float u = abs(n.x) > abs(n.z) ? vP.z : vP.x, y = vP.y, up = step(.5, n.y);
+        vec2 w = vec2(u / (6. + 3. * vId), y / 7.), f = abs(fract(w) - .5), px = fwidth(w); float seen = 1. - smoothstep(.35, .9, max(px.x, px.y));
+        float glass = (1. - smoothstep(.26, .4, f.y)) * (.6 + .4 * (1. - smoothstep(.3, .42, f.x))) * (1. - up);
+        vec3 base = mix(vec3(.62, .58, .53), vec3(.44, .5, .57), step(.55, vId)) * (.8 + .4 * fract(vId * 7.3)); base *= 1. - .42 * mix(.45, glass, seen);
+        vec3 c = base * (uAmb + uSunCol * max(dot(n, uSun), 0.));
+        float haze = clamp(uThick + .26 * exp(-max(y, 0.) / 70.), 0., .97); c = mix(c, uHaze, haze);
+        float lit = step(.76, h2(floor(w) + floor(vId * 90.))) * (1. - up); c += mix(vec3(1., .72, .4), vec3(.75, .86, 1.), step(.75, h2(floor(w) + 9.))) * mix(.2, lit * (1. - smoothstep(.3, .45, f.y)), seen) * uNight * .13;
+        gl_FragColor = vec4(c, 1.); }` });
 
   constructor(scene: THREE.Scene, private r: THREE.WebGLRenderer) {
     this.scene = scene;
@@ -86,7 +103,7 @@ export class Sky {
     for (let i = 0; i < n; i++) { const x = Math.random() * 36, y = Math.random() * 24, z = Math.random() * 36; pos.set([x, y, z, x, y, z], i * 6); e[i * 2 + 1] = 1; }
     const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.BufferAttribute(pos, 3)); rg.setAttribute('e', new THREE.BufferAttribute(e, 1));
     this.rainMesh = new THREE.LineSegments(rg, this.rainMat); this.rainMesh.frustumCulled = false; this.rainMesh.renderOrder = 50; this.rainMesh.visible = false; scene.add(this.rainMesh);
-    this.skyline();
+    this.farMat.uniforms.uSun.value = this.sunDir; this.skyline();
   }
   setShadows(size: number, d: number, far: number) {
     const s = this.sun.shadow, c = s.camera, f = this.sunFar; c.left = c.bottom = -d; c.right = c.top = d; c.updateProjectionMatrix(); s.mapSize.set(size, size); s.map?.dispose(); s.map = null;
@@ -106,14 +123,17 @@ export class Sky {
 
   /** 远处城市天际线与广州塔剪影（方位：校区西北） */
   private skyline() {
-    const mat = new THREE.MeshBasicMaterial({ color: 0x8fa3b8, fog: false, transparent: true, opacity: 0.55, depthWrite: false }); this.far.userData.mat = mat;
-    const geo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), n = 190, im = new THREE.InstancedMesh(geo, mat, n), m = new THREE.Matrix4();
-    for (let i = 0; i < n; i++) { const a = -Math.PI * 0.5 + (i / n - 0.5) * Math.PI * 1.5 + Math.sin(i * 7.1) * 0.02, R = 2300 + ((i * 97) % 700), h = 60 + Math.pow(((i * 53) % 100) / 100, 2.5) * 330 * (0.5 + 0.5 * Math.exp(-Math.pow((a + 2.0) * 2.2, 2) * 1)), w = 34 + ((i * 31) % 50); m.makeScale(w, h, w).setPosition(Math.cos(a) * R, -10, Math.sin(a) * R); im.setMatrixAt(i, m); }
+    const mat = this.farMat;
+    const geo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), n = 190, im = new THREE.InstancedMesh(geo, mat, n * 2), m = new THREE.Matrix4(); let count = n;
+    for (let i = 0; i < n; i++) { const a = -Math.PI * 0.5 + (i / n - 0.5) * Math.PI * 1.5 + Math.sin(i * 7.1) * 0.02; if (Math.abs(a + 2.302) < 0.06) { im.setMatrixAt(i, m.makeScale(0, 0, 0)); continue; } // 给广州塔留出空隙
+      const R = 2300 + ((i * 97) % 700), h = 60 + Math.pow(((i * 53) % 100) / 100, 2.5) * 330 * (0.5 + 0.5 * Math.exp(-Math.pow((a + 2.0) * 2.2, 2) * 1)), w = 34 + ((i * 31) % 50); m.makeScale(w, h, w).setPosition(Math.cos(a) * R, -10, Math.sin(a) * R); im.setMatrixAt(i, m);
+      if (h > 120) { const k = 0.5 + ((i * 17) % 30) / 100; m.makeScale(w * k, h * (1.05 + ((i * 11) % 14) / 100), w * k).setPosition(Math.cos(a) * R, -10, Math.sin(a) * R); im.setMatrixAt(count++, m); } } // 高楼顶部收进一段
+    im.count = count;
     im.frustumCulled = false; this.far.add(im);
     const pts: THREE.Vector2[] = []; for (let i = 0; i <= 24; i++) { const t = i / 24; pts.push(new THREE.Vector2(9 + 17 * Math.pow(Math.abs(t - 0.62) / 0.62, 1.6), t * 454)); }
     const tower = new THREE.Mesh(new THREE.LatheGeometry(pts, 14), mat), mast = new THREE.Mesh(new THREE.CylinderGeometry(1, 3.5, 146, 6).translate(0, 454 + 73, 0), mat);
     const T = new THREE.Group(); T.add(tower, mast); T.position.set(-1750, -10, -1950); this.far.add(T);
-    this.far.traverse((o) => { o.renderOrder = -150; (o as THREE.Mesh).castShadow = false; }); this.scene.add(this.far);
+    this.far.traverse((o) => { o.renderOrder = 90; (o as THREE.Mesh).castShadow = false; }); this.scene.add(this.far);
   }
 
   /** hour: 0..24 */
@@ -136,7 +156,7 @@ export class Sky {
     this.hemi.intensity = lerp(a.hi, b.hi, t) * (1 + g * 0.35);
     this.exposure = lerp(a.exp, b.exp, t);
     this.fog.color.copy(u.uHor.value).lerp(u.uMid.value, 0.35); this.fog.density = 0.00085 + g * 0.0007 + this.rain * 0.0009;
-    const fm = this.far.userData.mat as THREE.MeshBasicMaterial; fm.color.copy(u.uHor.value).lerp(u.uTop.value, 0.42); fm.opacity = 0.62 - g * 0.35; this.far.position.set(camPos.x * 0.85, 0, camPos.z * 0.85);
+    const fm = this.farMat.uniforms; fm.uHaze.value.copy(u.uHor.value).lerp(u.uMid.value, 0.3); fm.uSunCol.value.copy(sc).multiplyScalar(isDay ? lerp(a.si, b.si, t) * 0.28 * (1 - g * 0.8) : 0.02); fm.uAmb.value.copy(this.hemi.color).multiplyScalar(this.hemi.intensity * 0.3 * (1 - this.night * 0.85)); fm.uThick.value = 0.66 + g * 0.2; fm.uNight.value = this.night; this.far.position.set(camPos.x * 0.85, 0, camPos.z * 0.85);
     this.wet.uWet.value = damp(this.wet.uWet.value, this.rain > 0.3 ? 1 : 0, this.rain > 0.3 ? 0.25 : 0.06, dt);
     this.rainMesh.visible = this.rain > 0.03 && !sheltered; if (this.rainMesh.visible) { const w = this.rainMat.uniforms; w.uTime.value = time; w.uC.value.copy(camPos); w.uA.value = this.rain * (1 - this.night * 0.45); w.uCol.value.copy(u.uHor.value).multiplyScalar(1.15); }
     // 环境反射贴图：光照明显变化时才重算

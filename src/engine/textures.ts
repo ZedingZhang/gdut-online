@@ -94,6 +94,36 @@ export const tileTex = () => memo('tile', () => {
   const c = paint(S, (i, x, y) => { const e = Math.min(x % B, B - (x % B), y % B, B - (y % B)), t = Math.min(1, e / 1.6), k = pal[((y / B) | 0) * 4 + ((x / B) | 0)] * (0.95 + n2[i] * 0.1) * (n[i] > 0.66 ? 0.93 : n[i] < 0.33 ? 1.035 : 1); h[i] = t; return mix([150, 146, 138], [218 * k, 214 * k, 205 * k], t); });
   return { map: tex(c), normalMap: normalFrom(h, S, 0.7) };
 });
+/** 路缘石：横向 2 米两块，纵向依次为立面、倒角、顶面 */
+export const kerbTex = () => memo('kerb', () => {
+  const S = 256, n = fractal(S, 32, 4, 141, 0.75), n2 = fractal(S, 4, 4, 142), h = new Float32Array(S * S);
+  const c = paint(S, (i, x, y) => {
+    const e = Math.min(x % 128, 128 - (x % 128)), t = Math.min(1, e / 1.8), v = 1 - y / S, k = (x < 128 ? 1 : 0.95) * (0.84 + n[i] * 0.2 + n2[i] * 0.16) * (v < 0.36 ? 0.62 + v * 0.95 : 1); h[i] = t * 0.7 + n[i] * 0.3;
+    return mix([70, 66, 60], [178 * k, 175 * k, 167 * k], t);
+  });
+  return { map: tex(c), normalMap: normalFrom(h, S, 1.4) };
+});
+/** 铸铁件：左半是检查井盖，右半是雨水篦 */
+export const ironTex = () => memo('iron', () => {
+  const S = 512, n = fractal(S, 64, 3, 151, 0.8), n2 = fractal(S, 8, 4, 152), h = new Float32Array(S * S);
+  const c = paint(S, (i, x, y) => {
+    let up = 0, hole = 0, rim = 0;
+    if (x < 256) {
+      const dx = x - 128, dy = y / 2 - 128, r = Math.hypot(dx, dy), a = Math.atan2(dy, dx);
+      if (r > 122) { const k = 0.82 + n[i] * 0.36; h[i] = 0.55 + n[i] * 0.2; return [84 * k, 84 * k, 86 * k]; } // 井圈外与路面同色
+      rim = r > 108 && r < 113 ? 1 : 0;
+      up = r > 113 ? 0.75 : r > 96 ? 0.6 : r > 84 ? 1 : r > 30 ? ((Math.floor((dx + 512) / 11) + Math.floor((dy + 512) / 11)) % 2 ? 1 : 0.35) : Math.abs(r - 20) < 4 || Math.abs(Math.sin(a * 3)) < 0.2 ? 1 : 0.4;
+      if (Math.abs(r - 70) < 5 && Math.abs(dy) < 9) hole = 1;
+    } else {
+      const u = x - 256, frame = Math.min(u, 255 - u, y / 2, 255 - y / 2);
+      if (frame < 16) up = 0.9; else if (Math.abs(y / 2 - 128) < 7) up = 0.9; else { up = 0.8; if ((u - 16) % 28 > 13) hole = 1; }
+    }
+    if (rim || hole) { h[i] = 0; return [15, 14, 13]; }
+    const rust = Math.max(0, n2[i] - 0.5) * 1.6, k = (0.62 + up * 0.42) * (0.8 + n[i] * 0.4); h[i] = up;
+    return mix([74 * k, 72 * k, 70 * k], [104 * k, 72 * k, 50 * k], Math.min(1, rust));
+  });
+  return { map: tex(c, true, false), normalMap: normalFrom(h, S, 1.6) };
+});
 export const stoneTex = () => pavers('stone', 5, 6, [hex('#8f8a80'), hex('#9c968a'), hex('#837d72')], hex('#4f4b44'), 91, 5);
 // 绿篱小叶采用可平铺的灰度高度场，三种色带共用一套漫反射与法线。
 export const hedgeTex = () => memo('hedge', () => {
