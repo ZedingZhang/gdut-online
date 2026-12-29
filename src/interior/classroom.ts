@@ -67,26 +67,6 @@ export function textbook(k: Kit, x: number, z: number, y: number, color: number,
   k.box(x-.051*s,z-.051*c,y+.025,y+.026,.116,.012,0xefe6ce,angle);
 }
 
-export function deskAndStool(k: Kit,wood: Kit,x: number,z: number,w: number,choice: number) {
-  const frame = 0x29343b, color = [0xbe8954,0xc99559,0xaa7449,0xb88755][choice%4];
-  const leg = w/2-.056;
-  wood.box(x,z,.717,.755,w-.028,.437,color);
-  wood.box(x,z+.201,.47,.722,w-.07,.028,color);
-  wood.box(x,z+.009,.488,.51,w-.083,.357,0x805436);
-  for (const s of [-1,1]) {
-    const u = x+s*leg;
-    k.box(u,z,.675,.718,.034,.39,frame);
-    for (const dz of [-.164,.164]) k.box(u,z+dz,.012,.7,.035,.037,frame);
-    k.box(u,z,.102,.129,.026,.355,frame);
-    wood.box(u,z+.014,.505,.713,.019,.362,color);
-    // 小方凳与人物落座高度一致，不在走道里增加碰撞。
-    for (const dz of [-.115,.115]) k.box(x+s*.155,z-.5+dz,0,.424,.034,.032,frame);
-    k.box(x+s*.155,z-.5,.157,.18,.026,.25,frame);
-  }
-  k.box(x,z-.61,.153,.182,.34,.028,frame);
-  wood.box(x,z-.5,.422,.46,.402,.32,choice%3 ? 0x864f32 : 0x9a6644);
-}
-
 export function ceilingUnits(k: Kit, width: number, depth: number, h: number) {
   const caseColor = 0xe6e5dc, shadow = 0x545859, rail = 0xa3a49f;
   for (const s of [-1,1]) {

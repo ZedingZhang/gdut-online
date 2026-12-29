@@ -1,5 +1,6 @@
 // 教室里的平面图案：后墙文化墙、投影幻灯片、电子钟、告示。布置参考学校课室管理中心公开的实拍，图案为自行绘制。
 import { FONT } from '../engine/textures';
+import { makeRng } from '../util/math';
 type G = CanvasRenderingContext2D;
 
 export const MINT = '#b9e4d6';
@@ -38,6 +39,32 @@ export function hallMural(g: G, W: number, H: number, kind: number) {
   if (kind === 1) { q.fillStyle = '#39445a'; q.fillRect(0, 0, W, H); q.globalCompositeOperation = 'source-atop'; for (let i = 0, x = 0; x < W; i++, x += 74) for (let y = 0, j = 0; y < H; y += 52, j++) { q.fillStyle = ['#56627c', '#6d7890', '#2e384b', '#8791a5'][(i * 7 + j * 5 + ((i * j) % 3)) % 4]; q.fillRect(x + (j % 2) * 26, y, 70, 48); } }
   else { const k = q.createLinearGradient(0, H * 0.2, 0, H * 0.9); k.addColorStop(0, '#1c7f9e'); k.addColorStop(1, '#2b5f9a'); q.fillStyle = k; q.fillRect(0, 0, W, H); q.globalCompositeOperation = 'source-atop'; q.fillStyle = 'rgba(255,255,255,.35)'; for (let x = 0; x < W; x += 46) q.fillRect(x, 0, 3, H); for (let y = 0; y < H; y += 46) q.fillRect(0, y, W, 3); }
   g.drawImage(c, 0, 0); text(g, kind === 1 ? '与国家同行　与时代同频' : '创新　创造　创业', cx, H * 0.67, `600 34px ${FONT}`, '#38506e');
+}
+/** 擦过很多遍的黑板：横向擦痕、残留的粉笔灰、没擦净的字迹 */
+export function chalkGround(g: G, W: number, H: number) {
+  const r = makeRng(77); g.fillStyle = '#26604f'; g.fillRect(0, 0, W, H);
+  g.lineCap = 'round';
+  for (let i = 0; i < 46; i++) { const x = r() * W, y = r() * H, L = 160 + r() * 420, a = (r() - .5) * .5; g.strokeStyle = `rgba(226,236,228,${.012 + r() * .03})`; g.lineWidth = 26 + r() * 34; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + L / 2, y + (r() - .5) * 90, x + L * Math.cos(a), y + L * Math.sin(a)); g.stroke(); }
+  g.fillStyle = 'rgba(232,240,232,.055)'; g.font = `600 58px ${KAI}`; g.textBaseline = 'middle'; g.textAlign = 'left';
+  ['f(x)=', '∑ a·b', 'Δt → 0', '例 3', 'v = ωr'].forEach((s, i) => g.fillText(s, W * (.05 + i * .19 + r() * .04), H * (.2 + r() * .6)));
+  for (let i = 0; i < 1500; i++) { g.fillStyle = `rgba(235,242,236,${r() * .08})`; g.fillRect(r() * W, r() * H, 1 + r() * 3, 1); }
+  const k = g.createLinearGradient(0, H * .8, 0, H); k.addColorStop(0, 'rgba(228,236,230,0)'); k.addColorStop(1, 'rgba(228,236,230,.12)'); g.fillStyle = k; g.fillRect(0, H * .8, W, H * .2);
+}
+/** 走廊墙上的展板：毛毡底、通知、照片和便笺，用图钉别着 */
+export function bulletin(g: G, W: number, H: number) {
+  const r = makeRng(31); g.fillStyle = '#36617a'; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 9000; i++) { g.fillStyle = r() < .5 ? 'rgba(255,255,255,.035)' : 'rgba(0,0,0,.05)'; g.fillRect(r() * W, r() * H, 2, 1); }
+  text(g, '学 风 建 设', W / 2, H * .1, `700 ${H * .1}px ${FONT}`, '#f4e6b8');
+  const pinned = (x: number, y: number, w: number, h: number, a: number, fill: string, draw: () => void) => {
+    g.save(); g.translate(x + w / 2, y + h / 2); g.rotate(a); g.fillStyle = 'rgba(0,0,0,.28)'; g.fillRect(-w / 2 + 4, -h / 2 + 6, w, h); g.fillStyle = fill; g.fillRect(-w / 2, -h / 2, w, h); g.translate(-w / 2, -h / 2); draw(); g.restore();
+    g.fillStyle = '#c8392e'; g.beginPath(); g.arc(x + w / 2, y + 9, 6, 0, 7); g.fill(); g.fillStyle = 'rgba(255,255,255,.6)'; g.beginPath(); g.arc(x + w / 2 - 2, y + 7, 2, 0, 7); g.fill();
+  };
+  const lines = (x: number, y: number, w: number, n: number, gap: number) => { g.fillStyle = '#8c8f92'; for (let i = 0; i < n; i++) g.fillRect(x, y + i * gap, w * (i % 4 === 3 ? .55 : .9 + .1 * r()), 3.4); };
+  [['关于期末考试安排的通知', .04, .2, -.012], ['奖学金评定结果公示', .235, .22, .02], ['校运会报名', .43, .19, -.02]].forEach(([s, x, y, a], i) => {
+    const w = W * .175, h = H * .48; pinned(W * (x as number), H * (y as number), w, h, a as number, i === 2 ? '#fdf3cf' : '#fbfaf5', () => { text(g, s as string, w / 2, 42, `700 ${i < 2 ? 17 : 24}px ${FONT}`, i ? '#2b3440' : '#a8291f'); lines(18, 72, w - 36, 9, 17); if (i < 2) { g.strokeStyle = 'rgba(200,40,34,.72)'; g.lineWidth = 3; g.beginPath(); g.arc(w - 52, h - 44, 24, 0, 7); g.stroke(); } });
+  });
+  for (let i = 0; i < 4; i++) { const w = W * .15, h = H * .27; pinned(W * (.645 + (i % 2) * .17), H * (.2 + Math.floor(i / 2) * .34), w, h, (r() - .5) * .07, '#fdfdfb', () => scenery(g, 8, 8, w - 16, h - 32, i)); }
+  for (let i = 0; i < 7; i++) pinned(W * (.05 + i * .082), H * .76, 74, 70, (r() - .5) * .16, ['#f7dc6a', '#f5b8c1', '#a9dbc4', '#b9d4ef'][i % 4], () => lines(9, 22, 56, 4, 11));
 }
 /** 投影幻灯片：标题、要点和一张示意图 */
 export function slide(g: G, W: number, H: number, lines: string[]) {

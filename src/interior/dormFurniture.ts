@@ -6,6 +6,8 @@ import { pick, type Rng } from '../util/math';
 import { textbook } from './classroom';
 import type { Kit, Seat } from './room';
 import { print } from './dormArt';
+import { sheet, slab } from './furniture';
+import { belongings, net } from './dormClutter';
 
 const frame = 0xc6cabe, trim = 0x929e9b, birch = 0xeac39c, oak = 0xc78a58;
 const sheets = [0x65809a, 0x5f988f, 0x6d7394, 0xc6985a];
@@ -21,6 +23,7 @@ export class DormParts {
   glass = new Mesher();
   paper = new Mesher();
   screens = new Mesher();
+  net = new ColoredMesher();
   constructor(readonly k: Kit, readonly lights: Mesher, readonly rng: Rng) {}
 
   /** 用同一批次画圆管、弯头和五金件。 */
@@ -156,7 +159,8 @@ function studyUnit(p: DormParts, seat: Seat, i: number, blue: boolean) {
   }
   print(p.paper,(['sticker0','sticker1','sticker2','sticker3'] as const)[i],1.087*s,1.285,.525*e,.226,.282,-s*Math.PI/2);
   board(1.79,1.383,.744,1.67,.032,1.409,blue?0xc2cac9:0xd8b28e);
-  board(1.506,1.385,.724,.76,.636,1.41,0xebb77b);
+  board(1.506,1.385,.726,.76,.63,1.41,0xebb77b);
+  board(1.186,1.385,.724,.761,.008,1.41,0xa9713f);
   board(1.47,2.066,.01,1.668,.6,.029);
   board(1.474,1.883,.044,.72,.56,.339,0x996d49);
   for (let j=0;j<3;j++) {
@@ -183,13 +187,20 @@ function studyUnit(p: DormParts, seat: Seat, i: number, blue: boolean) {
   // 留出主角坐下时背包占用的空间，前腿和键盘的相对位置不变。
   const front=Math.abs(seat.x)+.162, back=Math.abs(seat.x)-(i===1?.343:.173);
   const middle=(front+back)/2, depth=front-back;
-  board(middle,Math.abs(z),.414,.46,depth+.041,.404,oak);
+  slab(w,s*middle,z,.424,.46,depth+.041,.404,.03,oak,0x9d673c);
+  board(middle,Math.abs(z)-.17,.375,.424,depth-.03,.018,oak); board(middle,Math.abs(z)+.17,.375,.424,depth-.03,.018,oak);
   for (const a of [-.17,.17]) {
-    board(front,Math.abs(z)+a,.004,.416,.037,.037,oak);
-    board(back,Math.abs(z)+a,.004,.813,.038,.037,oak);
+    w.color(oak).rod([s*front,.004,z+e*a],[s*front,.426,z+e*a],.0165,10,.0195);
+    w.rod([s*back,.004,z+e*a],[s*back,.44,z+e*a],.0165,10,.0195);
+    w.rod([s*back,.43,z+e*a],[s*(back-.022),.82,z+e*a],.0195,10,.015);
+    w.disc(s*(back-.022),z+e*a,.015,.82,1,10);
     board(middle,Math.abs(z)+a,.187,.212,depth-.018,.022,oak);
   }
-  for (const a of [.64,.735]) board(back,Math.abs(z),a,a+.071,.029,.344,oak);
+  // 靠背横条向后微弯，贴合后背
+  for (const [a,h] of [[.625,.05],[.71,.092]]) {
+    w.color(oak);
+    sheet(w,8,1,(u,v)=>{const q=u*2-1,y=a+v*h;return [s*(back-.012-(y-.44)*.03-.02*(1-q*q)),y,z+q*.168];},.016);
+  }
   return back-.019;
 }
 
@@ -301,10 +312,12 @@ export function eastStorage(p: DormParts) {
   }
 }
 
-export function loft(p:DormParts, side:number, end:number, index:number, blue:boolean) {
+export function loft(p:DormParts, side:number, end:number, index:number, blue:boolean, eastRoom:boolean) {
   const seat: Seat = { x:.905*side, z:1.364*end, y:0, rot:side*Math.PI/2, h:.46 };
   frameAndBedding(p,side,end,index);
   const chairEdge=studyUnit(p,seat,index,blue);
   desktop(p,seat,index);
+  belongings(p,side,end,index,blue || index===2 && eastRoom);
+  if (index!==2) net(p,side,end);
   return {seat,chairEdge};
 }

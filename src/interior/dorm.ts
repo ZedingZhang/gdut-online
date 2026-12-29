@@ -9,6 +9,7 @@ import { atrium, westGallery } from './dormGallery';
 import { type EastDorm, LEAF, LOBBY } from './eastDorm';
 import { buildLevels } from './dormLevels';
 import { print } from './dormArt';
+import { PHOTOS, shared, string } from './dormClutter';
 
 const half=1.86, entrance=2.9, partition=-2.7, edge=-4.68;
 const plaster=0xf3f1e9, black=0x373938, steel=0xabb8bf, white=0xf1f3f1;
@@ -29,6 +30,8 @@ function shell(p:DormParts, H:number) {
     p.tiles.box(s*(half+.07),(edge+partition)/2,0,H,.14,partition-edge,0,.29,true);
   }
   k.box(0,(entrance+edge)/2,H,H+.12,2*half+.22,entrance-edge,plaster);
+  // 上层楼板挡住日光，墙顶不漏光
+  k.box(0,(entrance+edge)/2,H+.14,H+.18,2*half+.26,entrance-edge,plaster);
   // 走廊侧整排高窗，灰白铁门和寝室值日表。
   k.box(0,2.861,2.269,2.728,2.75,.076,black);
   for(const x of [-.899,0,.899]) {
@@ -265,7 +268,7 @@ export function buildDormRoom(k:Kit,H:number,access:EastDorm | undefined,rng:Rng
     k.col.addRing(Float32Array.of(.746*s,-.696,half*s,-.696,half*s,.696,.746*s,.696),0,1.69);
     for (const e of [1,-1]) {
       const mine=s<0 && e<0;
-      const {seat,chairEdge}=loft(p,s,e,seats.length,east && mine);
+      const {seat,chairEdge}=loft(p,s,e,seats.length,east && mine,east);
       seats.push(seat);
       k.col.addRing(Float32Array.of(1.211*s,.693*e,half*s,.693*e,half*s,2.106*e,1.211*s,2.106*e),0,1.684);
       if (mine) k.solid((chairEdge+.5)*s,seat.z,1,.716,1.46);
@@ -275,6 +278,9 @@ export function buildDormRoom(k:Kit,H:number,access:EastDorm | undefined,rng:Rng
     }
   }
   if (east) eastStorage(p);
+  shared(p,H);
+  string(k);
+  PHOTOS.forEach(([x,y,z,w,h,yaw],i)=>print(p.paper,(['campus','sticker0','game'] as const)[i],x,y,z,w,h,yaw));
   const me=seats[1]; me.taken=true;
   const bed:Seat={ x:-1.35, y:1.852, z:-1.08, rot:0, h:0 };
   const spawn=access?.spawn ?? { x:0,y:0,z:.172,yaw:Math.PI };

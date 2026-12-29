@@ -14,13 +14,15 @@ import { isDining, seatFor, type Passage } from './residentRoutes';
 import { classroom, diningHall } from './residentSchedule';
 import { dressPassage } from './passageView';
 import { drawSigns, SIGN_SIZE } from './dormSigns';
-import { ceilingUnits, courtyard, deskAndStool } from './classroom';
+import { ceilingUnits, courtyard } from './classroom';
+import { acoustic, cleaning, deskAndStool, doorTrim, drapes, sashes, wallLines } from './classView';
+import { worn } from './wear';
 import { CANTEENS } from '../game/data';
 import { diningTables, serveStalls } from './canteenView';
 import { greenery, readingTable, serviceDesk, stacks, wallCase } from './libraryView';
-import { plasticChair, woodChair } from './furniture';
+import { plasticChair, slab, woodChair } from './furniture';
 import { ceilingPanel, menuBoard, poster, wallTile } from './roomart';
-import { classMural, hallMural, ledClock, notices, slide } from './classart';
+import { bulletin, chalkGround, classMural, hallMural, ledClock, notices, slide } from './classart';
 
 export interface Seat { x: number; y: number; z: number; rot: number; h: number; taken?: boolean }
 export interface RoomSpot { x: number; z: number; r: number; label: string; act: string }
@@ -33,9 +35,13 @@ export class Kit {
   private fill(n0: number, hex: number, k = 1) { this.c.set(hex); for (let i = n0; i < this.m.count; i++) this.m.ex('color', this.c.r * k, this.c.g * k, this.c.b * k); }
   box(x: number, z: number, y0: number, y1: number, sx: number, sz: number, hex: number, rot = 0) { const n = this.m.count; this.m.box(x, z, y0, y1, sx, sz, rot, 1, true); this.fill(n, hex); return this; }
   quad(a: number[], b: number[], c: number[], d: number[], nrm: number[], hex: number) { const n = this.m.count; this.m.quad(a, b, c, d, nrm); this.fill(n, hex); }
+  /** 圆杆与圆柱 */
+  rod(a: number[], b: number[], r: number, hex: number, sides = 6, end = r) { const n = this.m.count; this.m.rod(a, b, r, sides, end); this.fill(n, hex); return this; }
+  /** 给直接加进网格、还没有颜色的顶点补色 */
+  paint(hex: number) { this.fill(this.m.extra.color.data.length / 3, hex); }
   /** 家具碰撞框（镜头可穿过） */
   solid(x: number, z: number, sx: number, sz: number, y1: number, y0 = 0) { const a = x - sx / 2, b = x + sx / 2, c = z - sz / 2, d = z + sz / 2; this.col.addLine(Float32Array.of(a, c, b, c, b, d, a, d, a, c), y0, y1, true); }
-  mesh(mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72 })) { const g = new THREE.Mesh(this.m.build(), mat); g.castShadow = g.receiveShadow = true; return g; }
+  mesh(mat = worn(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72 }), 'paint')) { const g = new THREE.Mesh(this.m.build(), mat); g.castShadow = g.receiveShadow = true; return g; }
 }
 const canvasTex = (w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d')!; draw(g); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; t.userData.room = true; return t; };
 /** 清漆木纹，叠在顶点色上 */
@@ -123,10 +129,14 @@ export class Room implements Space {
       for (let i = 0; i <= win.n; i++) k.box(-hw - 0.08, -hd + i * w, win.y0, win.y1, 0.24, 0.42, wallTop); for (let i = 0; i < win.n; i++) { const z = -hd + (i + 0.5) * w; k.box(-hw - 0.1, z, win.y0, win.y1, 0.05, 0.05, win.frame ?? 0xd8dcdf); k.box(-hw - 0.1, z, (win.y0 + win.y1) * 0.62, (win.y0 + win.y1) * 0.62 + 0.05, 0.05, w, win.frame ?? 0xd8dcdf); k.box(-hw + 0.06, z, win.y0 - 0.05, win.y0, 0.3, w, 0xe8e6e0); }
       if (win.frame !== undefined) { const f = win.frame, h = win.y1 - win.y0; for (let i = 0; i < win.n; i++) { const z = -hd + (i + 0.5) * w; for (const q of [-0.25, 0.25]) k.box(-hw - 0.1, z + q * w, win.y0, win.y1, 0.05, 0.04, f); for (const y of [win.y0, win.y0 + h * 0.3, win.y1 - 0.06]) k.box(-hw - 0.1, z, y, y + 0.06, 0.06, w, f); } }
       if (win.blind !== undefined) { const b = new Kit(this.collider), m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide }); for (let i = 0; i < win.n; i++) for (const q of [-0.25, 0.25]) { const drop = (win.y1 - win.y0) * (0.16 + 0.5 * this.r() * this.r()), z = -hd + (i + 0.5 + q) * w; b.box(-hw - 0.02, z, win.y1 - drop, win.y1, 0.012, w / 2 - 0.24 * (w > 1.5 ? 1 : 0.6), win.blind); b.box(-hw - 0.02, z, win.y1 - drop - 0.03, win.y1 - drop, 0.03, w / 2 - 0.26, 0xf0f0ee); } const bm = b.mesh(m); this.scene.add(bm); this.dayMats.push({ m, c: new THREE.Color(win.blind), night: 0, day: 0.42 }); }
+      const glass = new Mesher(); sashes(k, glass, -hw - .13, D, win.n, win.y0, win.y1, win.frame ?? 0xd8dcdf);
+      this.add(glass.build(), new THREE.MeshStandardMaterial({ color: 0xcfe3e6, transparent: true, opacity: .09, roughness: .06, depthWrite: false }), false);
       const view = courtyard(this.scene,W,D,this.windowMat);
       this.leaves = view.leaves; this.outside = view.update;
     }
     k.quad([-hw, H, hd], [-hw, H, -hd], [hw, H, -hd], [hw, H, hd], [0, -1, 0], 0xf2f1ec);
+    // 屋面与天花隔开一段，阴影偏移不会在墙顶和梁边漏出一线日光
+    k.box(0, 0, H + .14, H + .3, W + .12, D + .6, 0x8c8f90);
     this.collider.addRing(Float32Array.of(-hw, -hd, hw, -hd, hw, hd, -hw, hd), -1, H + 2);
     this.sun.position.set(-hw - 9, 11, 5); this.sun.target.position.set(0, 0, 0);
   }
@@ -147,21 +157,21 @@ export class Room implements Space {
   private sign(tex: THREE.Texture, x: number, y: number, z: number, w: number, h: number, ry: number, glow = 0.35) { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: glow })); m.position.set(x, y, z); m.rotation.y = ry; m.receiveShadow = true; this.scene.add(m); return m; }
   private doorAt(x: number, z: number, axis: 'x' | 'z', inward: number, label = '离开', col = 0x7a4a2c) {
     const k = this.kit;
-    if (!this.passage && axis === 'x') { k.box(x, z, 0, 2.2, 0.1, 1.3, col); k.box(x + inward * 0.06, z, 0.95, 1.05, 0.06, 0.14, 0xd0d3d6); }
+    if (!this.passage && axis === 'x') { k.box(x, z, 0, 2.2, 0.1, 1.3, col); doorTrim(k, x + inward * .05, z, 0, inward, col, 0x565b5e); }
     else if (!this.passage) { k.box(x, z, 0, 2.2, 1.3, 0.1, 0x7a4a2c); k.box(x + 0.4, z + inward * 0.06, 0.95, 1.05, 0.14, 0.06, 0xd0d3d6); }
     const px = axis === 'x' ? x + inward * 0.75 : x, pz = axis === 'z' ? z + inward * 0.75 : z; this.spots.push({ x: px, z: pz, r: 1.1, label, act: 'exit' }); this.spawn = { x: axis === 'x' ? x + inward * 2.5 : x, z: axis === 'z' ? z + inward * 2.5 : z, yaw: axis === 'x' ? (inward * Math.PI) / 2 : inward > 0 ? 0 : Math.PI }; }
 
   // ---------------------------------------------------------------- 教室
   private classroom(tier: boolean) {
-    const W = tier ? 17 : 11, D = tier ? 16 : 12.5, H = this.H, k = this.kit, front = D / 2, wood = new Kit(this.collider), sw = 0.58, rows = tier ? 9 : 7, pitch = tier ? 1.02 : 1, z0 = tier ? 3 : 2.1, rise = 0.15;
+    const W = tier ? 17 : 11, D = tier ? 16 : 12.5, H = this.H, k = this.kit, front = D / 2, wood = new Kit(this.collider), desk = new ColoredMesher(), sw = 0.58, rows = tier ? 9 : 7, pitch = tier ? 1.02 : 1, z0 = tier ? 3 : 2.1, rise = 0.15;
     const blocks = tier ? [[-5.5, 5], [0, 8], [5.5, 5]] : [[-2.98, 5], [1.32, 6]], aisles = tier ? [[-3.18, 1.7], [3.18, 1.7], [-7.75, 1.5], [7.75, 1.5]] : [[-0.98, 1.1]], floor = 0x74777a, dark = 0x3a3e43, white = 0xf3f2ee, black = 0x23272b, kind = [...this.title].reduce((a, c) => a + c.charCodeAt(0), 0) % 3;
     const seatCol = tier ? 0xd08846 : 0x7a3422, deskCol = tier ? 0xd9a062 : 0xa87a56, panelCol = tier ? 0xd38f4a : 0x7c3a24;
     this.shell(W, D, { tex: T.tileTex(), s: 2.4, col: tier ? 0x8c9094 : 0x747570 }, white, white, { y0: .9, y1: tier ? 4.1 : H-.38, n: tier ? 5 : 3, frame: black, blind: tier ? 0xd3d6d4 : undefined }); // 前墙在 +z
     // 讲台：深灰地砖，边缘贴黄色防滑条
-    k.box(0, front - 1.1, 0, 0.18, W, 2.2, floor); this.steps.push({ z0: front - 2.2, z1: front, y: 0.18 }); const edge = (x: number, z: number, y: number, w: number) => { k.box(x, z + 0.035, y, y + 0.006, w, 0.07, 0xe3b818); k.box(x, z - 0.003, y - 0.05, y, w, 0.008, 0xe3b818); }; edge(0, front - 2.2, 0.18, W * 0.96);
+    k.box(0, front - 1.1, 0, 0.18, W, 2.2, floor); const paving = new Mesher(), pave = (z0: number, z1: number, y: number) => paving.flat([Float32Array.of(-W / 2, z0, W / 2, z0, W / 2, z1, -W / 2, z1)], y + .003, 2.4); pave(front - 2.2, front, .18); this.steps.push({ z0: front - 2.2, z1: front, y: 0.18 }); const edge = (x: number, z: number, y: number, w: number) => { k.box(x, z + 0.035, y, y + 0.006, w, 0.07, 0xe3b818); k.box(x, z - 0.003, y - 0.05, y, w, 0.008, 0xe3b818); }; edge(0, front - 2.2, 0.18, W * 0.96);
     for (const s of [-1, 1]) k.box((s * W) / 2 - s * 0.012, front - 1.1, 0.18, 0.28, 0.024, 2.2, dark); k.box(0, front - 0.012, 0.18, 0.28, W, 0.024, dark); if (!tier) { k.box(0, -front + 0.012, 0, 0.1, W, 0.024, dark); for (const s of [-1, 1]) k.box((s * W) / 2 - s * 0.012, -1.1, 0, 0.1, 0.024, D - 2.2, dark); }
     // 黑板
-    const bw = (this.boardW = tier ? 7.6 : 5.2); k.box(0, front - 0.05, 1, 2.4, bw + 0.1, 0.06, 0xc4c8ca); const bb = new THREE.Mesh(new THREE.PlaneGeometry(bw, 1.3).rotateY(Math.PI), new THREE.MeshStandardMaterial({ color: 0x1d5747, roughness: 0.86 })); bb.position.set(0, 1.7, front - 0.09); this.scene.add(bb); this.screen = bb; k.box(0, front - 0.13, 0.97, 1, bw, 0.12, 0xb4b8ba);
+    const bw = (this.boardW = tier ? 7.6 : 5.2); k.box(0, front - 0.05, 1, 2.4, bw + 0.1, 0.06, 0xc4c8ca); const bb = new THREE.Mesh(new THREE.PlaneGeometry(bw, 1.3).rotateY(Math.PI), new THREE.MeshStandardMaterial({ map: canvasTex(1536, 360, g => chalkGround(g, 1536, 360)), roughness: 0.9 })); bb.position.set(0, 1.7, front - 0.09); this.scene.add(bb); this.screen = bb; k.box(0, front - 0.13, 0.97, 1, bw, 0.12, 0xb4b8ba);
     for (const x of [0.28, 0.4, bw * 0.3]) k.box(x, front - 0.13, 1, 1.02, 0.07, 0.018, 0xf6f4ec); k.box(-bw * 0.32, front - 0.13, 1, 1.05, 0.16, 0.06, 0x2f5a9a); for (const s of [-1, 1]) k.box((s * bw) / 4, front - 0.088, 1.05, 2.35, 0.012, 0.012, 0x8d9496);
     // 投影幕：平时收起，上课放下
     const sm = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, emissive: 0xffffff, emissiveIntensity: 0.42 }), sW = tier ? 3.3 : 2.1, sH = sW * 0.7, top = tier ? 3.7 : 2.95;
@@ -175,25 +185,28 @@ export class Room implements Space {
     { const x = tier ? -4.4 : -2.97, z = front - 1.35, g = 0xb9bdbe; k.box(x, z, 0.18, 0.76, 1.02, 0.5, g); k.box(x, z, 0.76, 1.06, 1.24, 0.66, 0xc3c7c8); k.box(x, z, 1.06, 1.1, 1.3, 0.72, 0xd0d3d3); for (const s of [-1, 1]) wood.box(x + s * 0.64, z, 0.98, 1.15, 0.06, 0.74, 0xc4782f); for (const s of [-1, 1]) k.box(x + s * 0.215, z - 0.255, 0.26, 0.72, 0.42, 0.012, 0x26366e); k.box(x + 0.03, z - 0.265, 0.47, 0.53, 0.012, 0.012, 0xc9cdd0);
       k.box(x - 0.15, z + 0.04, 1.1, 1.108, 0.52, 0.34, 0x15181c); k.box(x + 0.3, z + 0.08, 1.1, 1.107, 0.2, 0.14, 0x2c57a8); k.box(x + 0.48, z - 0.12, 1.1, 1.104, 0.16, 0.22, 0x3f9a62); k.box(x + 0.22, z - 0.2, 1.1, 1.13, 0.09, 0.09, 0x202327); k.box(x + 0.22, z - 0.2, 1.13, 1.42, 0.012, 0.012, 0x202327); k.box(x + 0.22, z - 0.17, 1.41, 1.45, 0.03, 0.09, 0x202327);
       const e = this.sign(canvasTex(128, 128, (c) => { c.fillStyle = '#c3272b'; c.fillRect(0, 0, 128, 128); c.strokeStyle = '#fff'; c.lineWidth = 5; c.beginPath(); c.arc(64, 64, 50, 0, 7); c.stroke(); c.fillStyle = '#fff'; c.font = `bold 58px ${T.FONT}`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('工', 64, 68); }), x, 0.91, z - 0.336, 0.24, 0.24, Math.PI, 0.05); e.geometry.dispose(); (e as THREE.Mesh).geometry = new THREE.CircleGeometry(0.12, 32);
-      k.solid(x, z, 1.34, 0.78, 1.15); this.blob(x, z, 1.9, 1.3, 0.18); this.bench(wood, k, x + 0.1, front - 0.55, 0.18, 1, 0xc0894c, Math.PI); this.teacher = { x: 0.6, y: 0.18, z: front - 1.2, rot: Math.PI }; }
+      k.solid(x, z, 1.34, 0.78, 1.15); this.blob(x, z, 1.9, 1.3, 0.18); this.bench(wood, k, x + 0.1, front - 0.55, 0.18, 1, 0xc0894c, Math.PI);
+      // 显示器、翻开的教案和水杯
+      k.box(x - .34, z - .06, 1.1, 1.115, .2, .16, 0x202327); k.box(x - .34, z - .09, 1.11, 1.22, .04, .03, 0x202327); k.box(x - .34, z - .11, 1.19, 1.47, .46, .03, 0x17191c); k.box(x - .34, z - .093, 1.205, 1.455, .43, .006, 0x35506e);
+      k.rod([x + .5, 1.1, z + .2], [x + .5, 1.21, z + .2], .036, 0x7fa3a0, 14); k.rod([x + .5, 1.21, z + .2], [x + .5, 1.225, z + .2], .038, 0x2c3338, 14); this.teacher = { x: 0.6, y: 0.18, z: front - 1.2, rot: Math.PI }; }
     // 阶梯教室保留联排椅，普通教室放独立木桌与方凳。两种布局共用座位与出入逻辑。
-    for (let i = 0; i < rows; i++) { const y = tier ? i * rise : 0, z = z0 - i * pitch; if (tier && i) { k.box(0, z - 0.12, 0, y, W, pitch, floor); this.steps.push({ z0: z - 0.12 - pitch / 2, z1: z - 0.12 + pitch / 2, y }); for (const [ax, aw] of aisles) edge(ax, z - 0.12 + pitch / 2 - 0.07, y, aw); }
+    for (let i = 0; i < rows; i++) { const y = tier ? i * rise : 0, z = z0 - i * pitch; if (tier && i) { k.box(0, z - 0.12, 0, y, W, pitch, floor); pave(z - .12 - pitch / 2, z - .12 + pitch / 2, y); this.steps.push({ z0: z - 0.12 - pitch / 2, z1: z - 0.12 + pitch / 2, y }); for (const [ax, aw] of aisles) edge(ax, z - 0.12 + pitch / 2 - 0.07, y, aw); }
       for (const [bx, n] of blocks) {
         const w = n*sw;
         if (tier) {
-          wood.box(bx, z + 0.02, y + 0.725, y + 0.755, w, 0.36, deskCol); k.box(bx, z + 0.04, y + 0.56, y + 0.575, w - 0.06, 0.26, dark); if (!i) { wood.box(bx, z + 0.215, y + 0.14, y + 0.79, w + 0.04, 0.03, panelCol); } else k.box(bx, z + 0.2, y + 0.6, y + 0.72, w - 0.04, 0.02, dark);
+          slab(desk, bx, z + .02, y + .725, y + .755, w, .36, .018, deskCol, 0x8a5a30); for (let s = 0; s < n; s++) { const sx = bx - w / 2 + (s + .5) * sw; k.box(sx, z + .188, y + .757, y + .7595, .07, .018, 0xd9d3c0); if (s % 2) { k.box(sx - sw / 2, z + .17, y + .755, y + .764, .13, .05, 0x2b2f33); for (const q of [-.03, .03]) k.box(sx - sw / 2 + q, z + .17, y + .764, y + .7645, .034, .03, 0xd9dcdd); } } k.box(bx, z + 0.04, y + 0.56, y + 0.575, w - 0.06, 0.26, dark); if (!i) { wood.box(bx, z + 0.215, y + 0.14, y + 0.79, w + 0.04, 0.03, panelCol); } else k.box(bx, z + 0.2, y + 0.6, y + 0.72, w - 0.04, 0.02, dark);
         for (let s = 0; s <= n; s += n > 5 ? n / 3 : n / 2) { const x = bx - w / 2 + s * sw + (s ? (s >= n - 0.01 ? -0.03 : 0) : 0.03); k.box(x, z + 0.08, y, y + 0.72, 0.045, 0.09, dark); k.box(x, z + 0.02, y, y + 0.03, 0.06, 0.4, dark); }
           this.bench(wood,k,bx,z-.5,y,n,seatCol,0);
         } else {
-          for (let j=0;j<n;j++) deskAndStool(k,wood,bx-w/2+(j+.5)*sw,z,sw,(j*7+i*3+kind)%9);
+          for (let j=0;j<n;j++) deskAndStool(k,desk,bx-w/2+(j+.5)*sw,z+((j*5+i*3)%7-3)*.004,sw,(j*7+i*3+kind)%9);
         }
         k.solid(bx,z+.03,w,.4,y+.8,y);
         this.blob(bx,z-.25,w+.4,1,y);
         for (let s = 0; s < n; s++) { const x = bx - w / 2 + (s + 0.5) * sw; this.seats.push({ x, y, z: z - 0.5, rot: 0, h: 0.46 }); }
         k.solid(bx, z - 0.55, w - 0.1, 0.42, y + 0.85, y); } }
-    if (tier) { const last = this.steps[this.steps.length - 1]; k.box(0, last.z0 - (last.z0 + D / 2) / 2, 0, last.y, W, last.z0 + D / 2, floor); this.steps.push({ z0: -D / 2, z1: last.z0, y: last.y }); }
+    if (tier) { const last = this.steps[this.steps.length - 1]; k.box(0, last.z0 - (last.z0 + D / 2) / 2, 0, last.y, W, last.z0 + D / 2, floor); pave(-D / 2, last.z0, last.y); this.steps.push({ z0: -D / 2, z1: last.z0, y: last.y }); }
     // 天花：白色横梁、平板灯、外露风管、风扇
-    const bays = tier ? 5 : 4, bd = tier ? 0.5 : 0.36; for (let i = 1; i < bays; i++) k.box(0, -D / 2 + (D * i) / bays, H - bd, H, W, 0.28, 0xeeeeea); for (let i = 0; i < bays; i++) for (const x of tier ? [-6, -2, 2, 6] : [-3.6, 0, 3.6]) this.light(x, -D / 2 + (D * (i + 0.5)) / bays + 0.35, 1.15, 0.3);
+    const bays = tier ? 5 : 4, bd = tier ? 0.5 : 0.36; for (let i = 1; i < bays; i++) k.box(0, -D / 2 + (D * i) / bays, H - bd, H, W, 0.28, 0xeeeeea); for (let i = 0; i < bays; i++) for (const x of tier ? [-6, -2, 2, 6] : [-3.6, 0, 3.6]) { const lz = -D / 2 + (D * (i + 0.5)) / bays + 0.35; this.light(x, lz, 1.12, 0.27, H - .05); for (const s of [-1, 1]) { k.box(x, lz + s * .15, H - .085, H, 1.2, .025, 0xe9eae6); k.box(x + s * .59, lz, H - .085, H, .025, .3, 0xe9eae6); } for (let q = -4; q <= 4; q++) k.box(x + q * .125, lz, H - .083, H - .076, .008, .27, 0xd2d5d2); }
     if (!tier) ceilingUnits(k,W,D,H);
     const dy = H - bd - 0.44, dz = -D / 2 + 0.34; k.box(0, dz, dy, dy + 0.4, W - 0.7, 0.46, 0xe2e4e2); for (let x = -W / 2 + 1.4; x < W / 2 - 1; x += tier ? 2.35 : 2.05) { k.box(x, dz + 0.236, dy + 0.1, dy + 0.3, 0.56, 0.02, 0x44494d); for (let q = 0; q < 4; q++) k.box(x, dz + 0.25, dy + 0.12 + q * 0.05, dy + 0.135 + q * 0.05, 0.56, 0.02, 0xb9bdbe); k.box(x + 1, dz, dy - 0.012, dy + 0.412, 0.04, 0.485, 0xcfd2d0); } for (const s of [-1, 1]) k.box(s * (W / 2 - 0.62), dz + D * 0.17, dy + 0.06, dy + 0.34, 0.34, D * 0.34, 0xe2e4e2);
     if (tier) for (const z of [-4.8, -1.6, 1.6]) for (const x of [-4, 4]) this.fan(x, z, 0x2c8a78, 0.95); else for (const i of [1, 2, 3]) for (const s of [-1, 1]) this.wallFan(s * 3.3, H - bd - 0.29, -D / 2 + (D * i) / bays, s * 0.35);
@@ -202,10 +215,27 @@ export class Room implements Space {
     // 走廊一侧：高窗、门框
     const cy0 = tier ? 3.95 : 2.7, cy1 = tier ? 4.55 : 3.3, cm = new THREE.MeshBasicMaterial({ color: 0xffffff }); const cp = new THREE.Mesh(new THREE.PlaneGeometry(D - 1.2, cy1 - cy0).rotateY(-Math.PI / 2), cm); cp.position.set(W / 2 - 0.012, (cy0 + cy1) / 2, 0); this.scene.add(cp); this.dayMats.push({ m: cm, c: new THREE.Color(0xb9cbc6), night: 0.05, day: 0.75 }); for (const y of [cy0, cy1]) k.box(W / 2 - 0.02, 0, y - 0.03, y + 0.03, 0.05, D - 1.2, black); for (let z = -D / 2 + 0.6; z <= D / 2 - 0.55; z += (D - 1.2) / 10) k.box(W / 2 - 0.02, z, cy0, cy1, 0.05, 0.05, black);
     const cream = 0xd6d3bf, bz = -D / 2 + (tier ? 0.85 : 0.7), by = tier ? this.heightAt(0, bz) : 0; for (const [z, y] of [[bz, by], [front - 3.1, 0]]) { if (this.passage && z>0) continue; for (const s of [-1, 1]) k.box(W / 2 - 0.04, z + s * 0.69, y, y + 2.27, 0.1, 0.08, 0x565b5e); k.box(W / 2 - 0.04, z, y + 2.2, y + 2.28, 0.1, 1.46, 0x565b5e); }
-    k.box(W / 2 - 0.05, bz, by, by + 2.2, 0.1, 1.3, cream); k.box(W / 2 - 0.11, bz + 0.42, by + 0.95, by + 1.05, 0.06, 0.14, 0xd0d3d6); k.box(W / 2 - 0.09, bz, by + 1.45, by + 1.85, 0.05, 0.3, 0xbfd6de); this.sign(canvasTex(128, 64, (g) => { g.fillStyle = '#22543d'; g.fillRect(0, 0, 128, 64); g.fillStyle = '#fff'; g.font = `bold 36px ${T.FONT}`; g.textAlign = 'center'; g.fillText('后门', 64, 45); }), W / 2 - 0.03, by + 2.44, bz, 0.5, 0.25, -Math.PI / 2, 0.6);
+    k.box(W / 2 - 0.05, bz, by, by + 2.2, 0.1, 1.3, cream); doorTrim(k, W / 2 - .1, bz, by, -1, cream, 0x565b5e); this.sign(canvasTex(128, 64, (g) => { g.fillStyle = '#22543d'; g.fillRect(0, 0, 128, 64); g.fillStyle = '#fff'; g.font = `bold 36px ${T.FONT}`; g.textAlign = 'center'; g.fillText('后门', 64, 45); }), W / 2 - 0.03, by + 2.44, bz, 0.5, 0.25, -Math.PI / 2, 0.6);
     k.box(W / 2 - 0.02, front - (this.passage?4.81:4.05), 1.25, 1.38, 0.03, 0.24, 0xf4f4f2); // 门边的灯控开关
     this.spots.push({ x: W / 2 - 0.8, z: bz, r: 1.15, label: '从后门离开', act: 'back' }); this.back = { x: W / 2 - 1.2, z: bz, yaw: -Math.PI / 2 }; this.aisle = tier ? [-3.18, 3.18] : [-0.98]; this.ends = blocks.flatMap(([bx, n]) => [bx - (n * sw) / 2 - 0.42, bx + (n * sw) / 2 + 0.42]);
-    this.scene.add(wood.mesh(new THREE.MeshStandardMaterial({ vertexColors: true, map: grainTex(), roughness: 0.36 })));
+    const timber = worn(new THREE.MeshStandardMaterial({ vertexColors: true, map: grainTex(.72), roughness: 0.42 }), 'wood');
+    const tile = T.tileTex(); this.add(paving.build(), new THREE.MeshStandardMaterial({ map: tile.map, normalMap: tile.normalMap, color: 0x83868a, roughness: .4 }), false);
+    const hw = W / 2;
+    if (tier) {
+      // 侧墙吸音板在前门与后门之间，下沿随台阶抬高
+      for (let i = 0; i < 4; i++) { const z = 3.1 - i * 2.35; acoustic(k, desk, hw, z, Math.max(1.05, this.heightAt(0, z - 1) + 1), 3.72, 1.86); }
+      wallLines(k, hw, 4, -6.2, []);
+    } else {
+      const cloth = new ColoredMesher(); drapes(cloth, k, -hw + .26, D, 3, .72, H - .34, [0x8ea6b4, 0xb9b3a0, 0x7f9c96][kind]);
+      this.add(cloth.build(), worn(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .95, side: THREE.DoubleSide }), 'cloth'));
+      // 走廊一侧：展板、两幅招贴、插座线槽、清洁角
+      const by0 = 1.12, bh = 1.2, bw = 2.5, wz = -.9; this.sign(canvasTex(1200, 576, g => bulletin(g, 1200, 576)), hw - .034, by0 + bh / 2, wz, bw, bh, -Math.PI / 2, 0);
+      k.box(hw - .014, wz, by0 - .03, by0 + bh + .03, .028, bw + .06, 0xb9bdbf); for (const h of [by0 - .015, by0 + bh + .015]) k.box(hw - .024, wz, h - .015, h + .015, .048, bw + .06, 0xc6cacb); for (const s of [-1, 1]) k.box(hw - .024, wz + s * (bw / 2 + .015), by0, by0 + bh, .048, .03, 0xc6cacb);
+      this.posters([[hw, 1.15, 5, true], [hw, -3.1, 4, true]], 1.75);
+      wallLines(k, hw, -4.7, 2, [-3.6, -1, 1.4]); cleaning(k, hw - .2, -4.55); k.solid(hw - .2, -4.2, .36, 1.1, 1);
+      k.box(hw - .02, 1.85, 1.28, 1.42, .04, .12, 0xf4f4f2); k.box(hw - .042, 1.85, 1.35, 1.395, .004, .07, 0x9fb7a4);
+    }
+    this.scene.add(wood.mesh(timber)); this.add(desk.build(), timber);
     this.doorAt(W / 2 - 0.05, front - 3.1, 'x', -1, '离开', cream); const free = this.seats[Math.floor(this.seats.length * 0.3)]; free.taken = true; this.me = free; this.maxCam = tier ? 5 : 3.6;
   }
   /** 一排 n 座条纹靠背木椅，中心在 (x, z)，朝向 rot（0 或 π） */
@@ -215,7 +245,7 @@ export class Room implements Space {
   }
   private bg: HTMLCanvasElement | null = null;
   /** 黑板写字；shown 为已经写出的字数，省略则整页写完 */
-  board(lines: string[], shown = 1e9) { if (!this.screen) return; this.project(lines); const m = this.screen.material as THREE.MeshStandardMaterial; let bg = this.bg; if (!bg) { bg = this.bg = document.createElement('canvas'); bg.width = 1536; bg.height = 360; const g = bg.getContext('2d')!; g.fillStyle = '#1d5747'; g.fillRect(0, 0, 1536, 360); for (let i = 0; i < 60; i++) { g.fillStyle = `rgba(255,255,255,${Math.random() * 0.025})`; g.fillRect(Math.random() * 1536, Math.random() * 360, 300, 26); } }
+  board(lines: string[], shown = 1e9) { if (!this.screen) return; this.project(lines); const m = this.screen.material as THREE.MeshStandardMaterial; let bg = this.bg; if (!bg) { bg = this.bg = document.createElement('canvas'); bg.width = 1536; bg.height = 360; const g = bg.getContext('2d')!; chalkGround(g, 1536, 360); }
     const draw = (g: CanvasRenderingContext2D) => { g.drawImage(bg, 0, 0); g.fillStyle = 'rgba(245,248,240,.94)'; g.textAlign = 'left'; let n = shown; lines.forEach((l, i) => { g.font = `${i ? '54px' : '600 92px'} "KaiTi","STKaiti",${T.FONT}`; const x = 768 - g.measureText(l).width / 2; if (n > 0) g.fillText(l.slice(0, n), x, i ? 222 + (i - 1) * 78 : 128); n -= l.length; }); };
     if (m.map) { draw((m.map.image as HTMLCanvasElement).getContext('2d')!); m.map.needsUpdate = true; } else { m.map = canvasTex(1536, 360, draw); m.color.set(0xffffff); m.needsUpdate = true; } }
 

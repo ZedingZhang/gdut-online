@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { foliageAtlas, tileTex } from '../engine/textures';
+import { foliageAtlas, grassTex, pavingTex, tileTex } from '../engine/textures';
+import { worn } from './wear';
 import { ColoredMesher, type Mesher } from '../world/geo';
 import { treeGeo } from '../world/trees';
 import { facadeTrim } from '../world/facadeTrim';
@@ -20,8 +21,6 @@ function outlook(scene: THREE.Group) {
   const rand=makeRng(416), wall=new ColoredMesher(), lit=new ColoredMesher();
   const z=-23, ground=-10.11, span=17*BAY;
   const lawn=new ColoredMesher();
-  lawn.color(0x668056).box(0,0,ground-.2,ground,200,128);
-  lawn.color(0xa69f91).box(0,-14,ground,ground+.03,120,4.2);
   lawn.color(0xb9b3a1).box(-27,9,ground,ground+.025,4.54,42);
   for(const x of [-29.34,-24.66]) lawn.color(0xcbcab8).box(x,9,ground,ground+.089,.134,42);
   lawn.color(0xc5bdab).box(-20.93,2.83,ground,ground+.08,7.631,2.54);
@@ -53,6 +52,20 @@ function outlook(scene: THREE.Group) {
   }
   wall.color(0xd4cab4).box(0,z-.597,12.908,13.22,span+.432,2.054);
   const building=new THREE.MeshBasicMaterial({vertexColors:true});
+  // 草坪叠一层大尺度的深浅斑块，步道铺砖
+  const flat=(tex:THREE.Texture,w:number,d:number,cz:number,y:number,s:number,tint:(x:number,z:number)=>number)=>{
+    const g=new THREE.PlaneGeometry(w,d,Math.ceil(w/4),Math.ceil(d/4)).rotateX(-Math.PI/2).translate(0,y,cz), a=g.attributes, c:number[]=[];
+    for(let i=0;i<a.position.count;i++) {
+      const x=a.position.getX(i), q=a.position.getZ(i), k=tint(x,q);
+      a.uv.setXY(i,x/s,q/s); c.push(k,k,k);
+    }
+    g.setAttribute('color',new THREE.Float32BufferAttribute(c,3));
+    const m=new THREE.MeshBasicMaterial({map:tex,vertexColors:true});
+    scene.add(new THREE.Mesh(g,m));
+    return m;
+  };
+  const mottled=(x:number,z:number)=>.86+.17*Math.sin(x*.21+1.3*Math.sin(z*.17))*Math.cos(z*.26+x*.05);
+  const turf=[flat(grassTex().map,200,128,0,ground,3.1,mottled),flat(pavingTex().map,120,4.2,-14,ground+.03,2.2,()=>.97)];
   const windows=new THREE.MeshBasicMaterial({vertexColors:true});
   const block=new THREE.Group();
   block.add(new THREE.Mesh(wall.build(),building),new THREE.Mesh(lit.build(),windows));
@@ -66,7 +79,7 @@ function outlook(scene: THREE.Group) {
       .scale(new THREE.Vector3(scale,scale,scale)).setPosition(i===4?.89:(i-4)*5.1-1.35,ground,i%2?-17.4:-10.5));
   }
   scene.add(trees);
-  return {building,windows,leaves,trees,block};
+  return {building,windows,leaves,trees,block,turf};
 }
 
 function washstandMirror() {
@@ -106,10 +119,11 @@ export function dressDorm(scene:THREE.Scene, p:DormParts, floor:Mesher, wood:THR
   };
   const tiles=tileTex();
   add(floor,new THREE.MeshStandardMaterial({...tiles,roughness:.38}),false);
-  add(p.tiles,new THREE.MeshStandardMaterial({...tiles,color:new THREE.Color(1.28,1.3,1.31),roughness:.32}));
+  add(p.tiles,worn(new THREE.MeshStandardMaterial({...tiles,color:new THREE.Color(1.28,1.3,1.31),roughness:.32}),'paint'));
   add(p.steel,new THREE.MeshStandardMaterial({vertexColors:true,roughness:.41,metalness:.18}));
-  add(p.wood,new THREE.MeshStandardMaterial({map:wood,vertexColors:true,roughness:.54}));
-  add(p.cloth,new THREE.MeshStandardMaterial({vertexColors:true,roughness:.95,side:THREE.DoubleSide}));
+  add(p.wood,worn(new THREE.MeshStandardMaterial({map:wood,vertexColors:true,roughness:.54}),'wood'));
+  add(p.cloth,worn(new THREE.MeshStandardMaterial({vertexColors:true,roughness:.95,side:THREE.DoubleSide}),'cloth'));
+  add(p.net,new THREE.MeshStandardMaterial({vertexColors:true,roughness:1,transparent:true,opacity:.15,side:THREE.DoubleSide,depthWrite:false}),false);
   add(p.glass,new THREE.MeshStandardMaterial({color:0xb7d7e5,roughness:.12,transparent:true,opacity:.124,depthWrite:false}),false);
   add(p.paper,new THREE.MeshStandardMaterial({map:art,roughness:.87}),false);
   add(p.screens,new THREE.MeshBasicMaterial({map:art}),false);
@@ -118,7 +132,7 @@ export function dressDorm(scene:THREE.Scene, p:DormParts, floor:Mesher, wood:THR
   scene.background=sky;
   const exterior=new THREE.Group();
   scene.add(exterior);
-  const {building,windows,leaves,trees,block}=outlook(exterior);
+  const {building,windows,leaves,trees,block,turf}=outlook(exterior);
   const courtyard=new THREE.MeshBasicMaterial({vertexColors:true});
   scene.add(new THREE.Mesh(p.atrium.build(),courtyard));
   const laundry=new THREE.Mesh(facadeTrim('shirts').translate(-1.38,-2.52,-.68),
@@ -161,6 +175,7 @@ export function dressDorm(scene:THREE.Scene, p:DormParts, floor:Mesher, wood:THR
     const ambient=.075+day*(1.14-overcast*.44);
     courtyard.color.setRGB(.29+day*.539,.303+day*.54,.325+day*.55);
     building.color.setRGB(ambient*.87,ambient*.898,ambient*.923+.069);
+    for(const m of turf) m.color.copy(building.color);
     leaves.color.setRGB(ambient*.725,ambient*.879,ambient*.747+.041);
     windows.color.setScalar(lerp(1.29-day*.936,.405,quiet));
   };
@@ -174,7 +189,7 @@ export function dressDorm(scene:THREE.Scene, p:DormParts, floor:Mesher, wood:THR
 
 export function dressLevels(scene:THREE.Scene, access:EastDorm, levels:ReturnType<typeof buildLevels>,
     atlas:THREE.Texture, lamps:THREE.Material, sun:THREE.DirectionalLight, room:ReturnType<typeof dressDorm>) {
-  const painted=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.71});
+  const painted=worn(new THREE.MeshStandardMaterial({vertexColors:true,roughness:.71}),'paint',LEVEL);
   const tiles=new THREE.MeshStandardMaterial({...tileTex(),vertexColors:true,color:new THREE.Color(1.16,1.19,1.22),roughness:.45});
   const sign=new THREE.MeshBasicMaterial({map:atlas});
   // 开敞楼梯能跨层看见住户与建筑，静态构件按材质跨层合并，避免切层时露出空洞。
