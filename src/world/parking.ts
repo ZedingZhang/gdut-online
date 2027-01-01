@@ -103,6 +103,18 @@ export function buildRacks(c: Campus): Rack[] {
       }
     }
   }
+  // 教六西北侧的公共停车排。用连廊柱线作步行端，避免增加虚构的教室入口。
+  if (c.buildings.some(b => b.campus && b.short==='教六')) {
+    for (const [x,z,count] of [[47.43,-302.2,8],[42.33,-286.7,8],[42.33,-273.6,7]]) {
+      const rack = row(c,pads,routes,{x,z,y:0,nx:-1,nz:0},0,3.25,count,23);
+      if (!rack) continue;
+      // 课间车排较密，柱间仍留出空车位和取车通道。
+      for (let i=1;i<count;i+=2) if (i!==3) {
+        rack.slots[i].bike = {color:i===5 ? 0x3ca8be : 0xf2b632,scale:.96};
+      }
+      racks.push(rack);
+    }
+  }
   return racks;
 }
 

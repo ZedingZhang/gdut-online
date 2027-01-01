@@ -103,7 +103,7 @@ test('正门与图书馆六组宽梯，从左右两侧和中间都可双向走�
 });
 
 test('图书馆外屏每面九跨，主入口和东侧中梯同轴', () => {
-  const outline = campus.building('图书馆').slabs[2].polys[0][0];
+  const outline = campus.building('图书馆').slabs.at(-1).polys[0][0];
   const walls = librarySides(outline);
   assert.equal(walls.length,4);
   for (const w of walls) {

@@ -1,5 +1,6 @@
 // 全部贴图都在启动时用 canvas 生成，不依赖外部素材。
 import * as THREE from 'three';
+import { carveName } from './stoneScript';
 import { makeRng, lerp } from '../util/math';
 
 type RGB = [number, number, number];
@@ -83,6 +84,7 @@ function pavers(key: string, cols: number, rows: number, base: RGB[], joint: RGB
   });
 }
 export const pavingTex = () => pavers('paving', 8, 16, [hex('#a89f92'), hex('#b3aa9c'), hex('#9b9388')], hex('#6b665d'), 51);
+export const forecourtTex = () => pavers('forecourt', 8, 16, [hex('#a5968a'), hex('#ad9e8f'), hex('#b7a898'), hex('#aa9c94')], hex('#645b55'), 51);
 export const plazaTex = () => pavers('plaza', 4, 4, [hex('#c0b8aa'), hex('#b9b0a1'), hex('#c9c2b4')], hex('#8a8478'), 52);
 export const deckTex = () => pavers('deck', 4, 8, [hex('#b9b5ac'), hex('#aeaaa1'), hex('#c2beb4')], hex('#7e7a72'), 53);
 export const rubberTex = () => memo('rubber', () => { const S = 256, n = fractal(S, 64, 3, 61, 0.9); return { map: tex(paint(S, (i) => { const k = 0.8 + n[i] * 0.4; return [172 * k, 74 * k, 56 * k]; })), normalMap: normalFrom(n, S, 1.5) }; });
@@ -148,20 +150,17 @@ export const hedgeTex = () => memo('hedge', () => {
 export const graniteTex = () => memo('granite', () => {
   const S = 1024, cloud = fractal(S, 4, 7, 87, .61), grain = fractal(S, 192, 3, 89, .86);
   const mask = canvas(S), g = mask.getContext('2d')!;
-  g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = `bold 98px ${BRUSH}`;
-  const name = '广东工业大学';
-  for (let i = 0; i < name.length; i++) {
-    g.fillText(name[i], S / 2, 205 + 112 * i, 96);
-  }
+  carveName(g);
   const cut = g.getImageData(0, 0, S, S).data;
   const c = paint(S, (i, x, y) => {
     const fleck = grain[i] - .5, n = cloud[i] - .5, red = cut[i*4+3] / 255;
     const vein = Math.max(0, 1 - Math.abs(n + .085 * Math.sin(x*.009 + y*.013)) * 53);
     const weather = Math.max(0, (y/S - .81 - n) * 4);
-    const k = 183 + n * 188 + fleck * 165 - vein * 20 - weather * 50 - (fleck < -.24 ? 51 : 0);
-    grain[i] = fleck * (.79 - red*.58) + n * 1.9 - vein * .08 - red * 1.45;
-    return mix([k+20, k*.95, k*.79], [163+fleck*53, 13, 23], red);
+    const edge = red * (1 - (cut[(i-2*S-1)*4+3] ?? 0) / 255);
+    const ochre = Math.max(0,.47 + n + .19 * Math.sin(y*.023-x*.02+12*n));
+    const k = 174 + n * 115 + fleck * 111 - vein * 21 - weather * 44 - (fleck < -.26 ? 38 : 0);
+    grain[i] = fleck * (.39 - red*.23) + n * 1.1 - vein * .044 - red * 1.14;
+    return mix([k+26, k*.98 - ochre*11, k*.83 - ochre*43], [165+fleck*34-edge*74, 9, 17], red);
   });
   return { map: tex(c), normalMap: normalFrom(grain, S, .95) };
 });

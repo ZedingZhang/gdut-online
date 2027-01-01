@@ -1,11 +1,11 @@
 // 地面：在立交处按道路层级分坡。建筑之后，从标线到草地只着色最上层，避免反复覆盖和远处闪面。
 import * as THREE from 'three';
-import { Surf, type Campus, type Poly, type Ring } from './campus';
+import { Surf, pointInPoly, type Campus, type Poly, type Ring } from './campus';
 import { EAST, edgeZ, lower, onBridge, upper, WEST } from './crossing';
 import { fitRoad } from './grading';
 import { campusPaving } from './paving';
 import { sprintLines } from './track';
-import { teachingLane } from './landmarks';
+import { teachingLane, nameStone } from './landmarks';
 import { Mesher } from './geo';
 import { spatialMesh } from './visibility';
 import * as T from '../engine/textures';
@@ -100,6 +100,20 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
         uniform mat4 uMirrorVP;
         uniform float uMirrorY, uMirror, uTime, uRain, uNightK;`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        if (uNightK>.001 && vWP.x>158. && vWP.x<196. && vWP.z<24. && vWP.z>-57.) {
+          vec2 bay = vec2((vWP.x-167.)*.137, (fract((vWP.z+20.)/8.5)-.5)*1.51);
+          float wash = exp(-dot(bay,bay));
+          totalEmissiveRadiance += vec3(1.,.69,.283)*uNightK*diffuseColor.rgb*wash*.87;
+        }
+        // 校名石地灯的漫射光池和湿砖上的宽高光。
+        vec2 slab = abs(vWP.xz-vec2(${nameStone.x},${nameStone.z}));
+        if (uNightK>.001 && slab.x<10. && slab.y<10.) {
+          vec2 delta = slab-vec2(2.63,1.73);
+          float pool = exp(-dot(delta,delta)*.56);
+          float sheen = exp(-dot(delta*vec2(3.,.65),delta*vec2(3.,.65)));
+          float bounce = exp(-.088*dot(slab,slab));
+          totalEmissiveRadiance += vec3(1.,.53,.24)*uNightK*((pool*.98+bounce*.31)*diffuseColor.rgb+sheen*(.16+.46*wet));
+        }
         // 场灯投在跑道和草坪上的漫射光，用场地坐标衰减，避免给全校增加四盏实时灯。
         vec2 field = abs(vWP.xz - vec2(-269.5,-254.));
         if (uNightK>.001 && field.x<54. && field.y<95.) {
@@ -206,7 +220,14 @@ export function buildGround(c: Campus, uniforms: GroundUniforms): { group: THREE
   add(rib(cars, 0.34, 3), curb);
   const walks = kinds(['footway', 'pedestrian', 'path', 'steps']); // 过街处的引道也铺砖，车行道会盖在上面
   add(rib(walks, 0.3, 3), curb);
-  add(areaMesh('plaza', 4), S(T.plazaTex(), { macro: 0.14 }));
+  const plaza = new Mesher(), court = new Mesher();
+  for (const a of c.areas) if (a.kind==='plaza') for (const p of a.polys) {
+    if (a.name==='工大广场' || pointInPoly(nameStone.x,nameStone.z,p)) court.flat(p,0,3.02);
+    else plaza.flat(p,0,4);
+  }
+  fitRoad(plaza,lower);
+  add(plaza, S(T.plazaTex(), { macro:.14 }));
+  add(court, S(T.forecourtTex(), { macro:.18, rough:.64 }));
   add(rib(walks, 0, 2.2), S(T.pavingTex(), { macro: 0.16 }));
   const white = new Mesher(), yellow = new Mesher();
   const road = rib(cars, 0, 4);

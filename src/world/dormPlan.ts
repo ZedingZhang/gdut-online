@@ -9,6 +9,8 @@ export const balcony = (e: Edge) => Math.abs(e.nz) > .94 && e.L >= 12;
 // 一组是两间敞开的生活阳台和一段前凸的设备间，外端以窗封边。
 export const bayCount = (length: number) => Math.max(1, Math.round((length / 2.95 - 1) / 3)) * 3 + 1;
 export const openBay = (i: number) => i % 3 !== 0;
+export const endWindow = (i: number, count: number) => i === 0 || i === count - 1 || (count > 22 && i % 12 === 0);
+export const hallCount = (length: number) => Math.max(1, Math.round(length / 3.7));
 export const at = (e: Edge, x: number, out: number): [number, number] =>
   [e.ax + e.nz * x + e.nx * out, e.az - e.nx * x + e.nz * out];
 

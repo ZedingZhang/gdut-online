@@ -1,6 +1,6 @@
 # 广工一日 · 广东工业大学大学城校区第三人称模拟
 
-在浏览器里体验广工新生的日常，报到、上课、去饭堂、泡图书馆、跑八百米、拍校园十景。校园以 OpenStreetMap 为底图，结合广东工业大学 2026 年发布的[校园照片和视频](docs/campus-references.md)校正地标。Three.js 负责校园、光影和人物动画，[Blender](art/README.md) 制作校名石、单车、行李、街具、动植物和车辆等近景模型。
+在浏览器里体验广工新生的日常，报到、上课、去饭堂、泡图书馆、跑八百米、拍校园十景。校园以 OpenStreetMap 为底图，结合广东工业大学发布的[实景照片和视频](docs/campus-references.md)校正地标。[Blender 模型库](art/README.md)包含正门、图书馆、教学楼、宿舍和校园道具的 70 个构件。Three.js 按地图轮廓组装建筑，实时渲染光影、天气和人物动画。
 
 **[在线试玩](https://zedingzhang.github.io/gdut-online/)**　请用支持 WebGL 2 的电脑浏览器打开，配合键盘和鼠标游玩。进度存在浏览器本地。
 
@@ -8,9 +8,21 @@
 
 ![黄昏时的图书馆与湖面](docs/images/lake.jpg)
 
-## 第一次到校
+## 看校园
 
-在标题画面按 **← / →**，可以看团结湖畔、正门广场、雨中的挑战路和图书馆。四个机位都用实时渲染，切换时不会改变存档里的时间和天气。
+在标题画面点 **看校园** 或按 **V**，可以在六处地点、十六个实时机位之间切换。下面的图片可直接进入对应机位。也可以看[团结湖日落](https://zedingzhang.github.io/gdut-online/#lake)和[下雨的挑战路](https://zedingzhang.github.io/gdut-online/#road)。
+
+| 正门广场 | 图书馆 |
+| --- | --- |
+| [![正门的格栅屋盖、旗阵和校名石](docs/images/gate.jpg)](https://zedingzhang.github.io/gdut-online/#gate/day) | [![从东广场上空看图书馆的九个开间](docs/images/reading.jpg)](https://zedingzhang.github.io/gdut-online/#library/day) |
+| [夜间题字](https://zedingzhang.github.io/gdut-online/#gate) · [迎新](https://zedingzhang.github.io/gdut-online/#gate/welcome) | [黄昏](https://zedingzhang.github.io/gdut-online/#library) · [台阶上看馆名](https://zedingzhang.github.io/gdut-online/#library/front) |
+| **教学六号楼** | **东区五栋** |
+| [![教六与挑战路的骑行道](docs/images/teaching.jpg)](https://zedingzhang.github.io/gdut-online/#teaching) | [![东五的楼端与晾衣阳台](docs/images/residence.jpg)](https://zedingzhang.github.io/gdut-online/#dorm) |
+| [双面楼号](https://zedingzhang.github.io/gdut-online/#teaching/detail) · [北侧连廊](https://zedingzhang.github.io/gdut-online/#teaching/bridge) | [生活阳台](https://zedingzhang.github.io/gdut-online/#dorm/balcony) · [夜间外廊](https://zedingzhang.github.io/gdut-online/#dorm/night) |
+
+用 **← / →** 换地点，按 **1 / 2 / 3** 选机位。拖动画面环顾，用滚轮或双指缩放，双击或按 **0** 复位。按 **Esc** 回到主菜单。取景不会改变存档里的时间、位置和天气。分享地址栏链接时，对方会看到所选的地点和机位。
+
+## 第一次到校
 
 点击 **开始报到**，选好专业和宿舍后入学。按住 **W** 走向校名石旁挥手的林晚，靠近后按 **E** 交谈。想找共享单车或重新确认下一步，可以去右侧红棚前按 **E** 咨询。服务站在报到日 07:00 至 21:00 开放，收摊后原地恢复通行。
 
@@ -24,6 +36,7 @@
 | ![上课前的教学区路口](docs/images/crowd.jpg)<br>早八前的教学区路口 | ![雨中的挑战路和棕榈树](docs/images/rain.jpg)<br>阵雨中的挑战路 |
 | ![骑着蓝色共享单车经过工大广场](docs/images/bike.jpg)<br>广场上的共享单车 | ![雨中的工大广场、旗阵和校名石](docs/images/gate-rain.jpg)<br>雨中的工大广场 |
 | ![行政楼外廊与湖面倒影](docs/images/administration.jpg)<br>湖边看行政楼 | ![图书馆阅览室的夜间灯带](docs/images/library.jpg)<br>入夜的图书馆 |
+| ![教六转角金属楼号与牌匾](docs/images/six.jpg)<br>教六转角 | ![宿舍阳台的晾衣杆、百叶和空调机位](docs/images/balcony.jpg)<br>东区生活阳台 |
 | ![教学一号楼的木桌和窗影](docs/images/classroom.jpg)<br>下午的普通教室 | ![中心田径场与七峰看台](docs/images/stadium.jpg)<br>中心田径场 |
 | ![趁老师写板书溜向后门](docs/images/sneak.jpg)<br>趁老师写板书，溜向后门 | ![骑车赶回教室答到](docs/images/rollcall.jpg)<br>老师又点名了，3 分钟内赶回教室 |
 | ![夜里的正门校名石](docs/images/night.jpg)<br>夜里的正门 | ![校园地图与导航路线](docs/images/map.jpg)<br>校园地图与导航 |
@@ -91,7 +104,7 @@ npm run preview  # 本地预览构建结果
 ## 场景还原范围
 
 - **校园底图**采用 OpenStreetMap 中的楼宇名称、建筑轮廓、道路、水系、连廊、运动场和驿站等位置。
-- **实景参考**用于正门校名石与格栅顶、图书馆、行政楼、教六路口、中心田径场和普通教室。[查看实拍来源与对照机位](docs/campus-references.md)。
+- **实景参考**用于正门校名石与格栅顶、图书馆、行政楼、教六路口、东西区宿舍、中心田径场和普通教室。[查看实拍来源与对照机位](docs/campus-references.md)。
 - **近似建模**涵盖高度、柱距、楼号位置、植被分布、室内布局和黄岗地形。游戏内跑道按两圈 800 米校准。
 - **游戏设定**包括人物、课程、教室号、菜单价格、社团活动和猫。课表时间可能与学校现行安排有差异。
 

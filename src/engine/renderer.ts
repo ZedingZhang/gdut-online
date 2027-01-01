@@ -82,15 +82,23 @@ const SHAFT_FS = /* glsl */ `varying vec2 v; uniform sampler2D tScene, tDepth; u
 void main(){ vec2 d = (uSunUV - v) * .86 / 36.; float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))); vec2 u = v + d * j; vec3 s = vec3(0.); float w = 1., t = 0.;
   for (int i = 0; i < 36; i++) { if (u.x > 0. && u.x < 1. && u.y > 0. && u.y < 1.) { vec2 q = (u - uSunUV) * vec2(uAspect, 1.); float m = step(1., textureLod(tDepth, u, 0.).r) * exp(-dot(q, q) * 14.); s += min(textureLod(tScene, u, 0.).rgb, vec3(4.)) * m * w; } t += w; w *= .968; u += d; }
   gl_FragColor = vec4(s / t, 1.); }`;
-const COMP_FS = /* glsl */ `varying vec2 v; uniform sampler2D tScene, tAO, tShaft; uniform float uAO, uShaft, uScatter, uMist; uniform vec3 uSun, uSunCol, uMistCol, uCam; uniform mat3 uRot; ${DEPTH}
+const COMP_FS = /* glsl */ `varying vec2 v; uniform sampler2D tScene, tAO, tShaft; uniform float uAO, uShaft, uScatter, uMist; uniform vec3 uSun, uSunCol, uMistCol, uHorizon, uCam; uniform mat3 uRot; ${DEPTH}
 void main(){
   vec3 c = texture2D(tScene, v).rgb; float d = texture2D(tDepth, v).r; bool sky = d >= 1.; float z = viewZ(d);
   if (uAO > 0. && !sky) { float a = texture2D(tAO, v).r; a = mix(1., a, uAO); float l = dot(c, vec3(.3, .59, .11)); vec3 k = clamp(c * 1.6, 0., .8); // 亮部主要是直射光，少压；深色面反弹少，多压
     vec3 m = max(vec3(a), ((a * (2.0404 * k - .3324) + (-4.7951 * k + .6417)) * a + (2.7552 * k + .6903)) * a); c *= mix(m, vec3(1.), smoothstep(.5, 2.4, l) * .55); }
   if (uScatter + uMist > 0.) {
-    vec3 p = posAt(v, sky ? 1. : z); float L = length(p); vec3 D = uRot * (p / L); if (sky) L = 2600.;
+    vec3 p = posAt(v, sky ? 1. : z); float L = length(p); vec3 D = uRot * (p / L);
+    // 高机位能看见远处的地面边界。向下的天空射线沿地平面延伸，
+    // 沿用场景的远雾颜色、散射和视线长度，让航拍的天际线连续。
+    float land = 1.;
+    if (sky) {
+      land = smoothstep(4.,27.,uCam.y) * (1.-smoothstep(-.009,.025,D.y));
+      L = mix(2600.,clamp(uCam.y/max(-D.y,.001),2600.,6000.),land);
+      c = mix(c,uHorizon,land);
+    }
     float h = 9., dy = D.y / h, od = uMist * exp(-max(uCam.y, 0.) / h) * (abs(dy) > 1e-4 ? (1. - exp(-L * dy)) / dy : L); c = mix(c, uMistCol, clamp(1. - exp(-max(od, 0.)), 0., .85));
-    if (!sky) c += uSunCol * pow(max(dot(D, uSun), 0.), 5.) * (1. - exp(-L * .0024)) * uScatter;
+    if (land > 0.) c += land * uSunCol * pow(max(dot(D, uSun), 0.), 5.) * (1. - exp(-L * .0024)) * uScatter;
   }
   if (uShaft > 0.) c += texture2D(tShaft, v).rgb * uShaft;
   gl_FragColor = vec4(c, 1.);
@@ -115,7 +123,7 @@ export class Engine {
   private rt!: THREE.WebGLRenderTarget; private hdr!: THREE.WebGLRenderTarget; private ao: THREE.WebGLRenderTarget[] = []; private shaft!: THREE.WebGLRenderTarget; private bloom!: UnrealBloomPass; private fsq = new FullScreenQuad();
   private nf = new THREE.Vector2(); private tan = new THREE.Vector2(); private px = new THREE.Vector2(); private aoPx = new THREE.Vector2(); private sunUV = new THREE.Vector2(); private rot = new THREE.Matrix3(); private rotAxis = new THREE.Vector3(); private tmp = new THREE.Vector3();
   private mAO = quad(AO_FS, { tDepth: null, uNF: this.nf, uTan: this.tan, uPx: this.px }); private mBlur = quad(BLUR_FS, { tAO: null, uDir: new THREE.Vector2() }); private mShaft = quad(SHAFT_FS, { tScene: null, tDepth: null, uSunUV: this.sunUV, uAspect: 1 });
-  private mComp = quad(COMP_FS, { tScene: null, tAO: null, tShaft: null, tDepth: null, uNF: this.nf, uTan: this.tan, uAO: 0, uShaft: 0, uScatter: 0, uMist: 0, uSun: new THREE.Vector3(), uSunCol: new THREE.Color(), uMistCol: new THREE.Color(), uCam: new THREE.Vector3(), uRot: this.rot });
+  private mComp = quad(COMP_FS, { tScene: null, tAO: null, tShaft: null, tDepth: null, uNF: this.nf, uTan: this.tan, uAO: 0, uShaft: 0, uScatter: 0, uMist: 0, uSun: new THREE.Vector3(), uSunCol: new THREE.Color(), uMistCol: new THREE.Color(), uHorizon: new THREE.Color(), uCam: new THREE.Vector3(), uRot: this.rot });
   readonly grade = quad(FINAL_FS, { tDiffuse: null, uFade: 0, uSat: 1.05, uVig: 0.22, uSharp: 0.3, uPx: this.px }, true); onResize: (w: number, h: number) => void = () => {};
   constructor(canvas: HTMLCanvasElement, public quality: Quality = 'high') {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
@@ -167,7 +175,7 @@ export class Engine {
       else shaft = 0;
     }
     u.tShaft.value = this.shaft.texture; u.uShaft.value = shaft; u.tScene.value = this.rt.texture; u.tDepth.value = depth; u.uScatter.value = atmo?.scatter ?? 0; u.uMist.value = atmo?.mist ?? 0; u.uCam.value.copy(cam.position);
-    if (atmo) { u.uSun.value.copy(atmo.sun); u.uSunCol.value.copy(atmo.sunCol); u.uMistCol.value.copy(atmo.mistCol); }
+    if (atmo) { u.uSun.value.copy(atmo.sun); u.uSunCol.value.copy(atmo.sunCol); u.uMistCol.value.copy(atmo.mistCol); u.uHorizon.value.copy(scene.fog?.color ?? atmo.mistCol); }
     this.pass(this.mComp, this.hdr);
     if (q.bloom) { this.bloom.strength = 0.17 + night * 0.17; this.bloom.render(r, this.hdr, this.hdr, 0, false); }
     this.grade.uniforms.tDiffuse.value = this.hdr.texture; this.pass(this.grade, null);

@@ -4,20 +4,17 @@ import type { Look } from '../actors/humanoid';
 import { MAJORS, WEEKDAYS, type MajorId } from './data';
 import { GameState, hhmm, newSave, weekOf, weekday } from './state';
 import { el, esc } from '../ui/ui';
-import { vistas } from './vistas';
 
 export const CREDIT = '地图数据 © OpenStreetMap 贡献者，按 ODbL 许可使用';
 export const DEFAULT_LOOK: Look = { skin: 0xf3cfb3, hair: 0x17130f, hairStyle: 0, top: 'tee', topCol: 0xf4f4f0, topCol2: 0x9e1626, bottom: 'pants', botCol: 0x2b3140, shoe: 0xf2f2f0, bag: 0x9c1c2c, glasses: false, height: 1, slim: 1 };
 
 export async function title(g: Game): Promise<void> {
   for (;;) {
-    if (!g.titleCam) g.showVista(g.vista);
+    if (!g.titleCam) g.showVista(g.viewfinder.index,g.viewfinder.angle);
     const d = GameState.load();
     const info = d ? `${d.name} · ${d.day ? `第 ${weekOf(d.day)} 周 ${WEEKDAYS[weekday(d.day)]}` : '报到日'} ${hhmm(d.hour)}` : null;
-    const r = await g.ui.title(info,CREDIT,delta => {
-      if (delta) g.showVista(g.vista+delta);
-      const v = vistas[g.vista];
-      return { name:v.name, time:hhmm(v.hour) };
+    const r = await g.ui.title(info,CREDIT,{
+      view:g.viewfinder, show:(i,angle) => g.showVista(i,angle),
     });
     if (r === 'settings') { await new Promise<void>((res) => g.places.settings(res)); continue; } if (r === 'load' && d) { await g.ui.fade('', () => g.begin(d, false)); return; } if (d && !(await g.ui.confirm('重新开始？', `现有进度（${info}）会在新游戏第一次保存时被覆盖。`, '重新开始', '取消'))) continue; const s = await register(g); if (s) { await g.ui.fade('报到日 · 上午', () => g.begin(s, true), 500); return; }
   }

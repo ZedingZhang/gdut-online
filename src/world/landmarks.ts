@@ -48,8 +48,8 @@ export function addLandmarkColliders(c: Campus) {
   col.addRing(stone, 0, nameStone.height);
   for (const ring of beds) col.addRing(ring,0,c.floor-.35);
   for (const p of galleryColumns) col.addCircle(p.x, p.z, .72, portico.height);
-  for (const p of flagRow) col.addSeg(p.x-.1, p.z, p.x+.1, p.z, c.floor, c.floor+10);
-  col.addSeg(portico.x-.36, 401.55, portico.x+.36, 401.55, c.floor, c.floor+15);
+  for (const p of flagRow) col.addSeg(p.x-.1, p.z, p.x+.1, p.z, c.floor, c.floor+11.2);
+  col.addSeg(portico.x-.36, 401.55, portico.x+.36, 401.55, c.floor, c.floor+19);
   for (const { x,z } of avenueSeats) col.addSeg(x,z-1,x,z+1,0,.46,true);
   for (const { x,z } of floodlights) col.addCircle(x,z,.61,32);
   for (const { x,z,top } of balconyColumns) col.addCircle(x,z,.42,top);

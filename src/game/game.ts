@@ -12,7 +12,7 @@ import type { UI, MapMark } from '../ui/ui';
 import type { World } from '../world/world';
 import { doorPoint, Surf, type Campus, type Building, type Door } from '../world/campus';
 import { Guide } from '../world/guide';
-import { frameVista, vistas } from './vistas';
+import { frameVista, Viewfinder } from './vistas';
 import { Splashes } from '../world/splashes';
 import { buildKiosk } from '../world/kiosk';
 import { FollowCam, Player } from '../actors/player';
@@ -42,7 +42,8 @@ interface Act { d: number; label: string; run: () => void | Promise<void>; key?:
 export interface Settings { quality: Quality; volume: number; music: number; sens: number }
 const SKEY = 'gdut-day-settings';
 export const loadSettings = (): Settings => {
-  const defaults: Settings = { quality: 'high', volume: 0.8, music: 0.5, sens: 1 };
+  const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+  const defaults: Settings = { quality: touch ? 'medium' : 'high', volume: 0.8, music: 0.5, sens: 1 };
   try {
     const saved = JSON.parse(localStorage.getItem(SKEY) ?? '{}') as Partial<Settings>;
     const settings = { ...defaults, ...saved };
@@ -67,7 +68,7 @@ export class Game {
   private lineAge = 0;
   private locations: MapPlace[] = [];
   s!: GameState; player!: Player; cam: FollowCam; crowd: Crowd; people: Person[] = []; cats: { def: CatDef; cat: Cat }[] = []; play: Play; places: Places; lesson: Lesson; guide: Guide; room: Room | null = null; roomPeople: Human[] = [];
-  time = 0; running = false; doing = false; settings: Settings; courier: V3; cardPos: V3; private card: THREE.Mesh; private parcel: THREE.Mesh; private umb: THREE.Group; private nav: Destination | null = null; route: V3[] = []; private routeT = 0; private hudT = 0; private saveT = 0; private photo = false; private finder: HTMLElement | null = null; private fov = 58; private sheltered = false; private shelterT = 0; private warned: Record<string, number> = {}; private roadD = 99; private back: { x: number; y: number; z: number; yaw: number } | null = null; titleCam = true; titleHour = vistas[0].hour; vista = 0; private lastBell = -1; private shotReq = false; private idle = 0; private held = false;
+  time = 0; running = false; doing = false; settings: Settings; courier: V3; cardPos: V3; private card: THREE.Mesh; private parcel: THREE.Mesh; private umb: THREE.Group; private nav: Destination | null = null; route: V3[] = []; private routeT = 0; private hudT = 0; private saveT = 0; private photo = false; private finder: HTMLElement | null = null; private fov = 58; private sheltered = false; private shelterT = 0; private warned: Record<string, number> = {}; private roadD = 99; private back: { x: number; y: number; z: number; yaw: number } | null = null; titleCam = true; readonly viewfinder = new Viewfinder(); titleHour = this.viewfinder.shot.hour; private lastBell = -1; private shotReq = false; private idle = 0; private held = false;
 
   constructor(readonly engine: Engine, readonly input: Input, readonly ui: UI, readonly audio: Audio, readonly campus: Campus, readonly world: World) {
     this.contact.frustumCulled = false;
@@ -94,18 +95,18 @@ export class Game {
   get outdoors() { return !this.room; }
 
   // ---------------------------------------------------------------- 开始与存档
-  showVista(index: number) {
-    this.vista = (index + vistas.length) % vistas.length;
-    const v = vistas[this.vista], [x,,z] = v.eye;
+  showVista(index: number, angle?: number) {
+    this.viewfinder.select(index, angle);
+    const v = this.viewfinder.shot, [x,,z] = v.eye;
     this.titleCam = true;
     this.titleHour = v.hour;
-    this.world.sky.setWeather(v.weather);
+    this.world.sky.setWeather(v.weather ?? 'sunny');
     this.world.welcome?.setOpen(!!v.welcome);
     this.player.place(x,0,z,Math.PI);
     this.player.human.group.visible = false;
-    this.crowd.populate(x,z,v.hour,0,v.weather === 'rain');
+    this.crowd.populate(x,z,v.hour,v.weekday ? 1 : 0,v.weather === 'rain');
     this.shelterT = 0;
-    frameVista(this.engine.camera,v,this.time);
+    frameVista(this.engine.camera,this.viewfinder,this.time);
   }
 
   begin(d: SaveData, fresh: boolean) {
@@ -334,7 +335,13 @@ export class Game {
     if (this.card.visible) add(this.cardPos[0], this.cardPos[2], 1.9, '捡起校园卡', () => { this.player.human.action = 'pet'; setTimeout(() => { this.player.human.action = 'move'; this.card.visible = false; this.advance('card'); }, 700); }, this.cardPos[1], -1);
     if (this.questStep('parcel') === 0) add(this.courier[0], this.courier[2], 4, '取包裹', async () => { await this.ui.talk('驿站店员', ['取件码？……好，三号架，这个大箱子，拿稳。']); this.advance('parcel'); }, this.courier[1], -1);
     for (const h of this.world.props.hoops) { const x = h.x + h.dx * 3, z = h.z + h.dz * 3; if (this.world.sky.rain < 0.5) add(x, z, 3.4, '投篮练习（10 球）', () => this.play.hoops(h), 0, 0.5); }
-    for (const r of this.world.props.racks) add(r.x, r.z, 2.9, '扫码骑单车 ¥1.5', () => this.mount(), 0, 0.4); for (const b of this.world.props.benches) add(b.x, b.z, 1.6, '坐下休息', () => this.places.bench(b), b.y, 0.3);
+    for (const r of this.world.props.racks) {
+      // 长车排两端也能扫码。骑手和行人看到同一排车位。
+      if (Math.abs(r.x-p.x)>8 || Math.abs(r.z-p.z)>8) continue;
+      const nearest = r.slots.reduce((a,b) => (a.x-p.x)**2+(a.z-p.z)**2 < (b.x-p.x)**2+(b.z-p.z)**2 ? a : b);
+      add(nearest.x, nearest.z, 2.9, '扫码骑单车 ¥1.5', () => this.mount(), 0, 0.4);
+    }
+    for (const b of this.world.props.benches) add(b.x, b.z, 1.6, '坐下休息', () => this.places.bench(b), b.y, 0.3);
     const w = this.crowd.nearest(p.x, p.y, p.z, 1.9); if (w && !w.hello) out.push({ d: Math.hypot(w.x - p.x, w.z - p.z) + 0.7, label: '打个招呼', run: () => { w.hello = 2.6; const h = this.s.d.hour, rain = this.world.sky.rain > 0.5; this.player.human.action = 'wave'; setTimeout(() => { if (this.player.human.action === 'wave') this.player.human.action = 'move'; }, 1100); this.ui.toast(`同学：${pick(w.camo ? CHATS_CAMO : rain ? CHATS_RAIN : h > 20.5 || h < 5 ? CHATS_NIGHT : CHATS)}`); this.s.xp('social', 0.6); this.s.add('mood', 0.8); } });
     return out;
   }
@@ -486,7 +493,7 @@ export class Game {
     this.time += dt;
     const w = this.world, hour = this.running ? this.s.d.hour : this.titleHour;
     if (this.running) this.tick(dt);
-    else if (this.titleCam) frameVista(this.engine.camera,vistas[this.vista],this.time);
+    else if (this.titleCam) frameVista(this.engine.camera,this.viewfinder,this.time);
     else this.player.update(dt,this.input,0);
     const p = this.player.pos, cam = this.engine.camera; cam.updateMatrixWorld(); this.shelterT -= dt; if (this.shelterT <= 0) { this.shelterT = 0.25; this.sheltered = !!this.room || this.campus.ceilingAt(p.x, p.z, p.y) < Infinity; let r = 99; for (const l of this.campus.lanes) for (let k = 0; k < l.length; k += 8) { const q = Math.hypot(l[k] - p.x, l[k + 1] - p.z); if (q < r) r = q; } this.roadD = r; }
     const focus = this.titleCam ? cam.position : p; this.audio.update(dt, { night: w.sky.night, rain: w.sky.rain, indoor: !!this.room, sheltered: this.sheltered, road: this.roadD, crowd: this.roomPeople.length / 20, speed: Math.abs(this.player.speed) });
@@ -504,14 +511,14 @@ export class Game {
       this.engine.render(this.room.scene, 1, w.sky.night * .4);
     } else {
       this.updateGates();
-      if (w.update(dt, this.time, hour, focus) && this.running) this.audio.honk(); const rain = w.sky.rain > 0.4, day = this.s?.d.day ?? 0;
+      if (w.update(dt, this.time, hour, focus) && this.running) this.audio.honk(); const rain = w.sky.rain > 0.4, day = this.titleCam ? (this.viewfinder.shot.weekday ? 1 : 0) : this.s?.d.day ?? 0;
       this.crowd.setPlayer(this.player.yaw, this.player.speed, this.player.riding);
       this.crowd.update(dt, focus.x, this.titleCam ? 0 : p.y, focus.z, cam, hour, day, rain, w.sky.lightDir);
       for (const q of this.people) {
         const d = Math.hypot(q.x - p.x, q.z - p.z), speaking = q === this.speaker;
         const on = hour >= q.def.hours[0] && hour < q.def.hours[1] && !(this.play.busy && q.def.id === 'coach' && d < 1);
         const h = q.h;
-        h.group.visible = on && d < 160;
+        h.group.visible = on && d < 160 && !(this.titleCam && q.def.id === 'senior' && !this.viewfinder.shot.welcome);
         if (!h.group.visible || d > 60) continue;
         const face = Math.atan2(p.x - q.x, p.z - q.z), near = d < 5 && Math.abs(q.y - p.y) < 1.4;
         h.group.rotation.y = dampAngle(h.group.rotation.y, near ? face : q.yaw, speaking ? 7 : 4, dt);

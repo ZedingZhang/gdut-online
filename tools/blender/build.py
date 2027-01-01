@@ -18,8 +18,13 @@ if "--generate" in args:
     import arrivals
     import weather
     import traffic
+    import portico
+    import library
+    import academic
+    import residence
+    import studio
 
-    for module in (landmarks, mobility, lakeside, arrivals, weather, traffic):
+    for module in (landmarks, mobility, lakeside, arrivals, weather, traffic, portico, library, academic, residence):
         module.create()
     # Linked copies complete the gallery assemblies. Only the original parts
     # ship in the GLB. A linked copy shares its mesh when edited in Blender.
@@ -27,7 +32,7 @@ if "--generate" in args:
         source = bpy.data.objects[name]
         obj = source.copy()
         obj.name = name + " (preview)"
-        obj.hide_render = True
+        obj["preview_only"] = True
         source.users_collection[0].objects.link(obj)
         obj.location = tuple(a+b for a,b in zip(source.location,delta))
         if mirror:
@@ -43,16 +48,7 @@ if "--generate" in args:
     bpy.data.objects['TowBar'].scale.z = .315
     bpy.data.objects['Grip'].location.z = .921
 
-    # Show vertex paint and bevels when the file is opened in Blender.
-    for area in bpy.context.screen.areas:
-        if area.type == 'VIEW_3D':
-            view = area.spaces.active
-            view.region_3d.view_distance = 22
-            view.region_3d.view_location = (0,0,2.1)
-            shade = view.shading
-            shade.color_type = 'VERTEX'
-            shade.show_cavity = True
-            shade.cavity_type = 'BOTH'
+    studio.arrange()
     bpy.context.preferences.filepaths.save_version = 0
     bpy.ops.wm.save_as_mainfile(filepath=str(LIBRARY), compress=True)
 else:
@@ -60,10 +56,15 @@ else:
 
 # The exhibition layout is only for Blender. The game positions each object
 # by its local origin, including the wheel, pedal and handlebar pivots.
+# The last saved workspace may be showing just one inspection scene.
+bpy.context.window.scene = next((s for s in bpy.data.scenes if s.get('model_collection')), bpy.context.scene)
 bpy.ops.object.select_all(action='DESELECT')
 for obj in bpy.context.scene.objects:
-    if obj.type == 'MESH' and not obj.hide_render:
+    if obj.type == 'MESH' and not obj.hide_render and not obj.get('preview_only'):
         obj.location = (0, 0, 0)
+        if "assembly_yaw" in obj:
+            turn = obj.rotation_euler.z-obj["assembly_yaw"]
+            obj.rotation_euler.z = 0 if abs(turn)<1e-6 else turn
         if obj.name == "TowBar":
             obj.scale.z = 1
         obj.select_set(True)

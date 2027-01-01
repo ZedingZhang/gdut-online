@@ -4,6 +4,15 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
 export const parts = [
+  'LibraryTower', 'LibraryCrown', 'LibraryAtrium', 'LibraryScreen', 'LibraryName',
+  'LibraryPier', 'LibraryBalcony', 'LibraryReturn', 'RoofPartition', 'ReadingCorner',
+  'AcademicGallery', 'AcademicCorner', 'AcademicLantern', 'AcademicWindow', 'UpperSash',
+  'AcademicDoor', 'RainLeader', 'AcademicStair', 'GalleryLight',
+  'IncubatorSign', 'CollegeSign',
+  'TeachLetter', 'Numeral1', 'Numeral2', 'Numeral3', 'Numeral4', 'Numeral5', 'Numeral6',
+  'LaundryBay', 'HeatPump', 'ResidenceRail', 'ServiceLouvre', 'ResidenceWindow',
+  'ResidencePassage', 'DryingTee', 'DryingPants', 'ResidencePavilion',
+  'PorticoGrid', 'PorticoPier', 'FloodHead',
   'Granite', 'Pebble', 'Bench', 'Lantern', 'LitterBin',
   'CycleFrame', 'CycleFork', 'CycleWheel', 'CycleCrank', 'CyclePedal',
   'Canopy', 'FoldingChair', 'Reception', 'Case', 'TowBar', 'Grip',

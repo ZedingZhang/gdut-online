@@ -4,6 +4,7 @@ import type { Campus } from './campus';
 import { ColoredMesher, Mesher } from './geo';
 import { flagRow, galleryColumns, gateBeds, nameStone, portico } from './landmarks';
 import { makeRng } from '../util/math';
+import { architecturalFinish, Assemblies } from './architecture';
 import { models } from '../engine/models';
 import * as T from '../engine/textures';
 
@@ -83,7 +84,7 @@ function porticoFrame(m: ColoredMesher) {
 }
 
 // 修剪成带状的绿篱覆盖台阶之间的坡面。顶面沿纵坡放样，三条带之间略有高差。
-const bands = [[0,.35,0xbbd641,.3],[.35,.57,0x983948,.36],[.57,1,0x5e8d34,.25]] as const;
+const bands = [[0,.35,0xa7bc35,.37],[.35,.57,0x713040,.42],[.57,1,0x47702a,.32]] as const;
 function bedPoint(c: Campus, bed: ReturnType<typeof gateBeds>[number], s: number, t: number, lift: number) {
   const { x0,z0,a,b,x1,z1,c:u,d } = bed;
   const x = (x0*(1-t)+a*t)*(1-s) + (x1*(1-t)+u*t)*s;
@@ -178,13 +179,16 @@ function pennants(m: ColoredMesher, floor: number) {
   const row = [...flagRow, { x: portico.x, z: 401.55 }];
   for (const [i, {x,z}] of row.entries()) {
     const main = i === flagRow.length;
-    const y = floor + (main ? 15 : 9), w = main ? 2.94 : 1.72;
+    const y = floor + (main ? 19 : 11.2), w = main ? 3.31 : 2.15;
     m.color(0xc0c5c5).rod([x,floor,z],[x,y,z],main ? .11 : .064,8,main ? .075 : .04);
+    m.color(0xa6a394).rod([x,y-.09,z],[x,y+.097,z],main?.14:.075,8,.053);
     m.color(0x898582).box(x,z,floor,floor+.21,main ? .8 : .4,main ? .8 : .4);
     cloth.color(main ? 0xffffff : colors[(i*3+Math.floor(i/7)) % colors.length]);
-    for (let j=0;j<=10;j++) for (let k=0;k<=3;k++) {
-      const t = j/10, u = k/3, a = cloth.v(x+t*w, y-.14-w*(2/3*(1-u)+.108*t*t), z, 0,0,1, t,main ? .2+.8*u : .064);
-      if (j && k) cloth.idx.push(a-5,a-1,a, a-5,a,a-4);
+    for (let j=0;j<=20;j++) for (let k=0;k<=7;k++) {
+      const t = j/20, u = k/7, drop = main ? .13 : .43+.12*Math.sin(z*1.46+x);
+      const a = cloth.v(x+t*w*(1-drop*.61), y-.14-w*(2/3*(1-u)+drop*t**1.47), z,
+        0,0,1, t,main ? .2+.8*u : .02+.089*u);
+      if (j && k) cloth.idx.push(a-9,a-1,a, a-9,a,a-8);
     }
   }
   return cloth.build();
@@ -193,6 +197,9 @@ function pennants(m: ColoredMesher, floor: number) {
 export class Gate extends THREE.Group {
   private tips: THREE.InstancedMesh[] = [];
   private clock = { value: 0 };
+  private night = { value: 0 };
+  private halos: { sprite: THREE.Sprite; aim: THREE.Vector3 }[] = [];
+  private toEye = new THREE.Vector3();
   private illumination = { value: 0 };
   private glass = new THREE.MeshStandardMaterial({ color: 0x655849, emissive: 0xffdc97, emissiveIntensity: 0 });
 
@@ -206,17 +213,35 @@ export class Gate extends THREE.Group {
       return mesh;
     };
     const frame = new ColoredMesher();
-    porticoFrame(frame);
+    const structures = new Assemblies();
+    if (models) {
+      structures.put('PorticoGrid',portico.x,portico.height,portico.z);
+      for (const p of galleryColumns) structures.put('PorticoPier',p.x,0,p.z);
+    } else porticoFrame(frame);
     const fabric = new THREE.MeshStandardMaterial({ map:flagTexture(), vertexColors:true, side: THREE.DoubleSide, roughness:.77 });
-    fabric.onBeforeCompile = s => {
+    const depth = new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});
+    depth.defines = { USE_UV:'' };
+    // 主画面和阴影共用旗面形变。旗杆一侧完全固定，布面在褶皱处产生明暗。
+    depth.onBeforeCompile = fabric.onBeforeCompile = s => {
       s.uniforms.uWind = this.clock;
-      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float uWind;')
+      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>
+          uniform float uWind;
+          float ripple(vec3 p,vec2 q){
+            float a = q.x*8.8+q.y*1.42+p.z*.67+p.x*.2-uWind*4.12;
+            return q.x*(.243*sin(a)+.068*sin(2.04*a+uWind)+.15*cos(.93*p.z+uWind*1.74));
+          }`)
+        .replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
+          float t0 = ripple(position,uv);
+          objectNormal = normalize(vec3((t0-ripple(position,uv+vec2(.025,0.)))*22.,
+            (t0-ripple(position,uv+vec2(0.,.01)))*40.,1.));`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
-          float a = uv.x*6.8 + uv.y*.75 + position.z*.67 - uWind*5.1;
-          transformed.z += uv.x * (.32*sin(a) + .073*sin(1.74*a + uWind));
-          transformed.y += .064*uv.x*cos(a-.5);`);
+          float fold = ripple(position,uv);
+          float gust = .5+.5*sin(1.59*uWind+position.z*.46);
+          transformed.z += fold;
+          transformed.x -= uv.x*.37*gust;
+          transformed.y += fold*.29-uv.x*.52*gust;`);
     };
-    mount(pennants(frame,c.floor), fabric);
+    mount(pennants(frame,c.floor), fabric).customDepthMaterial=depth;
     const {x,z} = nameStone;
     // 碎石灯槽、深色嵌边和四个低矮射灯。
     frame.color(0x655e56).box(x,z,0,.046,5.84,4.08);
@@ -240,7 +265,7 @@ export class Gate extends THREE.Group {
         pebble.scale.set(size*.78,size*(.44+rng()*.46),size*.57);
         pebble.updateMatrix();
         stones.setMatrixAt(stones.count,pebble.matrix);
-        stones.setColorAt(stones.count++, tint.setHex([0xcfc9c5,0x918b83,0xefe4d2,0x827568][i%4]));
+        stones.setColorAt(stones.count++, tint.setHex([0x9d8777,0x63574f,0xcbb8a2,0x715944][i%4]));
       } else {
         frame.color([0x94846f,0x706252,0xa69987,0x584d43][i%4]).box(x+a,z+b,.055,.06+size*.39,size,size*.69,i*2.3);
       }
@@ -248,36 +273,62 @@ export class Gate extends THREE.Group {
     for (const side of [-1,1]) {
       for (const b of [-1,1]) {
         const a = x+side*2.63, v = z+b*1.73;
-        frame.color(0x3c4240).rod([a,.04,v],[a,.155,v],.17,10);
-        lamps.disc(a,v,.139,.161);
+        if (models) structures.put('FloodHead',a,0,v,Math.atan2(x-a,z-v));
+        else {
+          frame.color(0x3c4240).rod([a,.04,v],[a,.155,v],.17,10);
+          lamps.disc(a,v,.139,.161);
+        }
       }
     }
     mount(gravel.build(), new THREE.MeshStandardMaterial({ ...T.stoneTex(), roughness: .93 }));
-    mount(lamps.build(), this.glass);
+    if (models) structures.install(this,models,architecturalFinish(this.night));
+    else mount(lamps.build(), this.glass);
     mount(frame.build(), new THREE.MeshStandardMaterial({ vertexColors:true, map:T.concreteTex().map, roughness:.79 }));
     mount(hedges(c), new THREE.MeshStandardMaterial({ vertexColors:true, ...T.hedgeTex(), roughness:.91 }));
     if (models) {
       this.tips = hedgeTips(c,models.Shoots);
       this.add(...this.tips);
     }
+    // 按灯头朝向调整眩光。背向观察者的灯壳不发光，石头可以遮住后排灯。
+    for (const dx of [-2.63, 2.63]) for (const dz of [-1.73, 1.73]) {
+      const material = new THREE.SpriteMaterial({
+        map: T.glowTex(), color: 0xffd4a1, transparent: true, opacity: 0,
+        depthWrite: false, blending: THREE.AdditiveBlending,
+      });
+      material.onBeforeCompile = s => {
+        s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>',
+          '#include <map_fragment>\n diffuseColor.a *= pow(sampledDiffuseColor.a,2.8);');
+      };
+      const aim = new THREE.Vector3(-dx, 2.876, -dz).normalize();
+      const sprite = new THREE.Sprite(material);
+      sprite.position.set(x+dx,.2,z+dz).addScaledVector(aim,.122);
+      sprite.scale.setScalar(2.05);
+      this.add(sprite);
+      this.halos.push({sprite,aim});
+    }
     const stone = new THREE.MeshStandardMaterial({ ...T.graniteTex(), vertexColors:true, roughness:.76 });
     // 两束固定的洗墙灯仅照亮校名石。沿用标准材质的法线和反射，不给整座校园增添逐像素光源。
     stone.onBeforeCompile = s => {
       s.uniforms.uStone = { value:new THREE.Vector3(x,0,z) };
       s.uniforms.uGate = this.illumination;
+      s.vertexShader = 'varying float vStoneY;\n' + s.vertexShader
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvStoneY = position.y;');
       s.fragmentShader = s.fragmentShader
-        .replace('#include <common>','#include <common>\nuniform vec3 uStone; uniform float uGate;')
+        .replace('#include <common>','#include <common>\nvarying float vStoneY; uniform vec3 uStone; uniform float uGate;')
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
           if (uGate>.001) {
+            // 卵石和铺地反弹的暖光使上部阴刻在暗处仍可辨认。
+            float upper = smoothstep(1.2,5.9,vStoneY);
+            reflectedLight.indirectDiffuse += diffuseColor.rgb * mix(vec3(.014,.009,.005),vec3(.032,.021,.016),upper)*uGate;
             for (int side=-1;side<=1;side+=2) {
               float d = float(side);
-              vec3 lamp = uStone + vec3(d*2.67,.25,2.02);
+              vec3 lamp = uStone + vec3(d*2.63,.26,1.73);
               vec3 toLamp = (viewMatrix*vec4(lamp,1.)).xyz-geometryPosition;
-              vec3 axis = mat3(viewMatrix)*normalize(vec3(d*2.37,-3.16,1.54));
+              vec3 axis = mat3(viewMatrix)*normalize(vec3(d*2.37,-3.16,1.09));
               directLight.direction = normalize(toLamp);
-              float cone = smoothstep(.5,.983,dot(axis,directLight.direction));
+              float cone = .24+.76*smoothstep(.48,.983,dot(axis,directLight.direction));
               float power = getDistanceAttenuation(length(toLamp),11.,1.28);
-              directLight.color = vec3(1.,.71,.42) * (uGate*cone*power);
+              directLight.color = vec3(1.,.67,.46) * (uGate*cone*power*(.94+.43*upper));
               directLight.visible = true;
               RE_Direct(directLight,geometryPosition,geometryNormal,geometryViewDir,geometryClearcoatNormal,material,reflectedLight);
             }
@@ -290,7 +341,14 @@ export class Gate extends THREE.Group {
   update(time: number, night: number, camera: THREE.Vector3) {
     for (const batch of this.tips) batch.visible = batch.boundingSphere!.distanceToPoint(camera)<64;
     this.clock.value = time;
-    this.illumination.value = night*22;
+    this.night.value = night;
+    for (const {sprite,aim} of this.halos) {
+      const eye = this.toEye.subVectors(camera, sprite.position);
+      const facing = THREE.MathUtils.smoothstep(eye.normalize().dot(aim), -.41, .56);
+      sprite.material.opacity = night * (.04 + .92*facing);
+      sprite.visible = sprite.material.opacity > .005;
+    }
+    this.illumination.value = night*22.4;
     this.glass.emissiveIntensity = night * 4;
   }
 }

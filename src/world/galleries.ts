@@ -2,6 +2,9 @@
 import * as THREE from 'three';
 import type { Building, Campus } from './campus';
 import { ColoredMesher, outward, type Edge } from './geo';
+import { models } from '../engine/models';
+import { academicGalleries } from './academic';
+import { architecturalFinish, Assemblies } from './architecture';
 import { Inscriptions } from './inscriptions';
 import { balconyColumns } from './landmarks';
 import { spatialMesh } from './visibility';
@@ -64,9 +67,16 @@ export function galleries(c: Campus, night: {value:number}) {
     trim.color(white).rod([x,-.3,z],[x,top,z],radius,10);
     trim.color(0xb7afa2).rod([x,0,z],[x,.43,z],radius+.068,10);
   }
+  const finish = models && architecturalFinish(night);
   for (const b of c.buildings) {
     const office = b.name==='行政楼', match = /^教学([一二三四五六])号楼$/.exec(b.name);
     if (!b.campus || !b.ledge || !b.roof || !(office || match)) continue;
+    if (models && match && finish) {
+      const parts = new Assemblies();
+      academicGalleries(b,c,trim,parts);
+      parts.install(group,models,finish);
+      continue;
+    }
     if (match) classroomNumber(b,trim,words,'〇一二三四五六'.indexOf(match[1]));
     for (const poly of b.ledge) for (const e of outward(poly[0],false)) {
       if (e.L<.3) continue;
@@ -99,6 +109,7 @@ export function galleries(c: Campus, night: {value:number}) {
   const mesh = spatialMesh(trim,new THREE.MeshStandardMaterial({vertexColors:true,side:THREE.DoubleSide,roughness:.77}));
   mesh.receiveShadow = true;
   mesh.castShadow = true;
-  group.add(mesh,words.mesh(night));
+  group.add(mesh);
+  if (words.count) group.add(words.mesh(night));
   return group;
 }

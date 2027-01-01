@@ -6,10 +6,17 @@ import { UI } from './ui/ui';
 import { Campus } from './world/campus';
 import { World } from './world/world';
 import { Game, loadSettings } from './game/game';
+import { parseVista } from './game/vistas';
 import { DEFAULT_LOOK, title } from './game/start';
 
 async function boot() {
   const canvas = document.getElementById('gl') as HTMLCanvasElement, input = new Input(canvas), audio = new Audio(), ui = new UI(input, audio), step = async (label: string, p: number) => { ui.loading(label, p); await new Promise((r) => setTimeout(r, 16)); };
+  if (parseVista(location.hash)) {
+    const hint = document.querySelector('.load small');
+    if (hint) hint.textContent = matchMedia('(pointer: coarse)').matches
+      ? '拖动画面环顾　双指缩放　双击复位'
+      : '拖动画面环顾　滚轮缩放　双击复位';
+  }
   await step('展开校园地图', 0.05);
   const engine = new Engine(canvas, loadSettings().quality);
   const [campus] = await Promise.all([Campus.load('campus.json'), loadModels()]);
@@ -19,7 +26,8 @@ async function boot() {
   engine.onResize = (w, h) => world.water.setSize(w, h);
   const game = new Game(engine, input, ui, audio, campus, world);
   game.createPlayer(DEFAULT_LOOK);
-  game.showVista(0);
+  const view = parseVista(location.hash);
+  game.showVista(view?.index ?? 0, view?.shot);
   ui.setCampus(campus);
   await step('准备校园光影', .88);
   world.sky.update(game.titleHour, 0, 0, engine.camera.position, engine.camera.position, false);

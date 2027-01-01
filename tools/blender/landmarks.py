@@ -11,20 +11,23 @@ STREET = '02 Promenade'
 def granite():
     # Keep the face broad and gently curved; the pronounced cleavage planes
     # are on the narrow sides. The game projects the inscription onto the UV.
+    # In the south elevation the right side steps sharply above the foot,
+    # breaks into a shoulder halfway up and narrows towards a small crest.
     profile = [
-        (-.06, -1.55, 1.20, .78), (.25, -1.72, 1.43, .92),
-        (.68, -1.62, 1.6, .94), (.89, -1.7, 1.77, .9),
-        (1.08, -1.74, 2.03, .95), (1.37, -1.78, 2.1, 1.02),
-        (1.84, -1.74, 2.05, 1.01), (2.39, -1.73, 1.79, .98),
-        (2.82, -1.62, 1.47, 1.01), (3.15, -1.45, 1.25, .94),
-        (3.49, -1.39, 1.08, .97), (3.86, -1.36, .99, .93),
-        (4.23, -1.14, .87, .89), (4.68, -1, .73, .77),
-        (5.06, -.94, .57, .66), (5.37, -.78, .4, .54),
-        (5.57, -.67, .24, .48), (5.93, -.55, -.12, .28),
-        (6.06, -.43, -.21, .115), (6.105, -.39, -.31, .04)]
+        (-.06, -1.39, 1.12, .79), (.19, -1.5, 1.28, .92),
+        (.65, -1.58, 1.49, .99), (.81, -1.6, 1.62, .95),
+        (.94, -1.6, 1.99, .97), (1.07, -1.6, 2.14, 1.01),
+        (1.46, -1.56, 2.13, 1.02), (2.04, -1.53, 2.05, 1.05),
+        (2.61, -1.47, 2.01, 1.04), (2.87, -1.44, 1.94, 1.02),
+        (3.34, -1.35, 1.52, .97), (3.73, -1.21, 1.22, .92),
+        (4.16, -1.12, 1.08, .9), (4.48, -1.13, .99, .85),
+        (4.8, -.96, .82, .78), (5.04, -.9, .61, .7),
+        (5.31, -.81, .54, .58), (5.54, -.53, .33, .48),
+        (5.76, -.43, .25, .36), (5.98, -.26, -.025, .18),
+        (6.08, -.197, -.089, .077), (6.1, -.162, -.12, .032)]
     m = Model('Granite')
     last = None
-    segments, steps = 76, 4
+    segments, steps = 96, 5
     for i in range((len(profile)-1)*steps+1):
         idx, t = min(i//steps, len(profile)-2), i/steps-min(i//steps, len(profile)-2)
         h, l, r, d = [a+(b-a)*t for a, b in zip(profile[idx], profile[idx+1])]
@@ -32,7 +35,7 @@ def granite():
         for j in range(segments+1):
             a = (j/segments-.5)*tau
             x = (r+l)*.5+(r-l)*.5*sin(a)
-            z = d*cos(a)+.07*sin(2*a+h)*d
+            z = d*cos(a)+.084*sin(2*a+h)*d
             p = Vector((x, h*.81, z))
             planes = noise.noise(p*1.74, noise_basis='PERLIN_ORIGINAL')
             fine = noise.fractal(p*5.3, .84, 2.11, 3, noise_basis='PERLIN_ORIGINAL')
@@ -40,13 +43,17 @@ def granite():
             fold = h+.54*x-.09*z+.12*planes
             cuts = sum(exp(-((fold-e)/w)**2) for e, w in
                        ((.43,.052), (1.87,.086), (3.27,.064), (4.9,.045)))
-            k = min(1, d*2.1)*(.075+.925*min(1, abs(a)*1.12)**2)
-            displace = k*(.24*planes+.094*fine-.106*cuts+.062*sin(8*a+2*h))
+            k = min(1, d*2.1)*(.15+.85*min(1, abs(a)*1.12)**2)
+            seam = abs(noise.noise(p*1.05, noise_basis='VORONOI_F1')+.23)
+            cleft = max(0, 1-seam*8.6)
+            displace = k*(.114*planes+.043*fine-.056*cuts+.039*sin(8*a+2*h)-.038*cleft)
             x += sin(a)*displace
             z += cos(a)*displace + .035*sin(h*3)
-            y = h + k*(.11*planes+.034*fine+.093*sin(3*a+1.81*h))
-            grey = min(255, 244 + 22*planes + 13*fine - 47*k*cuts - 36*max(0, .85-y))
+            y = h + k*(.075*planes+.021*fine+.064*sin(3*a+1.81*h))
+            grey = min(255, 242 + 22*planes + 11*fine - 38*k*cuts - 33*k*cleft - 48*max(0, .88-y))
             w = max(0, min(1, (abs(a)-pi*.5)/(pi*.5)))
+            # A second wrap well outside the front masks the inscription on the
+            # rear of the rock, including the top two narrow cross sections.
             u = (.5+x*.123)*(1-w)+(w if a > 0 else 0)
             row.append(m.vert((x,y,z), tone(0xFFFFFF,grey/255), (u,.023+h/6.1*.95)))
         if last:

@@ -306,3 +306,53 @@ table{border-collapse:collapse;width:100%}
 .msgs{display:flex;flex-direction:column;gap:9px}
 .msgs p{width:fit-content;max-width:80%;margin:0;padding:8px 13px;background:#fff;border:1px solid var(--line);border-radius:7px}
 .msgs small{color:var(--sub);font-size:12px}
+
+.title .open-tour{width:auto;height:42px;margin-left:8px;gap:8px;padding:0 15px;border-radius:22px;font-size:15px;letter-spacing:.06em}
+.title .open-tour svg{width:17px;height:17px}
+.title .panorama,.title.touring .open-tour,.title.touring .in{display:none}
+.title.touring{background:linear-gradient(#03081133,transparent 14%,transparent 75%,#070c17aa);cursor:grab;touch-action:none}
+.title.touring.panning{cursor:grabbing}
+.title.touring .panorama{display:contents}
+.touring .views{right:4vw;bottom:4vh;cursor:auto}
+.touring .foot{left:4vw;bottom:4vh;font-size:11px;pointer-events:none}
+.title .back-title,.title .lens-bar,.title .angles{position:absolute;display:flex;align-items:center;padding:4px;color:#fffdf9;background:#141c25a3;border:1px solid #fff5;box-shadow:0 2px 14px #02061214;border-radius:28px;backdrop-filter:blur(12px);cursor:auto}
+.title .back-title,.title .lens-bar{top:max(18px,4vh)}
+.title .back-title{left:4vw;cursor:pointer;font-size:15px;letter-spacing:.08em;padding:0 17px;height:44px}
+.title .lens-bar{right:4vw}
+.title .angles{left:50%;bottom:4vh;transform:translateX(-50%);gap:2px}
+.title .angles button,.title .lens-bar button{height:36px;border-radius:22px;font-size:15px}
+.title .panorama button:hover:not(:disabled){background:#233346de}
+.title .lens-bar button{width:37px;font-variant-numeric:tabular-nums}
+.title .lens-bar button:disabled{opacity:.42;cursor:default}
+.title .lens-bar .reset-view{width:53px}
+.title .angles button{padding:0 19px;letter-spacing:.05em}
+.title .panorama .angles button[aria-pressed=true]{background:#fffaf1;color:#2c3036}
+.title .panorama button:focus-visible{outline-offset:1px}
+@media(max-width:1150px){
+  .touring .angles{bottom:calc(4vh + 58px)}
+  .touring .views{bottom:4vh}
+}
+@media(max-width:720px){
+  .title .views{gap:7px}
+  .title .views span{gap:5px;margin-right:4px}
+  .title .views b{font-size:14px;letter-spacing:.04em}
+  .title .views time{font-size:13px;margin-left:1px}
+  .title .views button{width:36px;height:36px}
+  .title .views .open-tour{width:auto;margin-left:1px;padding:0 10px;font-size:13px;gap:5px}
+  .title.touring .views{bottom:calc(2vh + 86px);right:50%;transform:translateX(50%);white-space:nowrap}
+  .title.touring .angles{bottom:calc(2vh + 24px)}
+  .title.touring .foot{bottom:1vh;left:0;width:100%;max-width:none;text-align:center;font-size:10px;line-height:1.5;height:15px;overflow:hidden}
+  .title .angles button{padding:0 16px;white-space:nowrap}
+}
+@media(max-width:420px){
+  .title:not(.touring) .views{right:4vw}
+  .title .views span svg,.title .views .open-tour svg{display:none}
+}
+@media(max-width:345px){
+  .title:not(.touring) .views time{display:none}
+}
+@media(max-width:1150px) and (max-height:560px) and (min-width:620px){
+  .title.touring .views{bottom:5vh;right:4vw;transform:none}
+  .title.touring .angles{bottom:4vh;left:4vw;transform:none}
+  .title.touring .foot{top:4vh;bottom:auto;left:50%;transform:translateX(-50%);text-align:center;font-size:10px;max-width:42vw;height:35px;overflow:hidden}
+}

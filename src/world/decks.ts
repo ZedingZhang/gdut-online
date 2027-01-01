@@ -1,6 +1,6 @@
 // 二、三层连廊平台、立柱、栏杆和台阶。
 import * as THREE from 'three';
-import { solidStair, stairCount, type Campus } from './campus';
+import { stairRuns, type Campus } from './campus';
 import { Mesher } from './geo';
 import { spatialMesh } from './visibility';
 import * as T from '../engine/textures';
@@ -43,12 +43,25 @@ function stepMaterial(con: T.Pbr, night: { value: number }) {
 
 export function buildDecks(c: Campus, night: { value: number }): THREE.Group {
   const g = new THREE.Group(), top = new Mesher(), side = new Mesher(), under = new Mesher(), bars = new Mesher(), hand = new Mesher();
+  const pipe = new Mesher();
   for (const d of c.decks) {
     for (const p of d.polys) { top.flat(p, d.y + 0.02, 3); under.flat(p, d.y - 0.45, 4, false); p.forEach((r, i) => side.wall(r, d.y - 0.45, d.y + 0.02, i > 0, 3)); }
     for (const r of d.rails) {
       let u = 0;
       for (let i = 2; i < r.length; i += 2) {
         const ax = r[i - 2], az = r[i - 1], bx = r[i], bz = r[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 0.05) continue; const nx = -(bz - az) / L, nz = (bx - ax) / L;
+        if (d.y===c.floor && ax>80 && ax<176 && az>-63 && az<30 &&
+            bx>80 && bx<176 && bz>-63 && bz<30) {
+          const n=Math.ceil(L/2.1);
+          for (let j=0;j<=n;j++) {
+            const x=ax+(bx-ax)*j/n, z=az+(bz-az)*j/n;
+            pipe.rod([x,d.y,z],[x,d.y+1.12,z],.043,6);
+          }
+          for (const h of [.363,.61,.87,1.12]) {
+            pipe.rod([ax,d.y+h,az],[bx,d.y+h,bz],h>1?.052:.032,6);
+          }
+          continue;
+        }
         bars.quad([ax, d.y, az], [bx, d.y, bz], [bx, d.y + 1.02, bz], [ax, d.y + 1.02, az], [nx, 0, nz], [u, 0, u + L, 1]); u += L;
         hand.box((ax + bx) / 2, (az + bz) / 2, d.y + 1.0, d.y + 1.07, L + 0.05, 0.09, Math.atan2(nx, nz), 1, true);
       }
@@ -56,10 +69,10 @@ export function buildDecks(c: Campus, night: { value: number }): THREE.Group {
   }
   const step = new Mesher().attr('aStep', 3);
   for (const s of c.stairs) {
-    const p = s.pts, base = Math.min(...s.y);
-    for (let i = 2; i < p.length; i += 2) {
-      const ax = p[i - 2], az = p[i - 1], bx = p[i], bz = p[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 0.05) continue;
-      const ya = s.y[i / 2 - 1], yb = s.y[i / 2], ux = (bx - ax) / L, uz = (bz - az) / L, nx = -uz, nz = ux, h = s.w / 2, n = stairCount(ya, yb), up = yb >= ya ? 1 : -1;
+    const base = Math.min(...s.y);
+    for (const span of stairRuns(s)) {
+      const {ax,az,dx,dz,half:h,length:L,start:ya,steps:n,solid} = span, yb = ya+span.rise;
+      const ux=dx/L, uz=dz/L, nx=-uz, nz=ux, up=yb>=ya ? 1 : -1;
       const P = (t: number, w: number, y: number) => [ax + ux * t + nx * w, y, az + uz * t + nz * w];
       for (let k = 0; k < n; k++) {
         const t0 = (L * k) / n, t1 = (L * (k + 1)) / n, y0 = ya + ((yb - ya) * k) / n, y1 = ya + ((yb - ya) * (k + 1)) / n, y = Math.max(y0, y1);
@@ -74,20 +87,40 @@ export function buildDecks(c: Campus, night: { value: number }): THREE.Group {
           step.ex('aStep', lo - y, -d, lamp, lo - y, d, lamp, -.0001, d, lamp, -.0001, -d, lamp);
         }
       }
-      const solid = solidStair(s), thick = solid ? 99 : 0.5, lo = (y: number) => Math.max(base, y - thick);
+      const thick = solid ? 99 : 0.5, lo = (y: number) => Math.max(base, y - thick);
       for (const e of [-1, 1]) { // 梯段侧墙
         const q = e > 0 ? [[0, ya], [L, yb]] : [[L, yb], [0, ya]];
         side.quad(P(q[0][0], e * h, lo(q[0][1])), P(q[1][0], e * h, lo(q[1][1])), P(q[1][0], e * h, q[1][1] + 0.16), P(q[0][0], e * h, q[0][1] + 0.16), [nx * e, 0, nz * e], [0, 0, L / 3, 0.3]);
         if (solid && s.w>10) {
-          // 宽台阶的银白色横杆。分道扶手在上下端各退一个立柱间距的一半。
-          for (const [w,margin] of [[e*(h-.06),0],[e*h*.5,L/Math.round(L)]]) {
-            const beam = (t: number,r: number) => P(t,w,ya+(yb-ya)*t/L+r);
-            const posts = Math.ceil((L-margin*2)/2.2);
-            for (let j=0;j<=posts;j++) {
-              const t = margin+j*(L-margin*2)/posts;
-              side.rod(beam(t,0),beam(t,1.14),.047,6);
+          // 横杆沿平台折线转折。中间两条分道扶手在每组台阶的端部弯回地面，平台上可以横向换道。
+          const beam = (t: number,r: number,d=h-.075) => P(t,e*d,ya+(yb-ya)*t/L+r);
+          const count = Math.ceil(L/2.28);
+          for (let j=span.innerStart ? 1 : 0;j<=count;j++) {
+            const t = j*L/count;
+            pipe.rod(beam(t,0),beam(t,1.14),.053,8);
+            pipe.rod(beam(t,.1),beam(t,.19),.086,8);
+          }
+          for (const r of [.36,.618,.876,1.14]) pipe.rod(beam(0,r),beam(L,r),r>1?.056:.037,8);
+          if (s.lib) {
+            // 图书馆正面三组白色侧梁和压顶。
+            const a=e>0?0:L, b=L-a;
+            for (const d of [h-.19,h+.02]) {
+              const i=d<h ? b : a, j=L-i, normal=e*(d<h ? -1 : 1);
+              side.quad(beam(i,-.03,d),beam(j,-.03,d),beam(j,.32,d),beam(i,.32,d),[nx*normal,0,nz*normal]);
             }
-            for (const r of [.43,.75,1.12]) side.rod(beam(margin,r),beam(L-margin,r),r>1?.055:.032,6);
+            side.quad(beam(a,.32,h+.02),beam(b,.32,h+.02),beam(b,.32,h-.19),beam(a,.32,h-.19),[0,1,0]);
+          }
+          if (span.rise!==0) {
+            const inset = L/Math.round(L);
+            const bar = (t: number,r: number) => beam(t,r,h*.5);
+            for (const [t,d] of [[inset,1],[L-inset,-1]]) {
+              pipe.rod(bar(t,0),bar(t,.99),.042,8);
+              pipe.rod(bar(t,.99),bar(t+d*.035,1.058),.042,8);
+              pipe.rod(bar(t+d*.035,1.058),bar(t+d*.105,1.089),.042,8);
+              pipe.rod(bar(t,.075),bar(t,.186),.068,8);
+            }
+            pipe.rod(bar(inset+.102,1.089),bar(L-inset-.102,1.089),.043,8);
+            if (L>6.5) pipe.rod(bar(L/2,0),bar(L/2,1.089),.042,8);
           }
           continue;
         }
@@ -102,10 +135,10 @@ export function buildDecks(c: Campus, night: { value: number }): THREE.Group {
           if (y) { hand.nor[j] = -ux * slope * y; hand.nor[j + 1] = y; hand.nor[j + 2] = -uz * slope * y; }
         }
       }
-      if (solid) {
+      if (solid && Math.max(ya,yb)>=Math.max(...s.y)-.001) {
         const t = up > 0 ? L : 0, y = Math.max(ya, yb), d = h * up;
         side.quad(P(t, d, base), P(t, -d, base), P(t, -d, y), P(t, d, y), [ux * up, 0, uz * up], [0, 0, s.w / 3, (y - base) / 3]);
-      } else {
+      } else if (!solid) {
         under.quad(P(0, -h, ya - 0.5), P(L, -h, yb - 0.5), P(L, h, yb - 0.5), P(0, h, ya - 0.5), [0, -1, 0], [0, 0, L / 4, 1]);
       }
     }
@@ -115,6 +148,7 @@ export function buildDecks(c: Campus, night: { value: number }): THREE.Group {
     [top, new THREE.MeshStandardMaterial({ map: dk.map, normalMap: dk.normalMap, roughness: 0.88 }), true],
     [side, new THREE.MeshStandardMaterial({ map: con.map, color: 0xe2ddd2, roughness: 0.88, side: THREE.DoubleSide }), true],
     [under, new THREE.MeshStandardMaterial({ map: con.map, color: 0xcfcabf, roughness: 0.95, side: THREE.DoubleSide }), false],
+    [pipe, new THREE.MeshStandardMaterial({ color:0xe4e8e8, metalness:.36, roughness:.32 }), true],
     [step, stepMaterial(con, night), true],
     [bars, new THREE.MeshStandardMaterial({ map: T.railTex(), alphaTest: 0.35, side: THREE.DoubleSide, roughness: 0.45, metalness: 0.4 }), true],
     [hand, new THREE.MeshStandardMaterial({ color: 0xa8abac, roughness: 0.35, metalness: 0.7 }), false],

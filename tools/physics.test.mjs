@@ -786,6 +786,21 @@ function parkingScene(name = '东区九栋') {
   return { c, d, end, crowd, w, parked, slots, draw, props, rows };
 }
 
+test('教六路口的公共车位避开桥柱，出车通道接入地面步行区', () => {
+  const { c, props } = parkingScene();
+  const rows = props.racks.filter(r => r.x>36 && r.x<48 && r.z>-309 && r.z<-266);
+  assert.equal(rows.length,3);
+  for (const r of rows) {
+    assert.ok(r.access>=0 && Math.abs(c.gn[3*r.access+1])<.15);
+    assert.ok(r.slots.some(s=>!s.bike) && r.slots.filter(s=>s.bike).length>=5);
+    for (const slot of r.slots) for (const offset of [-1.6,0,2.45]) {
+      const p = {x:slot.x+offset*r.door.nx,z:slot.z+offset*r.door.nz};
+      assert.ok(Math.abs(c.heightAt(p.x,p.z,0))<.05);
+      assert.ok(!c.collider.resolve(p,0,.47));
+    }
+  }
+});
+
 test('有停车区的楼门也能正常步行，出门时不会被车道偏移推到门内', () => {
   const { c, crowd, w } = parkingScene();
   for (const [n, door] of crowd.doorNodes) for (const lat of [0, 1]) {

@@ -1,15 +1,49 @@
 // 大学城宿舍：长边生活阳台，短边外廊，折入楼梯平台。详见 docs/campus-references.md。
 import * as THREE from 'three';
-import { pointInPoly, type Building, type Poly } from './campus';
-import { at, balcony, bayCount, entryWall, openBay, wingBounds, FASCIA, BAY, type DormPlan } from './dormPlan';
+import { pointInPoly, type Building, type Poly, type Ring } from './campus';
+import { at, balcony, bayCount, endWindow, entryWall, hallCount, openBay, wingBounds, FASCIA, BAY, type DormPlan } from './dormPlan';
 import { outward, type ColoredMesher, type Edge, type Mesher } from './geo';
+import type { Assemblies } from './architecture';
 
 const porcelain = 0xf8f4e9, soffit = 0xf2e5d8, plaster = 0xeacabf;
-export const PIPE = 0x577871;
+export const PIPE = 0x94b7ab;
 export const RAIL_BARS = [.33, .59, .85, 1.12];
-export const RAIL_POSTS = [.06, 1.83];
-export const railRadius = (h: number) => h > 1 ? .056 : .044;
+export const RAIL_POSTS = [.061, 1.743, 1.857];
+export const railRadius = (h: number) => h > 1 ? .04 : .031;
 const guardHeight = 1.2;
+
+/** 滴水沿从上缘往下染色，深浅随墙段变化。内底面另加少量暖色漫反射。 */
+export function dormConcrete(map: THREE.Texture, night: { value: number }) {
+  const mat = new THREE.MeshStandardMaterial({ map, vertexColors: true, roughness: .88 });
+  mat.color.setScalar(1.82);
+  mat.onBeforeCompile = s => {
+    s.uniforms.uDusk = night;
+    s.vertexShader = 'varying vec3 vHouse; varying float vUp;\n' + s.vertexShader
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vHouse = position; vUp = normal.y;`);
+    s.fragmentShader = 'varying vec3 vHouse; varying float vUp; uniform float uDusk;\n' + s.fragmentShader
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        // 层高 3.3 m，板上缘在标高上方 9 cm。只在板的竖向边沿留下流挂。
+        float below = mod(.092-vHouse.y,3.3);
+        float t = vHouse.x*.93+vHouse.z;
+        if (below<.46 && abs(vUp)<.12) {
+          float longStain = texture2D(map,vec2(t*.235,vHouse.y*.074)).r;
+          float threads = texture2D(map,vec2(t*1.14+longStain*.32,vHouse.y*.088)).r;
+          float drip = smoothstep(.50,.642,threads*.68+longStain*.32);
+          float rust = smoothstep(.53,.63,longStain)*smoothstep(.51,.58,threads);
+          float dye = .65*exp(-6.*below)+.24*exp(-1.52*below)+.11;
+          diffuseColor.rgb *= 1.-dye*(.074+.41*drip);
+          diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.262,.103,.063),rust*dye*.72);
+        }
+        if (vUp<-.8) diffuseColor.rgb *= .79;`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        if (vUp<-.8) {
+          float lamp = texture2D(map,vec2(t*.136,vHouse.y*.131)).r;
+          totalEmissiveRadiance += diffuseColor.rgb * uDusk * vec3(.95,.886,.725)*(.029+.233*smoothstep(.436,.56,lamp));
+        }`);
+  };
+  return mat;
+}
 
 // 每圈天井也有七层横栏。远景、天井和阴影只用一面带镂空的网格，
 // 近处的实际圆管套在同一轴线上，避免切换距离时出现缝隙或双排横杆。
@@ -20,7 +54,7 @@ export function guardMaterial() {
     const bar = RAIL_BARS.find(a => Math.abs(y - a) <= railRadius(a));
     for (let i = 0; i < w; i++) {
       const x = (i + .5) / w * BAY;
-      if (!bar && (y > 1.12 || !RAIL_POSTS.some(a => Math.abs(x - a) < .032))) continue;
+      if (!bar && (y > 1.12 || !RAIL_POSTS.some(a => Math.abs(x - a) < .03))) continue;
       const tone = bar ? 184 + 66 * (y - bar) / railRadius(bar) : 165;
       data.set([tone, tone, tone, 255], (j * w + i) * 4);
     }
@@ -38,9 +72,11 @@ function guard(m: Mesher, e: Edge, y: number) {
     [e.nx,0,e.nz], [0,0,Math.max(1, Math.round(e.L/BAY)),1]);
 }
 
-function floor(m: ColoredMesher, rail: Mesher, p: Poly, y: number, tint: number, roof: boolean) {
-  m.color(soffit).flat(p, y - FASCIA, 3, false);
-  m.color(roof ? 0xb9b8b0 : 0xdad4c8).flat(p, y + .09, 3);
+function floor(m: ColoredMesher, rail: Mesher, p: Poly, y: number, tint: number, roof: boolean, hatches?: Ring[]) {
+  const slab = hatches ? p.concat(hatches) : p;
+  m.color(soffit).flat(slab, y - FASCIA, 3, false);
+  m.color(roof ? 0xb9b8b0 : 0xdad4c8).flat(slab, y + .09, 3);
+  if (hatches) for (const hatch of hatches) m.color(soffit).wall(hatch, y - FASCIA, y + .09, true);
   p.forEach((r, i) => {
     m.color(tint).wall(r, y - FASCIA, y + .09, i > 0, 3);
     for (const e of outward(r, i > 0)) guard(rail, e, y);
@@ -48,7 +84,8 @@ function floor(m: ColoredMesher, rail: Mesher, p: Poly, y: number, tint: number,
 }
 
 // 一个楼翼独立布置楼梯棚，确保四根柱子都落在屋面上，不能架到天井或两栋之间。
-function stairs(m: ColoredMesher, rail: Mesher, p: Poly, y: number, tint: number) {
+export function shelterSites(p: Poly) {
+  const sites: { x: number; z: number; hatch: Ring }[] = [];
   const { left, right, z } = wingBounds(p[0]);
   for (const side of [-1, 1]) {
     const end = side === -1 ? left : right;
@@ -56,22 +93,28 @@ function stairs(m: ColoredMesher, rail: Mesher, p: Poly, y: number, tint: number
     const supported = () => [-2.8, 0, 2.8].every(dx => [-2.85, 0, 2.85].every(dz => pointInPoly(x + dx, z + dz, p)));
     while (Math.abs(x - end) < 18 && !supported()) x -= .5 * side;
     if (!supported()) continue;
-    const top = y + 2.86;
-    for (const dx of [-2.8, 2.8]) for (const dz of [-2.85, 2.85]) {
-      m.color(porcelain).box(x + dx, z + dz, y, top, .48, .48, 0, 3);
-    }
-    // 顶板下的两道横梁，和楼梯出口的矮墙。
-    for (const dz of [-2.85, 2.85]) {
-      m.color(soffit).box(x, z + dz, top - .62, top - .3, 6.1, .42, 0, 3, true);
-      m.color(plaster).box(x, z + dz, y + .09, y + .78, 5.6, .18, 0, 3);
-    }
-    floor(m, rail, [Float32Array.of(x - 4.03, z - 4.33, x + 4.03, z - 4.33,
-      x + 4.03, z + 4.33, x - 4.03, z + 4.33)], top, tint, true);
+    const hatch = Float32Array.of(x-2.165,z-1.19, x-2.165,z+1.19, x+1.5,z+1.19, x+1.5,z-1.19);
+    sites.push({ x, z, hatch });
   }
+  return sites;
 }
 
-export function buildDorm(b: Building, plan: DormPlan, seed: number, facade: Mesher, m: ColoredMesher, rail: Mesher) {
-  const east = b.name.startsWith('东'), accent = east ? 0xf68a62 : 0xe8a17e;
+function simpleShelter(m: ColoredMesher, rail: Mesher, x: number, z: number, y: number, tint: number) {
+  const top = y + 2.86;
+  for (const dx of [-2.8, 2.8]) for (const dz of [-2.85, 2.85]) {
+    m.color(porcelain).box(x + dx, z + dz, y, top, .48, .48, 0, 3);
+  }
+  // 顶板下的两道横梁，和楼梯出口的矮墙。
+  for (const dz of [-2.85, 2.85]) {
+    m.color(soffit).box(x, z + dz, top - .62, top - .3, 6.1, .42, 0, 3, true);
+    m.color(plaster).box(x, z + dz, y + .09, y + .78, 5.6, .18, 0, 3);
+  }
+  floor(m, rail, [Float32Array.of(x - 4.03, z - 4.33, x + 4.03, z - 4.33,
+    x + 4.03, z + 4.33, x - 4.03, z + 4.33)], top, tint, true);
+}
+
+export function buildDorm(b: Building, plan: DormPlan, seed: number, facade: Mesher, m: ColoredMesher, rail: Mesher, parts?: Assemblies) {
+  const east = b.name.startsWith('东'), accent = east ? 0xee946e : 0xbcbfbe;
   const wall = (e: Edge, st: number, y0: number, y1: number, start = 0, width = e.L, out = 0, bay = width, key = seed) => {
     const [x, z] = at(e, start, out), [u, v] = at(e, start + width, out);
     facade.quad([x,y0,z], [u,y0,v], [u,y1,v], [x,y1,z], [e.nx,0,e.nz], [0,y0,bay,y1]);
@@ -122,11 +165,12 @@ export function buildDorm(b: Building, plan: DormPlan, seed: number, facade: Mes
     block(-1.44, 1.28, .38, .123, .079, .014, 0x84dcb7);
     block(-1.44, 1.162, .38, .081, .071, .014, 0x859196);
   }
+  const openings = new Map<Poly, Ring[]>();
   for (const p of plan.upper) {
     p.forEach((r, j) => {
       for (const e of outward(r, j > 0)) {
         if (j || !balcony(e)) {
-          wall(e, 3.3, b.fh, b.h);
+          wall(e, 3.3, b.fh, b.h, 0, e.L, 0, e.L < 3 ? e.L : BAY * hallCount(e.L));
           if (e.L < 5 || j) continue;
           // 外廊一侧的方柱，向上贯穿各层，贴砖墙与横栏之间留缝。
           const count = Math.max(1, Math.round(e.L / 4));
@@ -143,18 +187,29 @@ export function buildDorm(b: Building, plan: DormPlan, seed: number, facade: Mes
           const [x, z] = at(e, k * w, .42);
           m.color(pier ? porcelain : 0xece5dd).box(x, z, b.fh, b.h - FASCIA, pier ? .32 : .17, .92, rot, 3, false, { back: true });
           if (k === n) break;
-          const window = k === 0 || k === n - 1 || (n > 22 && k % 12 === 0);
-          const style = openBay(k) ? 3 : window ? 3.2 : 3.1;
+          const window = endWindow(k,n);
+          const style = openBay(k) ? (k % 3 === 2 && parts ? 3.02 : 3) : window ? 3.2 : 3.1;
           wall(e, style, b.fh, b.h, k * w, w, openBay(k) ? 0 : .73, BAY, seed + k + e.ax * .31);
         }
       }
     });
-    stairs(m, rail, p, b.h, accent);
+    for (const { x, z, hatch } of shelterSites(p)) {
+      const deck = plan.deck.find(r => pointInPoly(x,z,r));
+      if (!parts || !deck) {
+        simpleShelter(m, rail, x, z, b.h, accent);
+        continue;
+      }
+      // 在当前楼翼的屋面单独开洞，不修改楼下的挑板、天井、通行或遮雨轮廓。
+      parts.put('ResidencePavilion', x, b.h, z, 0, 1, 1, 1, accent);
+      if (!openings.has(deck)) openings.set(deck, []);
+      openings.get(deck)!.push(hatch);
+    }
   }
   for (const p of plan.deck) {
     m.color(0xc3c2ba).flat(p, .035, 3);
     for (let i = 1; i <= b.levels; i++) {
-      floor(m, rail, p, i * b.fh, i < 3 ? 0xf6ead4 : accent, i === b.levels);
+      const roof = i === b.levels;
+      floor(m, rail, p, i * b.fh, i < 3 ? 0xf6ead4 : accent, roof, roof ? openings.get(p) : undefined);
     }
   }
 }
@@ -165,6 +220,11 @@ export const DORM_WALL = /* glsl */ `
     bool base = st > 3.35, hall = !base && st >= 3.25;
     float bay = st < 3.25 ? L : L / max(1., floor(L / (base ? 4.5 : 3.7) + .5));
     float bx = floor(p.x / bay), x = p.x - bx * bay;
+    if (balcony && st > 3.01) {
+      x = bay - x;
+      fT.x = -fT.x;
+      fS.x = -fS.x;
+    }
     vec2 id = vec2(bx + vB.w, fl), q = vec2(x, y);
     float r = fh(id + 17.), b = min(x, bay - x);
     vec2 tile = abs(fract(p / vec2(.24, .12) + .5) - .5) * vec2(.24, .12);
@@ -190,7 +250,7 @@ export const DORM_WALL = /* glsl */ `
       fTilt.y += inside*blade*.59;
       fMetal = .26 * panel;
       fRough -= .31 * panel;
-      fEmi += uNightK * step(r,uLit*.61) * vec3(1.,.675,.368) * inside * (1.-blade) * (.11+.14*y/H);
+      fEmi += uNightK * step(r,uLit*.79) * vec3(1.,.55,.234) * inside * (1.-.81*blade) * (.28+.93*y/H);
     } else if (L > 2.95 && st < 3.44) {
       bool door = balcony || hall;
       float a = door ? .29 : .39, sill = door ? .08 : base ? .86 : .62;
@@ -220,7 +280,7 @@ export const DORM_WALL = /* glsl */ `
       if (hall && bay > 2.85 && bx < .5) {
         vec2 panel = vec2(x - bay + .48, y - 1.29);
         float cabinet = bandX(-.29,.29,panel.x) * bandY(-.416,.416,panel.y);
-        fCol = mix(fCol,vec3(.385,.035,.023),cabinet);
+        fCol = mix(fCol,vec3(.52,.041,.024),cabinet);
         float inset = bandX(-.243,.243,panel.x) * bandY(-.36,.24,panel.y);
         float hose = bandY(.13,.2,length(vec2(panel.x,panel.y+.035)));
         fCol = mix(fCol,vec3(.081,.055,.05) + vec3(.19,.135,.1) * hose,inset);
@@ -229,11 +289,12 @@ export const DORM_WALL = /* glsl */ `
     }
     // 走廊灯和阳台灯各自亮起，保留黑窗。廊灯的光斑只落在该开间。
     if (!screen && !front && L > 2.95 && st < 3.44) {
-      vec2 d = vec2(x - bay*.5, y - 2.765);
+      vec2 d = vec2(x - (hall ? 1.285 : (balcony ? 1.38 : bay*.5)), y - 2.765);
       float lamp = bandX(-.29,.29,d.x) * bandY(-.045,.045,d.y);
       float spill = exp(-1.43 * abs(d.y) - 1.27 * d.x*d.x/(1.+abs(d.y)));
-      float power = uNightK * (base || hall ? .58 : step(r,uLit*.86));
-      vec3 tint = mix(vec3(1.,.57,.265),vec3(.75,.913,1.),step(.45,fh(id+36.)));
-      fEmi += tint * power * (.041+.34*spill+1.18*lamp) * (1.-.71*fGl);
+      float power = uNightK * (base ? .58 : hall ? .86 : step(r,uLit*1.134));
+      vec3 tint = mix(vec3(1.,.62,.309),vec3(.775,.961,1.),step(.29,fh(id+36.)));
+      float bounce = balcony ? .204*(.54+.46*smoothstep(.07,1.4,b)) : .061;
+      fEmi += tint * power * (bounce+.63*spill+2.19*lamp) * (1.-.71*fGl);
     }
 `;

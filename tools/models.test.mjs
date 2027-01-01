@@ -2,13 +2,19 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { Matrix4, PerspectiveCamera, Vector3, Vector4 } from 'three';
+import { Group, Mesh, MeshStandardMaterial, Raycaster, Matrix4, PerspectiveCamera, Vector3, Vector4 } from 'three';
 import { runnerImport } from 'vite';
 
 const load = async name => (await runnerImport('./src/'+name+'.ts')).module;
 const { parseModels, parts } = await load('engine/models');
-const { Campus, Collider, Surf, pointInPoly } = await load('world/campus');
-const { nameStone } = await load('world/landmarks');
+const { Campus, Collider, Surf, pointInPoly, stairRuns } = await load('world/campus');
+const { librarySides, libraryBay } = await load('world/libraryPlan');
+const { FacadeDetails } = await load('world/facadeDetails');
+const { buildDorm, shelterSites } = await load('world/dorms');
+const { academicGalleries, academicNumber, walkwaySpans } = await load('world/academic');
+const { Assemblies, buildingDetail } = await load('world/architecture');
+const { Mesher, ColoredMesher, outward } = await load('world/geo');
+const { nameStone, portico } = await load('world/landmarks');
 const { WelcomeArea } = await load('world/welcome');
 const { RainCover } = await load('world/rainCover');
 const { waterPlants, ponds, paddle, Lakeside } = await load('world/lakeside');
@@ -20,7 +26,7 @@ const { AXLES, riderParts } = await load('actors/bike');
 const { walkRoute } = await load('game/navigation');
 const { newSave } = await load('game/state');
 const { DEFAULT_LOOK } = await load('game/start');
-const { frameVista, vistas } = await load('game/vistas');
+const { frameVista, vistas, parseVista, Viewfinder } = await load('game/vistas');
 
 const file = readFileSync(new URL('../src/assets/campus.glb',import.meta.url));
 const assets = await parseModels(file.buffer.slice(file.byteOffset,file.byteOffset+file.length));
@@ -313,15 +319,249 @@ test('使用 Blender 车辆时也只有桥上行人才触发桥面鸣笛和碰�
   assert.ok(Math.hypot(p.x-car.x,p.z-car.z)>1);
 });
 
-test('四个开场镜头以相同的米制坐标对准地标，宽窄屏均可投影', () => {
-  assert.equal(new Set(vistas.map(v=>v.name)).size,vistas.length);
-  for (const v of vistas) for (const aspect of [16/9,4/3,9/16]) for (const t of [0,20,60]) {
-    const camera=new PerspectiveCamera(58,aspect,.1,1200);
-    frameVista(camera,v,t);
-    camera.updateMatrixWorld();
-    const point=new Vector3(...v.target).project(camera);
-    near(point.x,0); near(point.y,0);
-    assert.ok(point.z>=-1 && point.z<1 && camera.fov>=45 && camera.fov<80);
-    assert.ok(camera.position.distanceTo(new Vector3(...v.eye))<4);
+test('实景构件用米制局部坐标，金字背靠檐边，教室前窗和楼梯朝向相反', () => {
+  near(box('PorticoPier').min.y,0);
+  assert.ok(box('PorticoPier').max.y >= portico.height + box('PorticoGrid').min.y);
+  near(box('PorticoGrid').max.x,-box('PorticoGrid').min.x,.03);
+  assert.ok(box('FloodHead').max.y < .34);
+  for (const name of ['TeachLetter','Numeral1','Numeral2','Numeral3','Numeral4','Numeral5','Numeral6']) {
+    const b = box(name);
+    assert.ok(b.min.z > -.01 && b.max.z > .1 && b.max.z < .2, name);
   }
+  assert.ok(box('AcademicWindow').max.z > .3 && box('AcademicWindow').min.z > -.1);
+  assert.ok(box('AcademicStair').min.z < -3 && box('AcademicStair').max.z < .2);
+  near(box('LibraryScreen').max.y,5.25,.01);
+  near(box('LibraryPier').max.y,3*c.floor,.01);
+  assert.ok(box('LibraryName').max.z>.15);
+});
+
+test('六组宽梯的休息平台与相邻踏步精确衔接，平台全长为同一地面高度', () => {
+  const wide=c.stairs.filter(s=>s.w>10);
+  assert.equal(wide.length,6);
+  for(const stair of wide) {
+    const runs=stairRuns(stair);
+    assert.equal(runs.length,stair.lib ? 3 : 5);
+    const steps=runs.filter(f=>f.rise).map(f=>f.steps);
+    assert.deepEqual(steps,stair.lib ? [13,13] : [8,9,8]);
+    for (let i=1;i<runs.length;i++) {
+      const p=runs[i-1], f=runs[i];
+      near(p.ax+p.dx,f.ax);
+      near(p.az+p.dz,f.az);
+      near(p.start+p.rise,f.start);
+      if (i%2) {
+        near(f.rise,0);
+        near(f.length,stair.lib ? 3.4 : 2.6);
+        for (const t of [.02,.5,.98]) near(c.heightAt(f.ax+t*f.dx,f.az+t*f.dz,f.start),f.start);
+      }
+    }
+  }
+});
+
+test('图书馆主立面九跨连续，馆名正对中梯，只有北翼三跨降至 8.4 米', () => {
+  const b=c.building('图书馆'), [,mid,drop,cube]=b.slabs;
+  near(cube.y1,b.h);
+  near(cube.y0,drop.y1);
+  near(mid.y1,cube.y0);
+  const sides=librarySides(cube.polys[0][0]), east=sides.find(s=>s.east);
+  let titles=0;
+  for (const s of sides) for (let j=-1;j<4;j++) {
+    let last=0;
+    for (let k=0;k<9;k++) {
+      const bay=libraryBay(s,j,k);
+      if (!bay) {
+        assert.equal(j,-1);
+        continue;
+      }
+      if (j>=0) near(bay.a,last);
+      assert.ok(bay.w>4.35);
+      last=bay.b;
+      if (bay.title) {
+        titles++;
+        assert.equal(s,east);
+        assert.equal(bay.lip,'white');
+        near(s.at(bay.mid,0)[1],-20.26);
+      }
+    }
+    if (j>=0) near(last,s.e.L);
+  }
+  assert.equal(titles,1);
+  for(let k=0;k<9;k++) {
+    const [x,z]=east.at(libraryBay(east,0,k).mid,1.9);
+    assert.equal(!!libraryBay(east,-1,k),k>=6);
+    assert.equal(pointInPoly(x,z,drop.polys[0]),k>=6);
+    near(c.ceilingAt(x,z,c.floor), k>=6 ? 8.4 : 12.6);
+  }
+});
+
+test('六座教学楼的双面楼号与屋面共用转角，教六北侧连廊留出通行口', () => {
+  const blocks=c.buildings.filter(academicNumber);
+  assert.equal(blocks.length,6);
+  for(const b of blocks) {
+    const parts=new Assemblies(), group=new Group();
+    academicGalleries(b,c,new ColoredMesher(),parts);
+    parts.install(group,assets,new MeshStandardMaterial());
+    const glyph=group.getObjectByName('TeachLetter'), number=group.getObjectByName('Numeral'+academicNumber(b));
+    assert.equal(glyph.count,2);
+    assert.equal(number.count,2);
+    assert.ok(group.getObjectByName('AcademicLantern').count>=1);
+    for (const name of ['IncubatorSign','CollegeSign']) {
+      const board=group.getObjectByName(name);
+      assert.equal(!!board,b.short==='教六');
+      if (board) {
+        assert.equal(board.count,1);
+        const bounds=box(name);
+        assert.ok(bounds.max.x>5.6 && bounds.min.z<-.235 && bounds.max.z>.065);
+      }
+    }
+    for(let i=0;i<2;i++) {
+      const matrix=new Matrix4();
+      glyph.getMatrixAt(i,matrix);
+      const dir=new Vector3(0,0,1).transformDirection(matrix);
+      near(dir.x,i===1?-1:0); near(dir.z,i===1?0:-1);
+      near(matrix.elements[13],b.h+3.61,.01);
+    }
+  }
+  const line=outward(c.building('教学六号楼').ledge[0][0],false).find(e=>e.nz<-.97 && e.az<-285 && e.ax>49 && e.bx<49);
+  const runs=walkwaySpans(line,c.floor,c);
+  assert.equal(runs.length,2);
+  assert.ok(runs[1][0]-runs[0][1]>3);
+  for (const [a,d] of runs) assert.ok(49>line.ax-a || 49<line.ax-d);
+});
+
+test('宿舍屋顶楼梯开口位于实体楼板内，68 座楼梯棚都避开天井', () => {
+  const blocks=c.buildings.filter(b=>b.dorm);
+  const stairs=[];
+  for (const b of blocks) for (const p of b.dorm.upper) {
+    const sites=shelterSites(p);
+    assert.equal(sites.length,2,b.name);
+    for (const {x,z,hatch} of sites) {
+      const q=b.dorm.deck.find(poly=>pointInPoly(x,z,poly));
+      assert.ok(q,b.name);
+      for(let i=0;i<hatch.length;i+=2) assert.ok(pointInPoly(hatch[i],hatch[i+1],q),b.name);
+      for(const dx of [-2.8,2.8]) for(const dz of [-2.85,2.85]) assert.ok(pointInPoly(x+dx,z+dz,q));
+      stairs.push([x,z]);
+    }
+  }
+  assert.equal(stairs.length,68);
+  const b=c.building('东区五栋'), shells=new ColoredMesher(), parts=new Assemblies();
+  const n=b.dorm.deck.map(p=>p.length);
+  buildDorm(b,b.dorm,0,new Mesher().attr('aB',4),shells,new Mesher(),parts);
+  assert.deepEqual(b.dorm.deck.map(p=>p.length),n);
+  const group=new Group(), finish=new MeshStandardMaterial();
+  parts.install(group,assets,finish);
+  const roof=new Mesh(shells.build(),finish);
+  for (const {x,z} of shelterSites(b.dorm.upper[0])) {
+    const hit = dx => new Raycaster(new Vector3(x+dx,b.h+1,z+.4),new Vector3(0,-1,0),0,2).intersectObject(roof);
+    assert.equal(hit(0).length,0);
+    assert.ok(hit(2).length>0);
+  }
+  assert.equal(group.getObjectByName('ResidencePavilion').count,2);
+  assert.ok(box('ResidencePavilion').min.y < -3 && box('ResidencePavilion').max.y > 3.95);
+});
+
+test('宿舍近景使用实际压缩件，镜像后共用隔墙，衣钩与吊杆相交，转头时整批剔除', () => {
+  const building = c.building('东区五栋');
+  const details = new FacadeDetails({buildings:[building]}, {value:0}, assets);
+  const cam = new PerspectiveCamera(58,16/9,.1,200);
+  cam.position.set(135,11,-526);
+  cam.lookAt(120,14,-510); cam.updateMatrixWorld();
+  details.update(cam,'high');
+  const group = details.group;
+  for (const name of ['LaundryBay','LaundryBayRight','HeatPumpRight','condenser','ResidenceRail',
+                      'ServiceLouvre','ResidenceWindow','shirts','trousers']) {
+    const mesh=group.getObjectByName(name);
+    assert.ok(mesh.visible && mesh.count>0 && mesh.count<=mesh.instanceMatrix.count,name);
+    const matrix=new Matrix4();
+    for (let i=0;i<mesh.count;i++) {
+      mesh.getMatrixAt(i,matrix);
+      assert.ok(matrix.determinant()>0,name);
+    }
+  }
+  assert.equal(group.getObjectByName('condenser').geometry,assets.HeatPump);
+  assert.equal(group.getObjectByName('shirts').geometry,assets.DryingTee);
+  assert.equal(group.getObjectByName('trousers').geometry,assets.DryingPants);
+  const right=group.getObjectByName('HeatPumpRight').geometry;
+  right.computeBoundingBox();
+  near(right.boundingBox.min.x,3.6-box('HeatPump').max.x);
+  assert.ok(box('HeatPump').min.x>3 && right.boundingBox.max.x<.6);
+  for(const key of ['DryingTee','DryingPants']) {
+    const b=box(key);
+    assert.ok(b.min.y>1.23 && b.max.y>2.52 && b.min.z<.68 && b.max.z>.68);
+  }
+  const left=group.getObjectByName('LaundryBay').geometry, paired=group.getObjectByName('LaundryBayRight').geometry;
+  for (let i=0;i<left.index.count;i+=3) {
+    assert.equal(left.index.getX(i),paired.index.getX(i+1));
+    assert.equal(left.index.getX(i+1),paired.index.getX(i));
+  }
+  cam.lookAt(135,11,-590); cam.updateMatrixWorld();
+  details.update(cam,'high');
+  assert.ok(group.children.every(m=>m.count===0 && !m.visible));
+});
+
+test('远处柱廊和楼梯棚保留轮廓，放大取景或走近时切回原网格', () => {
+  const parts = new Assemblies(), group = new Group(), camera = new PerspectiveCamera(58,16/9,.1,2000);
+  const profiles = ['PorticoPier','AcademicGallery','AcademicDoor','ResidencePavilion'];
+  for (const name of [...profiles,'AcademicWindow','RainLeader','LibraryName']) parts.put(name,0,0,0);
+  parts.install(group,assets,new MeshStandardMaterial());
+  group.updateMatrixWorld();
+  const update = buildingDetail(group), find = name => group.getObjectByName(name);
+  camera.position.set(0,2,870);
+  update(camera,'high');
+  for (const name of profiles) {
+    const mesh = find(name);
+    assert.ok(mesh.visible && mesh.geometry.index.count < assets[name].index.count,name);
+    const uv = mesh.geometry.getAttribute('uv');
+    assert.ok(uv.count>0 && uv.count===mesh.geometry.getAttribute('color').count);
+    near(uv.getX(0),.71); near(uv.getY(0),.03);
+  }
+  assert.ok(!find('AcademicWindow').visible && !find('RainLeader').visible);
+  assert.ok(find('LibraryName').visible && find('LibraryName').geometry===assets.LibraryName);
+  camera.position.z = 297;
+  camera.fov = 15;
+  camera.updateProjectionMatrix();
+  update(camera,'high');
+  assert.ok(group.children.every(o => o.visible && o.geometry===assets[o.name]));
+  camera.fov = 58;
+  camera.updateProjectionMatrix();
+  update(camera,'low');
+  assert.equal(find('AcademicWindow').visible,false);
+  camera.position.z = 32;
+  update(camera,'low');
+  assert.ok(group.children.every(o => o.visible && o.geometry===assets[o.name]));
+});
+
+test('每个取景机位的直达地址唯一，宽窄屏对准目标，切换时复位变焦和拖动', () => {
+  const view = new Viewfinder(), hashes=new Set();
+  assert.equal(new Set(vistas.map(v=>v.name)).size,vistas.length);
+  for (const id of ['#gate','#library','#teaching','#dorm']) assert.ok(parseVista(id));
+  for (const bad of ['','#','#/gate','#library/no-such-shot','#dorm/night/2','#gate/__proto__']) {
+    assert.equal(parseVista(bad),undefined);
+  }
+  for (const [index,place] of vistas.entries()) for (const [shot,v] of place.shots.entries()) {
+    view.select(index,shot);
+    assert.equal(view.zoom,1);
+    assert.equal(view.yaw,0);
+    assert.equal(view.pitch,0);
+    assert.deepEqual(parseVista(view.hash),{index,shot});
+    assert.ok(!hashes.has(view.hash));
+    hashes.add(view.hash);
+    for (const aspect of [16/9,4/3,9/16]) for (const t of [0,20,60]) {
+      const camera=new PerspectiveCamera(58,aspect,.1,1200);
+      frameVista(camera,view,t);
+      camera.updateMatrixWorld();
+      const point=new Vector3(...(aspect<.58 && v.portrait || v.target)).project(camera);
+      near(point.x,0); near(point.y,0);
+      assert.ok(point.z>=-1 && point.z<1 && camera.fov>=30 && camera.fov<80);
+      assert.ok(camera.position.distanceTo(new Vector3(...v.eye))<4);
+    }
+    view.magnify(30);
+    view.pan(10,-10);
+    assert.equal(view.zoom,4);
+    assert.ok(view.yaw>0 && view.pitch<0);
+  }
+  assert.equal(hashes.size,16);
+  view.select(-1);
+  assert.equal(view.index,vistas.length-1);
+  view.select(vistas.length);
+  assert.equal(view.index,0);
 });

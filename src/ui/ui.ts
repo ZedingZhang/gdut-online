@@ -1,4 +1,5 @@
 // 界面层：HUD、对话、菜单、手机、地图、标题与设置。只负责显示和取回玩家的选择，不改游戏数值。
+import { icon, mountTour, viewButtons, type TourControls } from './tour';
 import type { Input } from '../engine/input';
 import type { Audio } from '../audio/audio';
 import type { Campus } from '../world/campus';
@@ -158,9 +159,8 @@ export class UI {
   }
 
   // ---------------------------------------------------------------- 标题
-  title(save: string | null, credit: string, scene: (delta: number) => { name: string; time: string }): Promise<'new' | 'load' | 'settings'> {
+  title(save: string | null, credit: string, scene: TourControls): Promise<'new' | 'load' | 'settings'> {
     return new Promise(resolve => {
-      const icon = (d: string) => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
       const t = el('div','title',`
         <div class="in">
           <div class="campus-name"><i></i>广东工业大学 · 大学城校区</div>
@@ -172,22 +172,14 @@ export class UI {
           </div>
         </div>
         <div class="foot">${esc(credit)}<br>非学校官方作品，人物、课程与菜价均为虚构。</div>
-        <div class="views" role="group" aria-label="切换校园风景">
-          <span aria-live="polite">${icon('M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0ZM14.4 10a2.4 2.4 0 1 1-4.8 0 2.4 2.4 0 1 1 4.8 0Z')}<b></b><time></time></span>
-          <button class="prev" aria-label="上一处风景" title="上一处风景（←）">${icon('M14.5 5 7.5 12l7 7')}</button>
-          <button class="forward" aria-label="下一处风景" title="下一处风景（→）">${icon('M9.5 5 16.5 12l-7 7')}</button>
-        </div>`);
+        ${viewButtons}`);
       const button = (key: string) => t.querySelector<HTMLButtonElement>('.'+key)!;
+      const tour = mountTour(t, scene, () => this.audio.click());
       const start = (r: 'new' | 'load' | 'settings') => {
+        tour.dispose();
         this.audio.start(); this.audio.click();
         this.pop(t);
         resolve(r);
-      };
-      const change = (delta: number) => {
-        const view = scene(delta);
-        t.querySelector('.views b')!.textContent = view.name;
-        t.querySelector('time')!.textContent = view.time;
-        if (delta) this.audio.click();
       };
       if (save) {
         t.querySelector('.saved')!.textContent = save;
@@ -195,20 +187,17 @@ export class UI {
       }
       button('play').onclick = () => start(save ? 'load' : 'new');
       button('settings').onclick = () => start('settings');
-      button('prev').onclick = () => change(-1);
-      button('forward').onclick = () => change(1);
-      change(0);
       this.push(t, e => {
         const focused = document.activeElement;
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') change(e.key === 'ArrowLeft' ? -1 : 1);
+        if (tour.key(e)) return;
         if (e.code === 'Tab') {
-          const list = Array.from(t.querySelectorAll('button'));
+          const list = Array.from(t.querySelectorAll('button')).filter(b => b.offsetWidth && !b.disabled);
           if (e.shiftKey) list.reverse();
           const current = list.findIndex(k => k === focused);
           list[(current+1) % list.length].focus();
         }
         if (e.code === 'Enter' || e.code === 'Space') {
-          (focused instanceof HTMLButtonElement && t.contains(focused) ? focused : button('play')).click();
+          (focused instanceof HTMLButtonElement && t.contains(focused) && focused.offsetWidth ? focused : button(tour.touring ? 'back-title' : 'play')).click();
         }
       });
     });

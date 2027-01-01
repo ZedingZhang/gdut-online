@@ -2,7 +2,7 @@
 import { addBridgeColliders, DECK, grade, lower, onBridge, SOFFIT, underBridge, upper } from './crossing';
 import { clamp, hash2 } from '../util/math';
 import { addLandmarkColliders, gateFootprints, gateStair, nameStone, roadWidth } from './landmarks';
-import { libraryColumns } from './libraryPlan';
+import { fitLibrary, libraryColumns } from './libraryPlan';
 import { dormPlan, entryApron, entryWall, FASCIA, type DormPlan } from './dormPlan';
 
 export type Ring = Float32Array; // x0,z0,x1,z1,...
@@ -31,14 +31,45 @@ export interface Flight {
   ax: number; az: number; dx: number; dz: number; length: number;
   half: number; start: number; rise: number; steps: number;
   solid: boolean;
+  innerStart?: boolean; innerEnd?: boolean;
 }
+
+/** 宽梯的上下端来自测绘底图。图书馆分两跑，正门分三跑，水平休息平台不计入步数。
+ * 碰撞、可视踏面、读档和人物步态使用同样的段长和高程。 */
+export function stairRuns(s: Stair): Flight[] {
+  const solid = solidStair(s), runs: Flight[] = [];
+  for (let i=2;i<s.pts.length;i+=2) {
+    const x = s.pts[i-2], z = s.pts[i-1], u = s.pts[i]-x, v = s.pts[i+1]-z;
+    const length = Math.hypot(u,v);
+    if (length<.05) continue;
+    const a = s.y[i/2-1], b = s.y[i/2], height = b-a;
+    const wide = solid && s.w>10 && length>15;
+    const flights = wide ? (s.lib ? 2 : 3) : 1;
+    const steps = flights===2 ? 2*stairCount(a,(a+b)*.5) : stairCount(a,b);
+    const landing = (s.lib ? 3.4 : 2.6)/length;
+    const run = (1-(flights-1)*landing)/steps;
+    const split = (lo: number,hi: number,k: number,n: number) => {
+      runs.push({ax:x+u*lo, az:z+v*lo, dx:u*(hi-lo), dz:v*(hi-lo), length:length*(hi-lo),
+        half:s.w/2, start:a+height*k/steps, rise:height*n/steps, steps:Math.max(n,1), solid,
+        innerStart:lo>0, innerEnd:hi<1-1e-6});
+    };
+    for (let j=0;j<flights;j++) {
+      const k = Math.round(steps*j/flights), next = Math.round(steps*(j+1)/flights);
+      const t = j*landing+run*next;
+      split(j*landing+run*k,t,k,next-k);
+      if (j+1<flights) split(t,t+landing,next,0);
+    }
+  }
+  return runs;
+}
+
 const gridSize = 32;
 function progress(s: Flight, x: number, z: number) {
   const a = x - s.ax, b = z - s.az;
   if (Math.abs(a - s.dx / 2) > Math.abs(s.dx) / 2 + s.half + .5 ||
       Math.abs(b - s.dz / 2) > Math.abs(s.dz) / 2 + s.half + .5) return -1;
   const along = (a * s.dx + b * s.dz) / s.length;
-  if (along < -.85 || along > s.length + .85 || Math.abs(a * s.dz - b * s.dx) > s.half * s.length) return -1;
+  if (along < (s.innerStart ? -1e-6 : -.85) || along > s.length + (s.innerEnd ? 1e-6 : .85) || Math.abs(a * s.dz - b * s.dx) > s.half * s.length) return -1;
   return clamp(along / s.length);
 }
 export interface MapPoint { k: 'bus' | 'metro' | 'shop'; x: number; z: number; n: string }
@@ -233,11 +264,25 @@ export class Campus implements Space {
         roof: r.rf && polys(r.rf), ledge: r.lg && polys(r.lg), box, cx: (box[0] + box[2]) / 2, cz: (box[1] + box[3]) / 2,
         doors: (r.d ?? []).map((q) => ({ x: q[0] / 100, z: q[1] / 100, nx: q[2] / 1000, nz: q[3] / 1000, y: q[4] / 100 })),
       };
+      if (o.campus && o.kind === 'library') fitLibrary(o);
       if (o.campus && o.kind === 'dorm') o.dorm = dormPlan(o);
       return o;
     });
     for (const b of this.buildings) {
       if (b.name && b.campus) this.byName.set(b.name, b);
+      if (b.campus && b.kind==='library') {
+        const [x0,z0,x1,z1]=b.box;
+        this.areas.push({kind:'plaza',sport:'',name:'图书馆架空层',polys:[[
+          Float32Array.of(x0-4,z0-4,x1+4.5,z0-4,x1+4.5,z1+4,x0-4,z1+4),
+        ]]});
+      }
+      if (b.campus && b.short==='教六') {
+        // 教六北侧连廊下的铺装，东面紧贴林带，南端接挑战路的步行区。
+        this.areas.push({kind:'plaza',sport:'',name:'教六连廊下',polys:[[
+          Float32Array.of(41.52,-308.2,51.79,-308.2,51.82,-292.31,62,-292.34,
+            62,-288.88,48,-288.88,48,-295,41.56,-295),
+        ]]});
+      }
       if (b.dorm) this.areas.push({ kind: 'plaza', sport: '', name: b.name, polys: b.doors.map(d => entryApron(d, this.roads, this.trees)) });
     }
     // 导航图
@@ -259,7 +304,7 @@ export class Campus implements Space {
     addBridgeColliders(c);
     addLandmarkColliders(this);
     if (this.hasBuilding('图书馆')) {
-      const cube = this.building('图书馆').slabs[2];
+      const cube = this.building('图书馆').slabs.at(-1)!;
       for (const p of cube.polys) for (const [x,z] of libraryColumns(p[0])) c.addCircle(x,z,.7,cube.y0);
     }
     for (const b of this.buildings) {
@@ -284,23 +329,25 @@ export class Campus implements Space {
     for (const [x, z, k, s] of this.trees) c.addCircle(x, z, (k === 1 ? 0.55 : 0.24) * s, this.hillAt(x, z) + (k === 2 ? 8 : 3) * s);
     for (const s of this.stairs) {
       const base = Math.min(...s.y), solid = solidStair(s);
-      for (let i = 2; i < s.pts.length; i += 2) {
-        const ax = s.pts[i - 2], az = s.pts[i - 1], bx = s.pts[i], bz = s.pts[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 0.05) continue;
-        const nx = (-(bz - az) / L) * s.w * 0.5, nz = ((bx - ax) / L) * s.w * 0.5, ya = s.y[i / 2 - 1], yb = s.y[i / 2], n = Math.max(1, Math.round(L));
-        if (solid) {
+      const runs = stairRuns(s);
+      for (const [i,span] of runs.entries()) {
+        const {ax,az,dx,dz,length:L,start:ya,half} = span;
+        const bx=ax+dx, bz=az+dz, yb=ya+span.rise;
+        const nx=-dz/L*half, nz=dx/L*half, n=Math.max(1,Math.round(L));
+        if (solid && Math.max(ya,yb)>=Math.max(...s.y)-.001) {
           // 图书馆与工大广场外梯为实心基座，平台下方要挡住背墙，同时保留楼上的通道。
           const x = ya > yb ? ax : bx, z = ya > yb ? az : bz;
           c.addSeg(x - nx, z - nz, x + nx, z + nz, base - .2, Math.max(ya, yb) - .45);
         }
         for (let k = 0; k < n; k++) {
-          if (!solid && n > 2 && ((i === 2 && k === 0) || (i === s.pts.length - 2 && k === n - 1))) continue;
+          if (!solid && n > 2 && ((i === 0 && k === 0) || (i === runs.length - 1 && k === n - 1))) continue;
           const t0 = k / n, t1 = (k + 1) / n, y = ya + (yb - ya) * (t0 + t1) * 0.5, y0 = solid || y - base < 2.1 ? base - 0.2 : y - 0.4;
           for (const e of [-1, 1]) {
             const rail = (q: number, low: number) => c.addSeg(
               ax + (bx - ax) * t0 + nx * q, az + (bz - az) * t0 + nz * q,
               ax + (bx - ax) * t1 + nx * q, az + (bz - az) * t1 + nz * q, low, y + 1.0, true);
             rail(e,y0);
-            if (solid && s.w>10 && k>0 && k<n-1) rail(e*.5,y-.2);
+            if (solid && s.w>10 && span.rise!==0 && k>0 && k<n-1) rail(e*.5,y-.2);
           }
         }
       }
@@ -340,7 +387,7 @@ export class Campus implements Space {
     let floor = this.heightAt(x,z,y);
     if (library || gate) {
       const upper = this.heightAt(x,z,this.floor);
-      if (upper>floor && this.flightAt(x,z,upper)?.solid) floor=upper;
+      if (upper>floor && this.supportAt(x,z,upper)?.solid) floor=upper;
     }
     this.collider.resolve(at,floor,.35);
     return { ...at, y:this.heightAt(at.x,at.z,floor) };
@@ -356,15 +403,10 @@ export class Campus implements Space {
   // 身体、镜头和左右脚每帧都会多次采样高度，只查所在格的梯段。边界包含两端的接坡区。
   private indexStairs() {
     this.stairGrid.clear();
-    for (const stair of this.stairs) for (let i = 2; i < stair.pts.length; i += 2) {
-      const { pts: p, y, w } = stair;
-      const ax = p[i - 2], az = p[i - 1], dx = p[i] - ax, dz = p[i + 1] - az;
-      const length = Math.hypot(dx, dz), half = w / 2, pad = half + .85;
-      if (length < .01) continue;
-      const start = y[i / 2 - 1], end = y[i / 2];
-      const span = { ax, az, dx, dz, length, half, start, rise: end - start, steps: stairCount(start, end), solid:solidStair(stair) };
-      const x0 = Math.floor((Math.min(ax, p[i]) - pad) / gridSize), x1 = Math.floor((Math.max(ax, p[i]) + pad) / gridSize);
-      const z0 = Math.floor((Math.min(az, p[i + 1]) - pad) / gridSize), z1 = Math.floor((Math.max(az, p[i + 1]) + pad) / gridSize);
+    for (const stair of this.stairs) for (const span of stairRuns(stair)) {
+      const { ax,az,dx,dz,half } = span, pad = half + .85;
+      const x0 = Math.floor((Math.min(ax, ax+dx) - pad) / gridSize), x1 = Math.floor((Math.max(ax, ax+dx) + pad) / gridSize);
+      const z0 = Math.floor((Math.min(az, az+dz) - pad) / gridSize), z1 = Math.floor((Math.max(az, az+dz) + pad) / gridSize);
       for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
         const key = this.nkey(x * gridSize, z * gridSize), cell = this.stairGrid.get(key);
         if (cell) cell.push(span);
@@ -400,10 +442,14 @@ export class Campus implements Space {
   }
   /** 只匹配脚下那一层，不能让桥下的人吸附到头顶的楼梯。 */
   flightAt(x: number, z: number, y: number) {
+    const run = this.supportAt(x,z,y);
+    if (run && Math.abs(run.rise)>.05) return run;
+  }
+  private supportAt(x: number, z: number, y: number) {
     const flights = this.stairGrid.get(this.nkey(x, z));
     if (flights) for (const s of flights) {
       const t = progress(s, x, z);
-      if (t >= 0 && Math.abs(s.start + t * s.rise - y) < .035 && Math.abs(s.rise) > .05) return s;
+      if (t >= 0 && Math.abs(s.start + t * s.rise - y) < .035) return s;
     }
   }
   /** 头顶最近的楼板高度（没有则为无穷大），给镜头避让和雨声遮挡用 */
