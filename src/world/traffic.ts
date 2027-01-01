@@ -4,6 +4,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Campus } from './campus';
 import { grade, onBridge, upper } from './crossing';
 import { damp, hash2 } from '../util/math';
+import { models, type ModelLibrary } from '../engine/models';
+import { frontAngle, Vehicles } from './vehicles';
 
 const tint = (g: THREE.BufferGeometry, col: number) => { const c = new THREE.Color(col), q = g.index ? g.toNonIndexed() : g, n = q.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) a.set([c.r, c.g, c.b], i * 3); q.setAttribute('color', new THREE.BufferAttribute(a, 3)); q.deleteAttribute('uv'); return q; };
 function carGeo(): THREE.BufferGeometry {
@@ -14,7 +16,7 @@ function carGeo(): THREE.BufferGeometry {
   for (const [x, z] of [[-0.82, 1.35], [0.82, 1.35], [-0.82, -1.35], [0.82, -1.35]]) { parts.push(tint(new THREE.CylinderGeometry(0.33, 0.33, 0.22, 14).rotateZ(Math.PI / 2).translate(x, 0.33, z), 0x17181a), tint(new THREE.CylinderGeometry(0.19, 0.19, 0.24, 10).rotateZ(Math.PI / 2).translate(x, 0.33, z), 0x9a9da0)); }
   return mergeGeometries(parts)!;
 }
-interface Car { lane: number; s: number; v: number; vmax: number; i: number; x: number; y: number; z: number; a: number; len: number; leader?: Car }
+interface Car { lane: number; s: number; v: number; vmax: number; i: number; x: number; y: number; z: number; a: number; steer: number; len: number; leader?: Car }
 export class Traffic {
   group = new THREE.Group(); cars: Car[] = []; private cum: Float32Array[]; private body: THREE.InstancedMesh; private lamp: THREE.InstancedMesh; private lampM: THREE.MeshBasicMaterial;
   private pitch = new THREE.Matrix4();
@@ -23,7 +25,8 @@ export class Traffic {
   private rear = new THREE.Vector2();
   private nearby: Car[] = [];
   private colors: THREE.Color[];
-  constructor(private c: Campus) {
+  private detail?: Vehicles;
+  constructor(private c: Pick<Campus,'lanes'>, assets: ModelLibrary | undefined = models) {
     this.cum = c.lanes.map((l) => { const o = new Float32Array(l.length / 2); for (let i = 1; i < o.length; i++) o[i] = o[i - 1] + Math.hypot(l[i * 2] - l[i * 2 - 2], l[i * 2 + 1] - l[i * 2 - 1]); return o; });
     c.lanes.forEach((points, lane) => {
       if (lane === 2) return;
@@ -35,11 +38,15 @@ export class Traffic {
       const first = this.cars.length;
       for (let j = 0; j < count; j++) {
         const i = this.cars.length, s = (start + length * j / count) % length;
-        this.cars.push({ lane, s, v: 10, vmax: 10 + hash2(i, 5)*3, i, x: 0, y: 0, z: 0, a: 0, len: 2.4 });
+        this.cars.push({ lane, s, v: 10, vmax: 10 + hash2(i, 5)*3, i, x: 0, y: 0, z: 0, a: 0, steer: 0, len: 2.4 });
       }
       // 奇偶分车道，顺序不变，每辆车只需查询本车道的下一辆车。
       if (count > 2) for (let j = 0; j < count; j++) this.cars[first+j].leader = this.cars[first+(j+2)%count];
     });
+    if (assets) {
+      this.detail = new Vehicles(assets,this.cars.length);
+      this.group.add(this.detail.group);
+    }
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.35 }), pal = [0xf2f2f2, 0xe8e8ea, 0x23262a, 0x8c9298, 0x9c1f28, 0x2b4f86, 0xd8dadb, 0x47a28a, 0x3a3d42];
     this.body = new THREE.InstancedMesh(carGeo(), m, this.cars.length);
     this.colors = this.cars.map(k => new THREE.Color(pal[Math.floor(hash2(k.i, 77)*pal.length)]));
@@ -57,22 +64,26 @@ export class Traffic {
     return out.set(p[a*2] + (p[b*2] - p[a*2])*t, p[a*2+1] + (p[b*2+1] - p[a*2+1])*t);
   }
   /** 返回是否有车对玩家鸣笛（距离很近且被迫停车） */
-  update(dt: number, px: number, py: number, pz: number, night: number): boolean {
+  update(dt: number, px: number, py: number, pz: number, night: number, rain = 0): boolean {
+    this.detail?.begin(night,rain);
     const m = this.transform; let honk = false, count = 0; this.lampM.color.setScalar(0.5 + night * 3.5);
     this.nearby.length = 0;
     for (const k of this.cars) {
       const L = this.cum[k.lane][this.cum[k.lane].length - 1];
       const f = this.at(k.lane, Math.min(L,k.s+k.len), this.front);
       const b = this.at(k.lane, Math.max(0,k.s-k.len), this.rear);
-      k.a = Math.atan2(f.x-b.x, f.y-b.y);
+      const heading = Math.atan2(f.x-b.x, f.y-b.y);
+      k.steer = damp(k.steer,frontAngle(k.a,heading,k.v*dt),7,dt);
+      k.a = heading;
       const off = k.i % 2 ? 1.9 : -1.7, ox = -Math.cos(k.a) * off, oz = Math.sin(k.a) * off;
       const X = (f.x+b.x)/2 + ox, Z = (f.y+b.y)/2 + oz;
-      let want = k.vmax;
+      let want = k.vmax*(1-.14*rain);
       const over = onBridge(X, Z);
       k.y = over ? grade(upper, X, Z) : 0;
-      if (Math.abs(py - k.y) < 1.5) { const dx = px - X, dz = pz - Z, fw = dx * Math.sin(k.a) + dz * Math.cos(k.a), sd = Math.abs(dx * Math.cos(k.a) - dz * Math.sin(k.a)); if (fw > 0 && fw < 17 && sd < 2.1) { want = Math.max(0, (fw - k.len - 2.2) * 0.9); if (fw < k.len + 4.5 && k.v > 1.5) honk = true; } }
+      if (Math.abs(py - k.y) < 1.5) { const dx = px - X, dz = pz - Z, fw = dx * Math.sin(k.a) + dz * Math.cos(k.a), sd = Math.abs(dx * Math.cos(k.a) - dz * Math.sin(k.a)); if (fw > 0 && fw < 17 && sd < 2.1) { want = Math.min(want, Math.max(0, (fw - k.len - 2.2) * 0.9)); if (fw < k.len + 4.5 && k.v > 1.5) honk = true; } }
       const o = k.leader;
       if (o) { const gap = (o.s - k.s + L) % L; want = Math.min(want, Math.max(0, (gap - k.len - o.len - 2.5) * .8)); }
+      const braking = k.v>want+.26 || want<.6;
       k.v = damp(k.v, want, want < k.v ? 3.5 : 0.7, dt); k.s += k.v * dt; if (k.s > L - 3) k.s = 3;
       k.x = X; k.z = Z;
       const distance2 = (X-px)**2 + (Z-pz)**2;
@@ -84,9 +95,14 @@ export class Traffic {
         m.multiply(this.pitch.makeRotationX(-Math.atan2(rise, 2*k.len)));
       }
       m.setPosition(X, k.y, Z);
+      if (this.detail && distance2<86**2) {
+        this.detail.add(m,this.colors[k.i],k.s,k.steer,braking);
+        continue;
+      }
       this.body.setMatrixAt(count, m); this.lamp.setMatrixAt(count, m);
       this.body.setColorAt(count++, this.colors[k.i]);
     }
+    this.detail?.finish();
     this.body.count = this.lamp.count = count;
     if (this.body.instanceColor) this.body.instanceColor.needsUpdate = true;
     this.body.instanceMatrix.needsUpdate = this.lamp.instanceMatrix.needsUpdate = true; return honk;

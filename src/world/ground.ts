@@ -13,8 +13,9 @@ import type { Water } from './water';
 import { buildKerbs, crossingStripes, custom, kerbRuns, RoadIndex, roadDetails } from './kerbs';
 import type { GroundMask } from './groundMask';
 import { NEAR_SHADOW } from '../engine/layers';
+import { coverGLSL, type RainCover } from './rainCover';
 
-type GroundUniforms = Water['puddles'] & GroundMask & { uWet: { value: number }; uNightK: { value:number } };
+type GroundUniforms = Water['puddles'] & RainCover['uniforms'] & GroundMask & { uWet: { value: number }; uNightK: { value:number } };
 
 export const groundNoiseGLSL = /* glsl */ `
 float gh(vec2 p){ p = mod(p, 1024.); vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -44,12 +45,13 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
     m.stencilWrite = true; m.stencilRef = 1; m.stencilFunc = THREE.NotEqualStencilFunc;
     m.stencilZPass = THREE.ReplaceStencilOp;
   }
-  const mac = (o.macro ?? 0.25).toFixed(3), soft = p === T.grassTex() || p === T.forestTex() || p === T.turfTex(); // 草地渗水，不积水
+  const soft = p === T.grassTex() || p === T.forestTex() || p === T.turfTex(); // 草地渗水，不积水
   const wild = soft && p !== T.turfTex(), tar = p === T.asphaltTex(), worn = !!o.worn;
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, o.uniforms);
+    s.uniforms.uMacro = { value: o.macro ?? .25 };
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.)).xyz;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uWet; uniform sampler2D uMask; uniform vec4 uMaskBox;${groundNoiseGLSL}${LITTER}`)
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uWet, uMacro; uniform sampler2D uMask; uniform vec4 uMaskBox;${coverGLSL}${groundNoiseGLSL}${LITTER}`)
       .replace('#include <map_fragment>', `#include <map_fragment>
         float mac = gn(vWP.xz * .045) * .6 + gn(vWP.xz * .21) * .4;
         ${soft ? `vec3 tb = texture2D(map, vMapUv * .37 + .31).rgb, tc = texture2D(map, vMapUv * mat2(.8,.6,-.6,.8) * 1.63).rgb; diffuseColor.rgb = diffuse * mix(mix(sampledDiffuseColor.rgb, tc, .4), tb, .3 + .4 * gn(vWP.xz * .5)); // 三种尺度混合，看不出重复
@@ -78,19 +80,20 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.135,.098,.06) * (.7 + .6 * gn(vWP.xz * 31.)), bare * .8); }`
         : `diffuseColor.rgb *= mix(vec3(1.), vec3(.74,.71,.65), clamp(gm.g * .75 + gm.r * .5 * (.4 + stain), 0., .85));`}
         litter(diffuseColor.rgb, vWP.xz, gm.r * ${wild ? '.62' : '.3'}, max(fwidth(vWP.x), fwidth(vWP.z)));`}
-        diffuseColor.rgb *= 1. + (mac - .5) * 2. * ${mac};
+        diffuseColor.rgb *= 1. + (mac - .5) * 2. * uMacro;
         float roof = 0.;
         if (vWP.y <= 0. && vWP.x > ${WEST}. && vWP.x < ${EAST}.) {
           vec2 edge = vWP.x < 0. ? mix(${limits(0)}, ${limits(WEST)}, vWP.x / ${WEST}.)
                                 : mix(${limits(0)}, ${limits(EAST)}, vWP.x / ${EAST}.);
           roof = smoothstep(-1., 5., min(vWP.z - edge.x, edge.y - vWP.z));
         }
-        diffuseColor.rgb *= mix(1., .64, roof) * mix(1., .62, uWet * (1. - roof));`)
+        float wet = uWet < .01 ? 0. : uWet*(1.-max(roof,coverAt(vWP)));
+        diffuseColor.rgb *= mix(1., .64, roof) * mix(1., .62, wet);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        float pud = ${soft ? '0.' : 'uWet < .01 ? 0. : (1. - roof) * puddle(vWP.xz)'};
-        roughnessFactor = mix(roughnessFactor, mix(${soft ? '.78' : '.42'}, .06, pud), uWet); diffuseColor.rgb *= 1. - .45 * pud * uWet;`)
+        float pud = ${soft ? '0.' : 'wet < .01 ? 0. : puddle(vWP.xz)'};
+        roughnessFactor = mix(roughnessFactor, mix(${soft ? '.78' : '.42'}, .06, pud), wet); diffuseColor.rgb *= 1. - .45 * pud * wet;`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        normal = normalize(mix(normal, normalize((viewMatrix * vec4(0., 1., 0., 0.)).xyz), pud * uWet * .94));`);
+        normal = normalize(mix(normal, normalize((viewMatrix * vec4(0., 1., 0., 0.)).xyz), pud * wet * .94));`);
     if (!soft) s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform sampler2D tMirror;
@@ -105,7 +108,7 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
           totalEmissiveRadiance += uNightK*fade*diffuseColor.rgb*(${soft ? '.58+.77' : '.14+.26'}*exp(-dot(beam,beam)));
         }`)
       .replace('#include <opaque_fragment>', `// 雨点的圆波固定在世界坐标，每格一圈，远处淡出以免闪烁。
-        if (uWet > .01 && pud > .01) {
+        if (wet > .01 && pud > .01) {
           vec3 eye = cameraPosition - vWP;
           float dist = length(eye), facing = clamp(eye.y / max(dist, .01), 0., 1.);
           vec2 ripple = vec2(0.);
@@ -116,7 +119,7 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
             float wave = (radius - .31 * age) * 40.;
             float weight = (1. - age) * uRain * (1. - smoothstep(6., 15., dist)) * exp(-wave * wave * .55);
             ripple = d / max(.001, radius) * wave * weight;
-            outgoingLight += vec3(.32, .38, .44) * weight * pud * uWet * (.05 + dot(outgoingLight, vec3(.333)));
+            outgoingLight += vec3(.32, .38, .44) * weight * pud * wet * (.05 + dot(outgoingLight, vec3(.333)));
           }
           if (uMirror > .001 && dist < 75. && abs(vWP.y) < .01) {
             vec4 q = uMirrorVP * vec4(vWP.x, 2. * uMirrorY, vWP.z, 1.);
@@ -132,7 +135,7 @@ function surfaceMat(p: T.Pbr, o: { color?: number; rough?: number; macro?: numbe
         }
         #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => 'surf' + mac + soft + wild + tar + worn;
+  m.customProgramCacheKey = () => 'surf' + soft + wild + tar + worn;
   return m;
 }
 

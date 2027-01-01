@@ -1,18 +1,27 @@
 # 广工一日 · 广东工业大学大学城校区第三人称模拟
 
-在浏览器里体验广工新生的日常，报到、上课、去饭堂、泡图书馆、跑八百米、拍校园十景。校园以 OpenStreetMap 为底图，结合广东工业大学 2026 年发布的[校园照片和视频](docs/campus-references.md)校正地标。贴图、人物和声音均由程序生成。
+在浏览器里体验广工新生的日常，报到、上课、去饭堂、泡图书馆、跑八百米、拍校园十景。校园以 OpenStreetMap 为底图，结合广东工业大学 2026 年发布的[校园照片和视频](docs/campus-references.md)校正地标。Three.js 负责校园、光影和人物动画，[Blender](art/README.md) 制作校名石、单车、行李、街具、动植物和车辆等近景模型。
 
-**[在线试玩](https://zedingzhang.github.io/gdut-online/)**：用电脑浏览器打开，需要键盘和鼠标。进度存在浏览器本地。
+**[在线试玩](https://zedingzhang.github.io/gdut-online/)**　请用支持 WebGL 2 的电脑浏览器打开，配合键盘和鼠标游玩。进度存在浏览器本地。
 
 > 个人制作的非官方作品，与广东工业大学无隶属关系。
 
 ![黄昏时的图书馆与湖面](docs/images/lake.jpg)
 
+## 第一次到校
+
+在标题画面按 **← / →**，可以看团结湖畔、正门广场、雨中的挑战路和图书馆。四个机位都用实时渲染，切换时不会改变存档里的时间和天气。
+
+点击 **开始报到**，选好专业和宿舍后入学。按住 **W** 走向校名石旁挥手的林晚，靠近后按 **E** 交谈。想找共享单车或重新确认下一步，可以去右侧红棚前按 **E** 咨询。服务站在报到日 07:00 至 21:00 开放，收摊后原地恢复通行。
+
+![拖着行李从正门开始报到](docs/images/start.jpg)
+
 ## 截图
 
 | | |
 | --- | --- |
-| ![上课前的教学区路口](docs/images/crowd.jpg)<br>早八前的教学区路口 | ![雨天撑伞的人流](docs/images/rain.jpg)<br>下雨天，多数人撑伞 |
+| ![两座迎新棚和正在咨询的新生](docs/images/welcome.jpg)<br>正门迎新服务站 | ![水面上的鸭群和掠过湖面的白鹭](docs/images/pond.jpg)<br>湖畔的鸭群和白鹭 |
+| ![上课前的教学区路口](docs/images/crowd.jpg)<br>早八前的教学区路口 | ![雨中的挑战路和棕榈树](docs/images/rain.jpg)<br>阵雨中的挑战路 |
 | ![骑着蓝色共享单车经过工大广场](docs/images/bike.jpg)<br>广场上的共享单车 | ![雨中的工大广场、旗阵和校名石](docs/images/gate-rain.jpg)<br>雨中的工大广场 |
 | ![行政楼外廊与湖面倒影](docs/images/administration.jpg)<br>湖边看行政楼 | ![图书馆阅览室的夜间灯带](docs/images/library.jpg)<br>入夜的图书馆 |
 | ![教学一号楼的木桌和窗影](docs/images/classroom.jpg)<br>下午的普通教室 | ![中心田径场与七峰看台](docs/images/stadium.jpg)<br>中心田径场 |
@@ -23,18 +32,20 @@
 
 ## 运行
 
-需要 Node.js 和支持 WebGL 2 的桌面浏览器（开启硬件加速）。
+开发环境使用 Node.js 24 和开启硬件加速的桌面浏览器。仓库包含已压缩的 GLB，运行游戏和构建网站均无需安装 Blender。
 
 ```bash
-npm install
+npm ci
 npm run dev      # 开发，http://localhost:5178
-npm test         # 检查移动、骑行、碰撞和跟随镜头
+npm test         # 检查模型解码、运动、碰撞、导航和校园生活
 npm run check-map # 检查路网与楼宇可达性
 npm run build    # 类型检查并输出到 dist/
 npm run preview  # 本地预览构建结果
 ```
 
 `dist/` 是纯静态文件，放到任意静态服务器即可，支持子目录部署。直接双击 `index.html` 打不开，浏览器会拦截本地文件的读取。
+
+模型修改流程见 [Blender 工程说明](art/README.md)。推送到 `main` 后，仓库的 [Pages 工作流](.github/workflows/pages.yml) 会构建并发布站点。
 
 ## 操作
 
@@ -73,6 +84,7 @@ npm run preview  # 本地预览构建结果
 - 7 条任务、5 只校园猫、10 个打卡点、18 个成就；小游戏有 800 米、投篮和军训队列。
 - 在停车点按 E 租车，按 W 踩踏，A / D 转向。松开方向键会滑行，按住空格刹车，减速后按 E 还车。车头朝前时，按住 S 可以减速倒车。
 - 上坡和草地会拖慢车速，湿路刹车距离更长。雨天的路面积水会泛起涟漪，均衡和精细画质下还会映出周围的建筑和树木。
+- 迎新时行李箱跟随左手和地面高度，放好行李后收起。雨天行人撑伞，屋檐、桥面和迎新棚下能够避雨。湖边有随风摆动的水草，鸭群游过时会留下尾波。
 - 人流跟着课表走：上下课前后路上挤满行人和自行车，平时三三两两；汽车很少见。
 - 进度存在浏览器的 localStorage 里：睡觉、上完课、完成任务和每隔一分钟自动保存。清除网站数据会丢档。
 
@@ -88,11 +100,14 @@ npm run preview  # 本地预览构建结果
 ## 目录
 
 ```
+art/campus.blend      可编辑的 Blender 模型库
+tools/blender/        参数化建模、组装与导出脚本
+src/assets/           游戏使用的压缩模型和加载画面
 data/osm-raw.json     OSM 原始数据
 tools/                地图编译与路网检查（npm run map / check-map）
 public/campus.json    编译好的校园
 src/world             地形、建筑、连廊、水面、树、天空、车流
-src/engine            渲染、输入、程序化贴图
+src/engine            Three.js 渲染、模型加载、输入、程序化贴图
 src/actors            人物、玩家与镜头、单车、路人、猫
 src/interior          室内场景
 src/game              主循环、场所、任务、小游戏、数据、存档

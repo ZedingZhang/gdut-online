@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { Surf, type Campus } from './campus';
 import { hash2, makeRng } from '../util/math';
 import * as T from '../engine/textures';
+import { models } from '../engine/models';
 
 type V3 = [number, number, number];
 const GN = 'float gh(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); } float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }';
@@ -209,10 +210,16 @@ export class Trees {
     for (let k = 0; k < SPECIES.length; k++) {
       const [kind, form] = SPECIES[k], count = species.filter((v) => v === k).length;
       for (let lod = 0; lod < 4; lod++) {
-        const im = new THREE.InstancedMesh(treeGeo(kind, lod, form), mat, count);
+        const palm = kind === 2 && !lod && models?.Palm;
+        const im = new THREE.InstancedMesh(palm || treeGeo(kind, lod, form), palm ? this.palmMaterial() : mat, count);
         im.count = 0; im.visible = im.frustumCulled = false;
         im.castShadow = im.receiveShadow = lod < 2;
-        im.customDepthMaterial = depth;
+        if (!palm) im.customDepthMaterial = depth;
+        else {
+          const shadow = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side:THREE.DoubleSide });
+          shadow.onBeforeCompile = im.material.onBeforeCompile;
+          im.customDepthMaterial = shadow;
+        }
         im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage);
         this.group.add(im); this.batches.push(im);
@@ -242,6 +249,19 @@ export class Trees {
       bounds.radius += 9;
       this.chunks.push({ kind: species[ids[0]], matrices, colors, bounds, batch: -1 });
     }
+  }
+  /** 近处改用独立的羽状小叶。树干不动，叶尖离树心越远摆幅越大。 */
+  private palmMaterial() {
+    const mat = new THREE.MeshStandardMaterial({ vertexColors:true, side:THREE.DoubleSide, roughness:.78 });
+    mat.onBeforeCompile = s => {
+      s.uniforms.uTime = this.uTime; s.uniforms.uWind = this.uWind;
+      s.vertexShader = 'uniform float uTime, uWind;\n' +
+        s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+          float sway = smoothstep(.25,3.85,length(position.xz - vec2(.24,0.))) * 1.65;
+          ${WIND}
+          transformed.y += wv * uWind * .058 * sway;`);
+    };
+    return mat;
   }
   private material() {
     const m = new THREE.MeshStandardMaterial({ map: T.foliageAtlas(), alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82, metalness: 0 }); m.alphaToCoverage = true; m.envMapIntensity = 0.5;

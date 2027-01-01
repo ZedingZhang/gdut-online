@@ -3,12 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="在广东工业大学大学城校区的一天。从正门拖着行李报到，骑车去上课，在团结湖边等一场晚霞。非官方校园生活模拟游戏。">
 <title>广工一日 · 大学城校区模拟</title>
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
 <link rel="stylesheet" href="/src/style.css">
 </head>
 <body>
 <canvas id="gl"></canvas>
-<div id="ui"></div>
+<div id="ui">
+  <div class="load">
+    <div class="in">
+      <div class="campus-name"><i></i>广东工业大学 · 大学城校区</div>
+      <h1>广工一日</h1>
+      <div class="progress" role="status">
+        <p><span>正在进入校园</span><b></b></p>
+        <div class="bar"><i></i></div>
+        <small>WASD 移动　 E 互动　 M 地图</small>
+      </div>
+    </div>
+    <div class="foot">地图数据 © OpenStreetMap 贡献者，按 ODbL 许可使用<br>非学校官方作品，人物、课程与菜价均为虚构。</div>
+  </div>
+</div>
+<noscript><div class="boot-failure">请启用 JavaScript，使用支持 WebGL 2 的浏览器进入校园。</div></noscript>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

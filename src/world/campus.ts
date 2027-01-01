@@ -7,6 +7,8 @@ import { dormPlan, entryApron, entryWall, FASCIA, type DormPlan } from './dormPl
 
 export type Ring = Float32Array; // x0,z0,x1,z1,...
 export type Poly = Ring[]; // [外环, 内环...]
+export interface RainRoof { height: number; poly: Poly }
+export const canopyHeight = (k: { n: string; lv: number }) => k.n.includes('站') ? 4.4 : 3.9 * Math.max(1, k.lv);
 export interface Door { x: number; z: number; nx: number; nz: number; y: number; porch?: number }
 /** 无论普通入口还是双门门厅，导航都落在门外的平地上。 */
 export function doorPoint(d: Door): [number,number,number] {
@@ -60,7 +62,7 @@ export function pointInPoly(x: number, z: number, p: Poly): boolean {
   for (let i = 1; i < p.length; i++) if (pointInRing(x, z, p[i])) return false;
   return true;
 }
-const boxOf = (r: Ring): [number, number, number, number] => {
+export const boxOf = (r: Ring): [number, number, number, number] => {
   let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
   for (let i = 0; i < r.length; i += 2) { a = Math.min(a, r[i]); c = Math.max(c, r[i]); b = Math.min(b, r[i + 1]); d = Math.max(d, r[i + 1]); }
   return [a, b, c, d];
@@ -69,6 +71,13 @@ const boxOf = (r: Ring): [number, number, number, number] => {
 const CELL = 16;
 /** 线段 + 圆柱的二维碰撞网格，每个障碍带高度区间 */
 export class Collider {
+  /** 能整体撤走的临时设施，切换日期时不改动静态空间索引。 */
+  temporary?: Collider & {
+    roofs?: RainRoof[];
+    ceilingAt(x: number, z: number, y: number): number;
+    restore(x: number, z: number): { x: number; y: number; z: number } | undefined;
+    detour(a: [number,number,number], b: [number,number,number]): [number,number,number][];
+  };
   private segs: number[] = []; // x0 z0 x1 z1 y0 y1
   private see: boolean[] = []; // 该线段是否可以被镜头看穿（栏杆、护岸）
   private circ: number[] = []; // x z r y1
@@ -126,7 +135,7 @@ export class Collider {
       }
       if (!moved) break;
     }
-    return hit;
+    return this.temporary?.resolve(p, y, r) || hit;
   }
   /** 从 a 到 b 的首个墙面或柱体交点参数 t（0..1，无遮挡为 1） */
   ray(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
@@ -152,7 +161,7 @@ export class Collider {
           if (y >= s[i + 4] && y <= s[i + 5]) best = t;
         }
       }
-    return best;
+    return Math.min(best, this.temporary?.ray(ax, ay, az, bx, by, bz) ?? 1);
   }
 }
 
@@ -300,6 +309,8 @@ export class Campus implements Space {
 
   /** 旧存档可能落在新花坡、校名石内或拓宽后的实心楼梯下。仅在改造区重新贴地。 */
   restorePosition(x: number, y: number, z: number) {
+    const safe = this.collider.temporary?.restore(x,z);
+    if (safe) return safe;
     // 门厅加深前保存的位置可能在两扇门之间，沿外法线回到同一入口。
     for (const b of this.buildings) for (const d of b.doors) {
       if (!d.porch || Math.abs(y-d.y)>1.4) continue;
@@ -398,7 +409,11 @@ export class Campus implements Space {
   /** 头顶最近的楼板高度（没有则为无穷大），给镜头避让和雨声遮挡用 */
   ceilingAt(x: number, z: number, y: number): number {
     if (y < SOFFIT && underBridge(x, z)) return SOFFIT;
-    let c = Infinity;
+    let c = this.collider.temporary?.ceilingAt(x,z,y) ?? Infinity;
+    for (const k of this.canopies) {
+      const soffit = canopyHeight(k)-.35;
+      if (soffit>y+1.5 && soffit<c && k.polys.some(p=>pointInPoly(x,z,p))) c=soffit;
+    }
     for (const d of this.decks) {
       if (d.y < y + 1.7 || d.y > c) continue;
       for (let i = 0; i < d.polys.length; i++) { const b = d.boxes[i]; if (x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && pointInPoly(x, z, d.polys[i])) { c = d.y - 0.45; break; } }

@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DOOR_STEP, type Space } from '../world/campus';
+import { models, surfaceMaterial } from '../engine/models';
 
 const R = 0.33, REAR = -0.52, FRONT = 0.55, DARK = 0x202329, SIL = 0xbec6cd, W = 0xffffff;
 export const HANDLE = { pivot: 0.4, x: 0.235, y: 1.1, z: 0.32 };
@@ -143,9 +144,14 @@ const crankGeo = mergeGeometries([1, -1].map((s) => tube([0.093 * s, 0, 0], [0.0
 const pedalGeo = box([0.105, 0.022, 0.078], [0, 0, 0], DARK);
 
 /** 近景路人共用车架，车轮、曲柄和脚踏按骑手的步相单独实例化。 */
-export function riderParts() {
-  const frame = mergeGeometries([bodyGeo, forkGeo.clone().translate(0, 0, HANDLE.pivot)])!;
-  return { frame, wheel: wheelGeo, crank: crankGeo, pedal: pedalGeo, radius: R };
+export function riderParts(source = models) {
+  const body = source?.CycleFrame ?? bodyGeo;
+  const fork = source?.CycleFork ?? forkGeo;
+  const frame = mergeGeometries([body, fork.clone().translate(0, 0, HANDLE.pivot)])!;
+  return {
+    frame, wheel: source?.CycleWheel ?? wheelGeo, crank: source?.CycleCrank ?? crankGeo,
+    pedal: source?.CyclePedal ?? pedalGeo, radius: R, material: source ? surfaceMaterial() : bikeMaterial(),
+  };
 }
 
 export function bikeGeometry() {
@@ -172,7 +178,8 @@ export class RideBike {
   group = new THREE.Group();
   private tint = new THREE.Color();
   private distant?: THREE.Mesh;
-  private material = bikeMaterial(this.tint);
+  private material = models ? surfaceMaterial(this.tint) : bikeMaterial(this.tint);
+  private simpleMaterial?: THREE.MeshStandardMaterial;
   private steering = new THREE.Group();
   private rear: THREE.Mesh;
   private front: THREE.Mesh;
@@ -180,23 +187,25 @@ export class RideBike {
   constructor(color = 0x2f7fd6) {
     const m = this.material;
     this.setColor(color);
-    this.rear = new THREE.Mesh(wheelGeo, m); this.rear.position.set(0, R, REAR);
-    this.front = new THREE.Mesh(wheelGeo, m); this.front.position.set(0, R, FRONT - HANDLE.pivot);
+    const rim = models?.CycleWheel ?? wheelGeo;
+    this.rear = new THREE.Mesh(rim, m); this.rear.position.set(0, R, REAR);
+    this.front = new THREE.Mesh(rim, m); this.front.position.set(0, R, FRONT - HANDLE.pivot);
     this.steering.position.z = HANDLE.pivot;
-    this.steering.add(new THREE.Mesh(forkGeo, m), this.front);
-    this.crank = new THREE.Mesh(crankGeo, m); this.crank.position.set(0, CRANK.y, CRANK.z);
+    this.steering.add(new THREE.Mesh(models?.CycleFork ?? forkGeo, m), this.front);
+    this.crank = new THREE.Mesh(models?.CycleCrank ?? crankGeo, m); this.crank.position.set(0, CRANK.y, CRANK.z);
     for (const s of [-1, 1]) {
-      const pedal = new THREE.Mesh(pedalGeo, m);
+      const pedal = new THREE.Mesh(models?.CyclePedal ?? pedalGeo, m);
       pedal.position.set(s * CRANK.x, s * CRANK.radius, 0); this.crank.add(pedal);
     }
-    this.group.add(new THREE.Mesh(bodyGeo, m), this.rear, this.steering, this.crank);
+    this.group.add(new THREE.Mesh(models?.CycleFrame ?? bodyGeo, m), this.rear, this.steering, this.crank);
     this.group.traverse((o) => { o.castShadow = o.receiveShadow = true; });
   }
   /** 远处只绘制一次，保留车漆与尺寸。近景零件仍跟踪轮相，切回时不会重置。 */
   setDistant(far: boolean) {
     if (!!this.distant?.visible === far) return;
     if (!this.distant) {
-      this.distant = new THREE.Mesh(distantBike ??= bikeLodGeometry(), this.material);
+      this.simpleMaterial = bikeMaterial(this.tint);
+      this.distant = new THREE.Mesh(distantBike ??= bikeLodGeometry(), this.simpleMaterial);
       this.group.add(this.distant);
     }
     for (const part of this.group.children) part.visible = (part === this.distant) === far;
@@ -204,6 +213,7 @@ export class RideBike {
   dispose() {
     this.group.removeFromParent();
     this.material.dispose(); // 车架、前叉和车轮的几何由所有车共用
+    this.simpleMaterial?.dispose();
   }
   setColor(c: number) { this.tint.set(c); }
   spin(dist: number, phase: number, steer = 0) {

@@ -131,7 +131,7 @@ export function pinAt(campus: Campus, x: number, z: number, from?: Position): De
   const crossing = crossingAt(x, z, from);
   const y = campus.heightAt(x, z, crossing?.y ?? campus.floor);
   const surface = campus.surfaceAt(x, z, y);
-  const link = surface === Surf.Water || surface === Surf.Building || (crossing && campus.collider.resolve({ x, z }, y, .3))
+  const link = surface === Surf.Water || surface === Surf.Building || campus.collider.temporary?.resolve({ x, z }, y, .3) || (crossing && campus.collider.resolve({ x, z }, y, .3))
     ? { node: campus.nearestNode(x, z, y), blocked: true }
     : access(campus, [x, y, z]);
   if (link.node < 0) return null;
@@ -144,6 +144,16 @@ export function pinAt(campus: Campus, x: number, z: number, from?: Position): De
 
 /** 大地图、HUD 和场景里的箭头使用同一条步行路线。 */
 export function walkRoute(campus: Campus, from: Position, to: Point): Point[] {
+  const path = roadRoute(campus,from,to);
+  const area = campus.collider.temporary;
+  if (area) for (let i=path.length-1; i>0; i--) {
+    const via = area.detour(path[i-1],path[i]);
+    if (via.length) path.splice(i,0,...via);
+  }
+  return path;
+}
+
+function roadRoute(campus: Campus, from: Position, to: Point): Point[] {
   const start: Point = [from.x, from.y, from.z];
   // 广场、操场等空旷区域的两点可能共用一个较远的路口，不要走过去再折返。
   if (Math.abs(to[1] - from.y) < .6 && Math.hypot(to[0] - from.x, to[2] - from.z) < 45 &&

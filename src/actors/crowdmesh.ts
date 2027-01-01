@@ -1,6 +1,6 @@
 // 远处的人群：把走、跑、骑车等动作按帧烘焙成骨骼矩阵贴图，几百人只用几十次绘制。
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { umbrellaGeometry, umbrellaMaterial } from './umbrella';
 import { Human, humanMaterial, strideOf, type Action } from './humanoid';
 import { NEAR_SHADOW } from '../engine/layers';
 import { AXLES, CRANK, bikeLodGeometry, bikeMaterial, riderParts } from './bike';
@@ -73,10 +73,9 @@ export class CrowdMesh {
     const parts = riderParts();
     this.wheelRadius = parts.radius;
     this.rider = [parts.frame, parts.wheel, parts.crank, parts.pedal].map((g, i) =>
-      setup(new THREE.InstancedMesh(g, bm, Math.max(1, rigs * (i % 2 ? 2 : 1)))));
+      setup(new THREE.InstancedMesh(g, parts.material, Math.max(1, rigs * (i % 2 ? 2 : 1)))));
     this.rider[0].setColorAt(0, this.c.set(0xffffff));
-    const tint = (g: THREE.BufferGeometry, v: number) => g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(v), 3));
-    this.umb = setup(new THREE.InstancedMesh(mergeGeometries([tint(new THREE.ConeGeometry(0.58, 0.26, 8, 1, true).translate(0, 0.98, 0), 1), tint(new THREE.CylinderGeometry(0.009, 0.009, 0.85, 5).translate(0, 0.55, 0), 0.12)])!.translate(-0.2, 1.05, 0.16), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, side: THREE.DoubleSide }), total));
+    this.umb = setup(new THREE.InstancedMesh(umbrellaGeometry(),umbrellaMaterial(),total));
     for (const m of [...this.bikes, this.umb]) m.setColorAt(0, this.c.set(0xffffff));
   }
   begin() { for (const m of this.body) m.count = 0; for (const m of this.bikes) m.count = 0; for (const m of this.rider) m.count = 0; this.umb.count = 0; }

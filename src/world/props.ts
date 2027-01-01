@@ -1,8 +1,9 @@
 // 场景道具：路灯、长椅、大门格栅与校名石、建筑门牌、地铁口与雨棚、球场设施、单车停放点。
 import * as THREE from 'three';
+import { models, surfaceMaterial } from '../engine/models';
 import { Gate } from './gate';
 import { avenueSeats } from './landmarks';
-import { Surf, type Campus } from './campus';
+import { canopyHeight, Surf, type Campus } from './campus';
 import { paveStops } from './residentStops';
 import { buildRacks, PARK_HEIGHT, SLOT_WIDTH, type Rack } from './parking';
 import { approachLamps, grade, LIGHT_ROWS, LIGHT_Z, lower, onBridge, SOFFIT, streetLights, underBridge } from './crossing';
@@ -22,6 +23,10 @@ export class Props {
   group = new THREE.Group(); benches: Bench[] = []; racks: Rack[] = []; hoops: Hoop[] = [];
   lamps: [number, number][] = []; readonly bins: [number, number][] = []; private lampMat: THREE.MeshStandardMaterial; private pool: THREE.InstancedMesh; private lights: THREE.PointLight[] = []; private entrances!: Entrances; private signMat!: THREE.MeshStandardMaterial; private gate: Gate; private tiles: THREE.InstancedMesh[] = [];
 
+  private furniture = new Map<THREE.InstancedMesh, {
+    near: THREE.BufferGeometry; far: THREE.BufferGeometry; material: THREE.Material;
+  }>();
+  private finish = surfaceMaterial();
   private doorLights: [number, number, number][] = [];
   private rackDetail = bikeGeometry();
   private rackSimple = bikeLodGeometry();
@@ -71,7 +76,7 @@ export class Props {
     turned(pole, [[0, 0.17], [0.05, 0.17], [0.07, 0.1], [0.52, 0.088], [0.56, 0.1], [0.6, 0.062], [3.98, 0.043], [4.02, 0.07], [4.06, 0.05], [4.17, 0.165], [4.185, 0.12]], 10);
     turned(pole, [[4.585, 0.2], [4.595, 0.29], [4.62, 0.29], [4.7, 0.13], [4.74, 0.035], [4.82, 0.012]], 12);
     for (let i = 0; i < 4; i++) { const a = (i + 0.5) * Math.PI / 2; pole.rod([Math.cos(a) * 0.158, 4.17, Math.sin(a) * 0.158], [Math.cos(a) * 0.205, 4.6, Math.sin(a) * 0.205], 0.011, 4); }
-    this.tile(pole.build(), metal, lm);
+    this.tile(pole.build(), metal, lm, true, models?.Lantern);
     const head = new Mesher(); turned(head, [[4.18, 0.145], [4.59, 0.19]], 14); this.lampMat = new THREE.MeshStandardMaterial({ color: 0xf4efe2, emissive: 0xffd9a0, emissiveIntensity: 0, roughness: 0.4 }); inst(head.build(), this.lampMat, lm, false);
     const pg = new THREE.PlaneGeometry(15, 15).rotateX(-Math.PI / 2).translate(0, 0.05, 0), pm = new THREE.MeshBasicMaterial({ map: T.glowTex(), color: 0xffc67c, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }); this.pool = inst(pg, pm, pools, false); this.pool.renderOrder = 3; this.pool.receiveShadow = false;
     for (let i = 0; i < 6; i++) { const l = new THREE.PointLight(0xffc988, 0, 22, 1.7); this.lights.push(l); this.group.add(l); }
@@ -90,8 +95,18 @@ export class Props {
       if (!['footway', 'pedestrian'].includes(r.kind) || r.crossing) continue; let acc = 19;
       for (let i = 2; i < r.pts.length; i += 2) { const ax = r.pts[i - 2], az = r.pts[i - 1], dx = r.pts[i] - ax, dz = r.pts[i + 1] - az, L = Math.hypot(dx, dz); if (L < 0.1) continue; for (; acc < L; acc += 46) { const s = hash2(ax * 10, acc) < 0.5 ? 1 : -1, o = (r.w / 2 + 0.75) * s, x = ax + (dx * acc) / L - (dz / L) * o, z = az + (dz * acc) / L + (dx / L) * o; if (!free(x, z) || !free(x - (dz / L) * s * 0.8, z + (dx / L) * s * 0.8) || c.hillAt(x, z) > 0.1 || this.benches.some((b) => Math.hypot(b.x - x, b.z - z) < 22)) continue; const rot = Math.atan2((dz / L) * s, (-dx / L) * s); this.benches.push({ x, z, y: 0, rot }); bm.push(RY(x, 0, z, rot)); } acc -= L; }
     }
-    const bw = new Mesher(), bf = new Mesher(); for (let i = 0; i < 4; i++) bw.box(0, -0.17 + i * 0.12, 0.42, 0.46, 1.7, 0.1, 0, 1, true); for (let i = 0; i < 3; i++) bw.box(0, -0.27, 0.56 + i * 0.13, 0.66 + i * 0.13, 1.7, 0.035); for (const s of [-0.7, 0.7]) { bf.box(s, 0, 0, 0.42, 0.07, 0.44); bf.box(s, -0.27, 0.4, 0.95, 0.06, 0.05); }
-    this.tile(bw.build(), new THREE.MeshStandardMaterial({ color: 0x9a6a42, roughness: 0.75 }), bm); this.tile(bf.build(), metal, bm); for (const b of this.benches) col.addCircle(b.x, b.z, 0.42, 0.9);
+    // 远处的椅面和支架也合用一批，近景替换整张椅子。
+    const bench = new ColoredMesher();
+    bench.color(0xA67243);
+    for (let i = 0; i < 4; i++) bench.box(0, -.17 + i * .12, .42, .46, 1.7, .1, 0, 1, true);
+    for (let i = 0; i < 3; i++) bench.box(0, -.27, .56 + i * .13, .66 + i * .13, 1.7, .035);
+    bench.color(0x40474B);
+    for (const side of [-.7, .7]) {
+      bench.box(side, 0, 0, .42, .07, .44);
+      bench.box(side, -.27, .4, .95, .06, .05);
+    }
+    this.tile(bench.build(), new THREE.MeshStandardMaterial({ vertexColors:true, roughness:.72 }), bm, true, models?.Bench);
+    for (const b of this.benches) col.addCircle(b.x, b.z, 0.42, 0.9);
     for (const { x,z,rot } of avenueSeats) this.benches.push({ x,z,rot,y:0 });
 
 
@@ -111,7 +126,7 @@ export class Props {
       if (!free(x, z) || c.trees.some((t) => (t[0] - x) ** 2 + (t[1] - z) ** 2 < 1.4)) return;
       bins.push(RY(x, 0, z, b.rot)); this.bins.push([x, z]); col.addCircle(x, z, 0.46, 1.05);
     });
-    this.tile(bin.build(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.15 }), bins);
+    this.tile(bin.build(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.15 }), bins, true, models?.LitterBin);
 
     this.gate = new Gate(c);
     this.group.add(this.gate);
@@ -228,7 +243,24 @@ export class Props {
   }
 
   /** 实例化小物件，按 90 米分块，镜头和阴影都能单独剔除 */
-  private tile(g: THREE.BufferGeometry, mat: THREE.Material, ms: THREE.Matrix4[], sh = true) { const map = new Map<string, number[]>(); ms.forEach((m, i) => { const k = `${Math.floor(m.elements[12] / 90)},${Math.floor(m.elements[14] / 90)}`, a = map.get(k); if (a) a.push(i); else map.set(k, [i]); }); for (const ids of map.values()) { const im = new THREE.InstancedMesh(g, mat, ids.length); ids.forEach((id, i) => im.setMatrixAt(i, ms[id])); im.computeBoundingSphere(); im.castShadow = sh; im.receiveShadow = true; this.group.add(im); this.tiles.push(im); } }
+  private tile(g: THREE.BufferGeometry, mat: THREE.Material, ms: THREE.Matrix4[], sh = true, near?: THREE.BufferGeometry) {
+    const map = new Map<string, number[]>(), size = near ? 42 : 90;
+    ms.forEach((m, i) => {
+      const k = Math.floor(m.elements[12] / size) + ',' + Math.floor(m.elements[14] / size);
+      const a = map.get(k);
+      if (a) a.push(i); else map.set(k, [i]);
+    });
+    for (const ids of map.values()) {
+      const im = new THREE.InstancedMesh(g, mat, ids.length);
+      ids.forEach((id, i) => im.setMatrixAt(i, ms[id]));
+      im.computeBoundingSphere();
+      im.castShadow = sh;
+      im.receiveShadow = true;
+      this.group.add(im);
+      this.tiles.push(im);
+      if (near) this.furniture.set(im, { near, far:g, material:mat });
+    }
+  }
 
   private buildCourts(courts: Court[], add: (m: Mesher | THREE.BufferGeometry, mat: THREE.Material, sh?: boolean) => THREE.Mesh, white: THREE.Material, RY: (x: number, y: number, z: number, r: number, s?: number) => THREE.Matrix4) {
     const hm: THREE.Matrix4[] = [], nets = new Mesher(), posts = new Mesher();
@@ -266,7 +298,7 @@ export class Props {
     const c = this.c, fr = new Mesher(), rf = new Mesher(), sg = new Mesher();
     const at = T.signAtlas(c.canopies.filter((q) => q.n).map((q) => ({ text: q.n, bg: '#2a3a63', fg: '#ffffff', sub: 'Higher Education Mega Center South' }))); let si = 0;
     for (const k of c.canopies) for (const p of k.polys) {
-      const y = k.n.includes('站') ? 4.4 : 3.9 * Math.max(1, k.lv); rf.flat(p, y, 3); rf.flat(p, y - 0.35, 3, false); p.forEach((r, i) => rf.wall(r, y - 0.35, y, i > 0, 3)); const r = p[0]; let cx = 0, cz = 0; for (let i = 0; i < r.length; i += 2) { cx += r[i]; cz += r[i + 1]; } cx /= r.length / 2; cz /= r.length / 2;
+      const y = canopyHeight(k); rf.flat(p, y, 3); rf.flat(p, y - 0.35, 3, false); p.forEach((r, i) => rf.wall(r, y - 0.35, y, i > 0, 3)); const r = p[0]; let cx = 0, cz = 0; for (let i = 0; i < r.length; i += 2) { cx += r[i]; cz += r[i + 1]; } cx /= r.length / 2; cz /= r.length / 2;
       for (let i = 0; i < r.length; i += 2) { const x = r[i] + (cx - r[i]) * 0.08, z = r[i + 1] + (cz - r[i + 1]) * 0.08; fr.box(x, z, 0, y - 0.35, 0.26, 0.26); c.collider.addCircle(x, z, 0.25, y); }
       if (k.n) { const u = at.uv[si++]; let bi = 0, bl = 0; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) { const L = Math.hypot(r[i] - r[j], r[i + 1] - r[j + 1]); if (L > bl) { bl = L; bi = i; } } void bi; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) { const L = Math.hypot(r[i] - r[j], r[i + 1] - r[j + 1]); if (L < 5) continue; let nx = -(r[i + 1] - r[j + 1]) / L, nz = (r[i] - r[j]) / L; const mx = (r[i] + r[j]) / 2, mz = (r[i + 1] + r[j + 1]) / 2; if ((mx - cx) * nx + (mz - cz) * nz < 0) { nx = -nx; nz = -nz; } const h = 0.9, w = Math.min(h * u.ar, L), tx = nz, tz = -nx, ox = mx + nx * 0.08, oz = mz + nz * 0.08; sg.quad([ox - (tx * w) / 2, y - 0.6, oz - (tz * w) / 2], [ox + (tx * w) / 2, y - 0.6, oz + (tz * w) / 2], [ox + (tx * w) / 2, y + 0.3, oz + (tz * w) / 2], [ox - (tx * w) / 2, y + 0.3, oz - (tz * w) / 2], [nx, 0, nz], [u.u0, u.v0, u.u1, u.v1]); } }
     }
@@ -285,6 +317,12 @@ export class Props {
     for (const t of this.tiles) {
       const s = t.boundingSphere!, d2 = (s.center.x - p.x) ** 2 + (s.center.z - p.z) ** 2;
       t.visible = d2 < (s.radius + 260) ** 2;
+      const asset = this.furniture.get(t);
+      if (asset) {
+        const close = d2 < (s.radius + 32) ** 2;
+        t.geometry = close ? asset.near : asset.far;
+        t.material = close ? this.finish : asset.material;
+      }
       if (t.geometry === this.basketDetail || t.geometry === this.basketSimple) t.geometry = d2 < (s.radius + 45) ** 2 ? this.basketDetail : this.basketSimple;
       if (t.geometry === this.hoopNet.geometry) t.visible = d2 < (s.radius + 60) ** 2;
       if (t.geometry === this.rackDetail || t.geometry === this.rackSimple) t.geometry = d2 < (s.radius + 42) ** 2 ? this.rackDetail : this.rackSimple;
@@ -292,7 +330,7 @@ export class Props {
     const on = THREE.MathUtils.smoothstep(night, 0.22, 0.96);
     this.entrances.update(cam, on);
     this.lampMat.emissiveIntensity = on * 2.55;
-    this.gate.update(time, on);
+    this.gate.update(time, on, cam.position);
     (this.pool.material as THREE.MeshBasicMaterial).opacity = on * 0.29;
     this.pool.visible = on > 0.01;
     this.signMat.emissiveIntensity = 0.05 + on * 0.48;

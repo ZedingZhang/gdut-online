@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { crowdLooks, seatedLook, umbrella } from '../actors/crowd';
+import { crowdLooks, seatedLook } from '../actors/crowd';
+import { umbrella } from '../actors/umbrella';
 import type { Body } from '../actors/avoid';
 import { SLOT_WIDTH } from '../world/parking';
 import type { Campus, Space } from '../world/campus';

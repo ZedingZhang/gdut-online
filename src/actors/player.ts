@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import { Human, buildHumanGeometry, type Look } from './humanoid';
 import { Footing } from './footing';
+import { Luggage } from './luggage';
+import { models } from '../engine/models';
 import { buildHumanShadow, looseBag, withoutBag } from './figure';
 import { AXLES, FENDER_RADIUS, keepBikeOffSteps, RideBike, WHEELBASE } from './bike';
 import { Surf, type Space } from '../world/campus';
@@ -11,6 +13,7 @@ import { clamp, damp, dampAngle, lerp, smooth, wrapPi } from '../util/math';
 const GRAVITY = 13.5, JUMP_SPEED = 4.7, DROP = 0.7;
 
 export class Player {
+  private readonly luggage = models && new Luggage(models);
   pos = new THREE.Vector3(); yaw = 0; vy = 0; grounded = true; speed = 0; human: Human; bike = new RideBike(); riding = false; frozen = false; stamina = 1; exhausted = false; energyFactor = 1; walked = 0; pedal = 0;
   private airT = 0;
   private jumpBuffer = 0;
@@ -28,6 +31,7 @@ export class Player {
     this.bike.group.visible = false;
     this.bike.group.traverse((o) => o.layers.enable(1));
     this.human.group.add(this.bike.group);
+    if (this.luggage) this.human.group.add(this.luggage.group);
   }
 
   setLook(look: Look) {
@@ -138,8 +142,24 @@ export class Player {
     this.human.air = this.airT;
     this.human.verticalSpeed = this.vy;
     this.human.yawRate = dt > 0 && !this.riding ? wrapPi(this.yaw - initialYaw) / dt : 0;
+    if (this.human.towing && !this.riding) {
+      // 身体能通过的窄门，左侧未必还放得下箱子。用碰撞推力在横向的分量收肘。
+      const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+      let tuck = 0;
+      for (const back of [.08,.47,.84]) {
+        const x = this.pos.x+.255*c-back*s, z = this.pos.z-.255*s-back*c;
+        const point = this.candidate;
+        point.x = x; point.z = z;
+        if (this.space.collider.resolve(point, this.pos.y, .435)) {
+          tuck = Math.max(tuck,clamp(((x-point.x)*c-(z-point.z)*s)/.34));
+        }
+      }
+      const h = this.human;
+      h.towTuck = damp(h.towTuck, tuck, tuck > h.towTuck ? 23 : 7, dt);
+    } else this.human.towTuck = 0;
     const probe = this.grounded && !this.riding ? this.footing.sample(this.space, this.pos, this.yaw, this.human.group.scale.y) : undefined;
     this.human.update(dt, pace, probe); this.sync();
+    this.luggage?.update(dt, this);
     // 两脚分别在相位 0 和 π 着地，音效直接跟随动画，跳跃和停步不会积攒错拍。
     if (this.grounded && !this.riding && pace > 0.5 && Math.floor(phase / Math.PI) !== Math.floor(this.human.phase / Math.PI))
       this.onStep(pace > 4.4);

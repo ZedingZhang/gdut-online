@@ -37,10 +37,18 @@ export class UI {
   private pop(e: HTMLElement) { e.remove(); this.stack = this.stack.filter((s) => s.el !== e); if (!this.stack.length) { this.input.enabled = true; this.input.lock(); this.onModal(false); } }
 
   // ---------------------------------------------------------------- 加载与转场
-  private loadEl: HTMLElement | null = null;
-  loading(label: string, p: number) { if (!this.loadEl) { this.loadEl = el('div', 'load', '<div><h1>广工一日</h1><div class="bar"><i></i></div><p></p></div>'); this.root.append(this.loadEl); } (this.loadEl.querySelector('.bar i') as HTMLElement).style.width = `${Math.round(p * 100)}%`; this.loadEl.querySelector('p')!.textContent = label; }
-  loaded() { const e = this.loadEl; if (!e) return; e.classList.add('gone'); setTimeout(() => e.remove(), 700); this.loadEl = null; }
-  fail(msg: string) { this.loading(msg, 0); }
+  private loadEl = this.root.querySelector<HTMLElement>('.load')!;
+  loading(label: string, p: number) {
+    const percent = Math.round(p * 100) + '%';
+    this.loadEl.querySelector<HTMLElement>('.bar i')!.style.width = percent;
+    this.loadEl.querySelector('span')!.textContent = label;
+    this.loadEl.querySelector('b')!.textContent = percent;
+  }
+  loaded() {
+    this.loading('校园已就绪', 1);
+    this.loadEl.classList.add('gone');
+    setTimeout(() => this.loadEl.remove(), 700);
+  }
   /** 黑场：淡出 → 执行 → 淡入 */
   async fade(text: string, mid: () => void | Promise<void>, hold = 250) { this.fadeEl.textContent = text; this.fadeEl.classList.add('on'); this.input.enabled = false; await this.wait(380); await mid(); await this.wait(hold); this.fadeEl.classList.remove('on'); if (!this.stack.length) this.input.enabled = true; }
   wait(ms: number) { return new Promise<void>((r) => setTimeout(r, ms)); }
@@ -49,7 +57,7 @@ export class UI {
   showHud(on: boolean) { this.hudEl.classList.toggle('off', !on); }
   hud(d: HudData) {
     this.q['stam'].classList.toggle('on', d.stamina < 0.99); this.q['stam'].classList.toggle('out', d.exhausted); this.q['stam i'].style.width = `${d.stamina * 100}%`; const key = JSON.stringify({ ...d, stamina: 0, sat: Math.round(d.sat), energy: Math.round(d.energy), mood: Math.round(d.mood) }); if (key === this.lastHud) return; this.lastHud = key; const q = this.q;
-    q['clock b'].textContent = d.time; q['clock span'].textContent = d.date; q['next'].textContent = d.next?.text ?? ''; q['next'].style.display = d.next ? '' : 'none'; q['next'].classList.toggle('hot', !!d.next?.hot); q['quest'].style.display = d.quest ? '' : 'none'; if (d.quest) { q['quest h4'].textContent = d.quest.title; q['quest p'].textContent = d.quest.step; q['quest small'].textContent = d.quest.dist; }
+    q['clock b'].textContent = d.time; q['clock span'].textContent = d.date; q['next'].textContent = d.next?.text ?? ''; q['next'].hidden = !d.next; q['next'].classList.toggle('hot', !!d.next?.hot); q['quest'].style.display = d.quest ? '' : 'none'; if (d.quest) { q['quest h4'].textContent = d.quest.title; q['quest p'].textContent = d.quest.step; q['quest small'].textContent = d.quest.dist; }
     for (const [k, col] of [['sat', '#e9a45b'], ['energy', '#7fc6e8'], ['mood', '#f0889a']] as const) { const v = d[k], b = this.hudEl.querySelector(`[data-k=${k}]`) as HTMLElement; b.style.width = `${v}%`; b.style.background = v < 20 ? '#ff5a4a' : col; b.classList.toggle('low', v < 20); this.hudEl.querySelector(`[data-n=${k}]`)!.textContent = String(Math.round(v)); }
     q['cash'].textContent = `校园卡 ¥${d.money.toFixed(1)}`; q['keys'].innerHTML = d.keys;
   }
@@ -150,5 +158,59 @@ export class UI {
   }
 
   // ---------------------------------------------------------------- 标题
-  title(hasSave: string | null, credit: string): Promise<'new' | 'load' | 'settings'> { return new Promise((res) => { const t = el('div', 'title', `<div class="in"><h1>广工一日</h1><p>广东工业大学大学城校区 · 第三人称校园生活模拟</p></div><div class="foot">${esc(credit)}<br>同学、老师、课程与菜价均为虚构；本作非学校官方作品。</div>`), box = t.querySelector('.in')!; const add = (text: string, r: 'new' | 'load' | 'settings', p = false) => { const b = el('button', 'btn' + (p ? ' p' : '')); b.textContent = text; b.onclick = () => { this.audio.start(); this.audio.click(); this.pop(t); res(r); }; box.append(b); }; if (hasSave) add(`继续：${hasSave}`, 'load', true); add(hasSave ? '新的开始' : '开始报到', 'new', !hasSave); add('设置', 'settings'); this.push(t, () => {}); }); }
+  title(save: string | null, credit: string, scene: (delta: number) => { name: string; time: string }): Promise<'new' | 'load' | 'settings'> {
+    return new Promise(resolve => {
+      const icon = (d: string) => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+      const t = el('div','title',`
+        <div class="in">
+          <div class="campus-name"><i></i>广东工业大学 · 大学城校区</div>
+          <h1>广工一日</h1>
+          <div class="actions">
+            <button class="play">${save ? '继续游戏' : '开始报到'} ${icon('M3 12h17m-6-6 6 6-6 6')}</button>
+            ${save ? '<div class="saved"></div><button class="new">新的开始</button>' : ''}
+            <button class="settings">${icon('M9.7 3h4.6l.4 2.2 2.1 1.2 2.1-.7 2.3 4-1.7 1.5v2.4l1.7 1.5-2.3 4-2.1-.7-2.1 1.2-.4 2.2H9.7l-.4-2.2-2.1-1.2-2.1.7-2.3-4 1.7-1.5v-2.4L2.8 9.7l2.3-4 2.1.7 2.1-1.2L9.7 3ZM15.1 12.4a3.1 3.1 0 1 1-6.2 0 3.1 3.1 0 1 1 6.2 0')}设置</button>
+          </div>
+        </div>
+        <div class="foot">${esc(credit)}<br>非学校官方作品，人物、课程与菜价均为虚构。</div>
+        <div class="views" role="group" aria-label="切换校园风景">
+          <span aria-live="polite">${icon('M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0ZM14.4 10a2.4 2.4 0 1 1-4.8 0 2.4 2.4 0 1 1 4.8 0Z')}<b></b><time></time></span>
+          <button class="prev" aria-label="上一处风景" title="上一处风景（←）">${icon('M14.5 5 7.5 12l7 7')}</button>
+          <button class="forward" aria-label="下一处风景" title="下一处风景（→）">${icon('M9.5 5 16.5 12l-7 7')}</button>
+        </div>`);
+      const button = (key: string) => t.querySelector<HTMLButtonElement>('.'+key)!;
+      const start = (r: 'new' | 'load' | 'settings') => {
+        this.audio.start(); this.audio.click();
+        this.pop(t);
+        resolve(r);
+      };
+      const change = (delta: number) => {
+        const view = scene(delta);
+        t.querySelector('.views b')!.textContent = view.name;
+        t.querySelector('time')!.textContent = view.time;
+        if (delta) this.audio.click();
+      };
+      if (save) {
+        t.querySelector('.saved')!.textContent = save;
+        button('new').onclick = () => start('new');
+      }
+      button('play').onclick = () => start(save ? 'load' : 'new');
+      button('settings').onclick = () => start('settings');
+      button('prev').onclick = () => change(-1);
+      button('forward').onclick = () => change(1);
+      change(0);
+      this.push(t, e => {
+        const focused = document.activeElement;
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') change(e.key === 'ArrowLeft' ? -1 : 1);
+        if (e.code === 'Tab') {
+          const list = Array.from(t.querySelectorAll('button'));
+          if (e.shiftKey) list.reverse();
+          const current = list.findIndex(k => k === focused);
+          list[(current+1) % list.length].focus();
+        }
+        if (e.code === 'Enter' || e.code === 'Space') {
+          (focused instanceof HTMLButtonElement && t.contains(focused) ? focused : button('play')).click();
+        }
+      });
+    });
+  }
 }

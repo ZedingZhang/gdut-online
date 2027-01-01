@@ -215,7 +215,7 @@ export const DORM_WALL = /* glsl */ `
         float bars = (1. - smoothstep(.013,.052,gW.x)) * bandX(.04,.057,mod(x,.13));
         bars = max(bars,bandY(1.16,1.19,y)+bandY(1.97,2.,y))*g;
         fCol = mix(fCol,vec3(.223,.249,.254),bars);
-        fEmi *= 1.-.84*bars;
+        transmission = 1.-.84*bars;
       }
       if (hall && bay > 2.85 && bx < .5) {
         vec2 panel = vec2(x - bay + .48, y - 1.29);

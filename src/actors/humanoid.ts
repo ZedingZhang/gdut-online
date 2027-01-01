@@ -281,6 +281,8 @@ function heldPhone() {
 }
 
 export class Human {
+  towing = false;
+  towTuck = 0;
   private phone?: THREE.Mesh;
   private packSwing = new Sway();
   private tailPitch = new Sway();
@@ -523,6 +525,14 @@ export class Human {
         S(B.chest, breathe + .08 * lift, .065 * lift * side);
       }
       if (this.hold === 1) { S(B.armR, -0.02, 0, 0.1); S(B.foreR, -2.25); S(B.handR, 0.3); } else if (this.hold === 2) for (const b of [0, 1]) { S(b ? B.armR : B.armL, -0.55, 0, b ? -0.12 : 0.12); S(b ? B.foreR : B.foreL, -1.0, b ? 0.25 : -0.25); }
+      if (this.towing) {
+        // 让左手留在身体外侧，拖箱时略向后摆，右手仍可举伞。
+        const close = this.towTuck;
+        S(B.armL, .35 + .16*w + .055*drive + .61*close, .035,
+          .395 + .055*w - (.588+.055*w)*close);
+        S(B.foreL, -.31 - .07*w, -.055);
+        S(B.handL, -.12, -.19, -.25);
+      }
       if (this.hold===3) {
         // 端盘时压低肩膀的摆动，手掌从两侧托住盘沿。
         for (const side of [-1,1]) {
@@ -684,8 +694,9 @@ export class Human {
     const grip = this.action==='eat' || this.action==='notes' ? .75 : this.action === 'ride' ? 1 : this.action === 'holdBall' || this.action === 'shoot' ? 0.35 : walking ? 0.1 + 0.75 * this.running : 0.08;
     this.curl = damp(this.curl, grip, 14, dt);
     const right = readingPhone || this.hold === 1 ? Math.max(0.8, this.curl) : this.curl;
-    this.bones[B.knuckleL].rotation.z = -0.72 * this.curl;
-    this.bones[B.tipL].rotation.z = -0.95 * this.curl;
+    const left = this.towing ? 1 : this.curl;
+    this.bones[B.knuckleL].rotation.z = -0.72 * left;
+    this.bones[B.tipL].rotation.z = -0.95 * left;
     this.bones[B.knuckleR].rotation.z = 0.72 * right;
     this.bones[B.tipR].rotation.z = 0.95 * right;
     // 马尾跟着步子

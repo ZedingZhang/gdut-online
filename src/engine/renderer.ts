@@ -48,7 +48,7 @@ const VS = 'varying vec2 v; void main(){ v = uv; gl_Position = vec4(position.xy,
 const DEPTH = /* glsl */ `
 uniform sampler2D tDepth; uniform vec2 uNF, uTan;
 float viewZ(float d){ return 2. * uNF.x * uNF.y / (uNF.y + uNF.x - (d * 2. - 1.) * (uNF.y - uNF.x)); } // 正值，离镜头的深度
-float depthAt(vec2 uv){ return viewZ(texture2D(tDepth, uv).r); }
+float depthAt(vec2 uv){ return viewZ(textureLod(tDepth, uv, 0.).r); }
 vec3 posAt(vec2 uv, float z){ return vec3((uv * 2. - 1.) * uTan * z, -z); }
 float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(.06711056, .00583715)))); }`;
 const AO_FS = /* glsl */ `varying vec2 v; uniform vec2 uPx; ${DEPTH}
@@ -80,7 +80,7 @@ void main(){ vec2 c = texture2D(tAO, v).rg; float s = c.r, w = 1.; for (int i = 
 /** 太阳附近的亮天空沿径向拖出光束 */
 const SHAFT_FS = /* glsl */ `varying vec2 v; uniform sampler2D tScene, tDepth; uniform vec2 uSunUV; uniform float uAspect;
 void main(){ vec2 d = (uSunUV - v) * .86 / 36.; float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))); vec2 u = v + d * j; vec3 s = vec3(0.); float w = 1., t = 0.;
-  for (int i = 0; i < 36; i++) { if (u.x > 0. && u.x < 1. && u.y > 0. && u.y < 1.) { vec2 q = (u - uSunUV) * vec2(uAspect, 1.); float m = step(1., texture2D(tDepth, u).r) * exp(-dot(q, q) * 14.); s += min(texture2D(tScene, u).rgb, vec3(4.)) * m * w; } t += w; w *= .968; u += d; }
+  for (int i = 0; i < 36; i++) { if (u.x > 0. && u.x < 1. && u.y > 0. && u.y < 1.) { vec2 q = (u - uSunUV) * vec2(uAspect, 1.); float m = step(1., textureLod(tDepth, u, 0.).r) * exp(-dot(q, q) * 14.); s += min(textureLod(tScene, u, 0.).rgb, vec3(4.)) * m * w; } t += w; w *= .968; u += d; }
   gl_FragColor = vec4(s / t, 1.); }`;
 const COMP_FS = /* glsl */ `varying vec2 v; uniform sampler2D tScene, tAO, tShaft; uniform float uAO, uShaft, uScatter, uMist; uniform vec3 uSun, uSunCol, uMistCol, uCam; uniform mat3 uRot; ${DEPTH}
 void main(){
@@ -138,6 +138,16 @@ export class Engine {
     const w = innerWidth || 1280, h = innerHeight || 720, q = QUALITY[this.quality], d = Math.min(devicePixelRatio || 1, q.dpr); this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); this.renderer.setPixelRatio(d); this.renderer.setSize(w, h, false);
     const W = Math.max(8, Math.floor(w * d)), H = Math.max(8, Math.floor(h * d)); this.rt.setSize(W, H); this.hdr.setSize(W, H); this.shaft.setSize(W >> 2, H >> 2); this.bloom.setSize(W, H); this.px.set(1 / W, 1 / H);
     const aw = Math.ceil(W * q.ao), ah = Math.ceil(H * q.ao); for (const t of this.ao) t.setSize(aw, ah); this.aoPx.set(1 / Math.max(1, aw), 1 / Math.max(1, ah)); this.onResize(w * d, h * d);
+  }
+  /** 用与主场景相同的 HDR 输出设置并行编译，避免首次绘制时逐材质等待驱动。 */
+  prepareScene(scene: THREE.Scene) {
+    const r = this.renderer, previous = r.getRenderTarget();
+    r.setRenderTarget(this.rt);
+    try {
+      return r.compileAsync(scene, this.camera);
+    } finally {
+      r.setRenderTarget(previous);
+    }
   }
   private pass(m: THREE.ShaderMaterial, to: THREE.WebGLRenderTarget | null) { this.renderer.setRenderTarget(to); this.fsq.material = m; this.fsq.render(this.renderer); }
   render(scene: THREE.Scene, exposure: number, night: number, atmo?: Atmo) {

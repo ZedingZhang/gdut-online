@@ -59,7 +59,8 @@ export class Water {
   constructor(c: Campus, private wet: { uWet: { value: number } }) {
     const m = new Mesher(); for (const p of c.water) { m.flat(p, WATER_Y, 1); const b = new THREE.Box3(); for (let i = 0; i < p[0].length; i += 2) b.expandByPoint(new THREE.Vector3(p[0][i], WATER_Y, p[0][i + 1])); this.boxes.push(b); }
     this.mat = new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { tRef: { value: null }, tNor: { value: null }, uTexM: { value: this.texM }, uTime: { value: 0 }, uSun: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color() }, uDeep: { value: new THREE.Color(0x16302b) }, uShallow: { value: new THREE.Color(0x6b7350) }, tShore: { value: null }, uBox: { value: new THREE.Vector4() }, uSky: { value: new THREE.Color() }, uTop: { value: new THREE.Color() }, uRef: { value: 1 }, uRain: { value: 0 } }]),
+      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { tRef: { value: null }, tNor: { value: null }, uTexM: { value: this.texM }, uTime: { value: 0 }, uSun: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color() }, uDeep: { value: new THREE.Color(0x164141) }, uShallow: { value: new THREE.Color(0x769577) }, tShore: { value: null }, uBox: { value: new THREE.Vector4() }, uSky: { value: new THREE.Color() }, uTop: { value: new THREE.Color() }, uRef: { value: 1 }, uRain: { value: 0 },
+        uWakes: { value: Array.from({length:8},()=>new THREE.Vector4()) }, uWakeCount: { value: 0 }, }]),
       fog: true,
       vertexShader: /* glsl */ `uniform mat4 uTexM; varying vec4 vR; varying vec3 vW;
         #include <common>
@@ -67,16 +68,34 @@ export class Water {
         void main(){ vec4 w = modelMatrix * vec4(position,1.); vW = w.xyz; vR = uTexM * w; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;
         #include <fog_vertex>
         }`,
-      fragmentShader: /* glsl */ `uniform sampler2D tRef, tNor, tShore; uniform vec4 uBox; uniform float uTime, uRef, uRain; uniform vec3 uSun, uSunCol, uDeep, uShallow, uSky, uTop; varying vec4 vR; varying vec3 vW;
+      fragmentShader: /* glsl */ `uniform sampler2D tRef, tNor, tShore; uniform vec4 uBox; uniform vec4 uWakes[8]; uniform int uWakeCount; uniform float uTime, uRef, uRain; uniform vec3 uSun, uSunCol, uDeep, uShallow, uSky, uTop; varying vec4 vR; varying vec3 vW;
         #include <common>
         #include <fog_pars_fragment>
         float h1(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
-        vec2 drops(vec2 p){ vec2 o = vec2(0.); for(int k=0;k<2;k++){ vec2 c = floor(p), f = fract(p) - .5; float t = fract(uTime * .9 + h1(c + float(k)*7.)); vec2 d = f - (vec2(h1(c*1.3), h1(c*2.7)) - .5) * .5; float r = length(d); float w = sin((r - t * .5) * 42.) * smoothstep(.06, 0., abs(r - t*.5)) * (1. - t); o += normalize(d + 1e-4) * w; p = p * 1.31 + 3.7; } return o; }
+        vec2 drops(vec2 p){ vec2 o = vec2(0.); for(int k=0;k<2;k++){ vec2 c = floor(p), f = fract(p) - .5; float t = fract(uTime * .9 + h1(c + float(k)*7.)); vec2 d = f - (vec2(h1(c*1.3), h1(c*2.7)) - .5) * .5; float r = length(d); float w = sin((r - t * .5) * 42.) * (1.-smoothstep(0., .06, abs(r - t*.5))) * (1. - t); o += normalize(d + 1e-4) * w; p = p * 1.31 + 3.7; } return o; }
         void main(){
           vec3 V = normalize(cameraPosition - vW); float dist = length(cameraPosition - vW);
           vec3 n1 = texture2D(tNor, vW.xz * .055 + vec2(uTime*.010, uTime*.006)).xyz * 2. - 1., n2 = texture2D(tNor, vW.xz * .16 - vec2(uTime*.018, -uTime*.012)).xyz * 2. - 1., n3 = texture2D(tNor, vW.xz * .011 + uTime*.002).xyz*2.-1.;
-          vec3 n4 = texture2D(tNor, vW.xz * .43 + vec2(-uTime*.035, uTime*.028)).xyz * 2. - 1.; float gust = smoothstep(-.35, .45, n3.x + n3.y), near = smoothstep(60., 6., dist); // 阵风吹过的水面更皱
+          vec3 n4 = texture2D(tNor, vW.xz * .43 + vec2(-uTime*.035, uTime*.028)).xyz * 2. - 1.; float gust = smoothstep(-.35, .45, n3.x + n3.y), near = 1. - smoothstep(6., 60., dist); // 阵风吹过的水面更皱
           vec2 dn = (n1.xy * .55 + n2.xy * .5 + n4.xy * .42 * near) * mix(.45, 1.35, gust) + n3.xy * .3;
+          // 鸭身与水面接触处压暗，尾波沿游动方向展开，同一组世界坐标也用于倒影。
+          float contact = 0.;
+          if (uWakeCount > 0 && dist < 33.) {
+            for(int i=0;i<uWakeCount;i++){
+              vec2 p = vW.xz - uWakes[i].xy, dir = uWakes[i].zw;
+              vec2 right = vec2(-dir.y,dir.x);
+              float behind = -dot(p,dir), side = dot(p,right);
+              if (behind < -.44 || behind > 3.1 || abs(side) > 1.45) continue;
+              contact += exp(-38.*dot(vec2(behind*.57,side),vec2(behind*.57,side)));
+              float d = abs(side) - .14 - .32*behind;
+              float w = smoothstep(-.29,.16,behind)*(1.-smoothstep(.15,3.1,behind));
+              float ridge = sin(d*35. + uTime*2.)*exp(-21.*d*d);
+              dn += w*ridge*(sign(side)*right+.32*dir)*.53;
+              float rr = length(p);
+              dn += p/(rr+.01)*.26*sin(rr*38.-uTime*6.)*(1.-smoothstep(.1,.65,rr));
+            }
+            dn = clamp(dn,-2.285,2.285);
+          }
           if (uRain > .01 && dist < 40.) dn += drops(vW.xz * 1.6) * uRain * (1. - smoothstep(5., 40., dist));
           vec3 N = normalize(vec3(dn.x, mix(3.4, 5.88, uRef), dn.y)); // 没有倒影时靠更明显的波纹撑住水感
           float F = .02 + .98 * pow(1. - max(dot(N, V), 0.), 5.), shore = texture2D(tShore, (vW.xz - uBox.xy) / uBox.zw).r;
@@ -86,12 +105,12 @@ export class Water {
             vec2 su = vec2(.0012, .0045) * (1. + gust);
             ref = (texture2D(tRef, clamp(uv, .002, .998)).rgb * 2. + texture2D(tRef, clamp(uv + su, .002, .998)).rgb + texture2D(tRef, clamp(uv - su, .002, .998)).rgb) * .25;
           }
-          F = mix(max(F, .16), F, uRef); float light = dot(uSunCol, vec3(.3333)) * .30 * max(uSun.y, 0.) + dot(uSky, vec3(.3333)) * .55 + .003, ca = pow(1. - abs(n1.x + n2.y), 6.) * shore;
+          F = mix(max(F, .16), F, uRef); float light = dot(uSunCol, vec3(.3333)) * .30 * max(uSun.y, 0.) + dot(uSky, vec3(.3333)) * .55 + .003, ca = pow(max(0.,1. - abs(n1.x + n2.y)), 6.) * shore;
           vec3 body = mix(uDeep, uShallow, clamp(shore * .85 + .12 * n3.x, 0., 1.)) * light * (1. + ca * .8 * uSun.y) * mix(vec3(1.), normalize(uSunCol + .01) * 1.732, .35);
           vec3 H = normalize(V + uSun), G = normalize(vec3(dn.x*.20,1.,dn.y*.20)); float ndh = max(dot(G, H), 0.), sp = pow(ndh, 900.) * 5. + pow(ndh, 90.) * .10;
           vec3 col = mix(body, ref * mix(vec3(1.), vec3(.86,.93,.90), 1. - F), clamp(F * 1.05 + .035, 0., 1.)) + uSunCol * sp * smoothstep(0., .06, uSun.y);
           col = mix(col, vec3(light * .55), smoothstep(.93, 1., shore + n2.x * .10) * .28); // 岸边一线细沫
-          gl_FragColor = vec4(col, 1.);
+          gl_FragColor = vec4(col*(1.-.68*min(1.,contact)), 1.);
           #include <fog_fragment>
         }`,
     });

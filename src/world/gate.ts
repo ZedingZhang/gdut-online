@@ -4,6 +4,7 @@ import type { Campus } from './campus';
 import { ColoredMesher, Mesher } from './geo';
 import { flagRow, galleryColumns, gateBeds, nameStone, portico } from './landmarks';
 import { makeRng } from '../util/math';
+import { models } from '../engine/models';
 import * as T from '../engine/textures';
 
 /** 每个横截面按高度、左右边缘、前后半径描述。留出略平的刻字面，两侧保留开裂和收分。 */
@@ -82,18 +83,21 @@ function porticoFrame(m: ColoredMesher) {
 }
 
 // 修剪成带状的绿篱覆盖台阶之间的坡面。顶面沿纵坡放样，三条带之间略有高差。
+const bands = [[0,.35,0xbbd641,.3],[.35,.57,0x983948,.36],[.57,1,0x5e8d34,.25]] as const;
+function bedPoint(c: Campus, bed: ReturnType<typeof gateBeds>[number], s: number, t: number, lift: number) {
+  const { x0,z0,a,b,x1,z1,c:u,d } = bed;
+  const x = (x0*(1-t)+a*t)*(1-s) + (x1*(1-t)+u*t)*s;
+  const z = (z0*(1-t)+b*t)*(1-s) + (z1*(1-t)+d*t)*s;
+  return [x,.13+c.floor*(1-t)+lift,z];
+}
+
 function hedges(c: Campus) {
   const m = new ColoredMesher(), rng = makeRng(264);
   for (const bed of gateBeds(c.stairs)) {
-    const { x0,z0,a,b,x1,z1,c: u,d } = bed;
-    const point = (s: number, t: number, lift: number) => {
-      const x = (x0*(1-t)+a*t)*(1-s) + (x1*(1-t)+u*t)*s;
-      const z = (z0*(1-t)+b*t)*(1-s) + (z1*(1-t)+d*t)*s;
-      return [x, .13 + c.floor*(1-t) + lift, z];
-    };
+    const point = (s: number,t: number,lift: number) => bedPoint(c,bed,s,t,lift);
     m.color(0xad9f89);
     m.quad(point(0,1,-.15),point(1,1,-.15),point(1,1,0),point(0,1,0),[0,0,1],[0,0,5,.1]);
-    for (const [start, end, color, lift] of [[0,.35,0xbbd641,.3],[.35,.57,0x983948,.36],[.57,1,0x5e8d34,.25]]) {
+    for (const [start, end, color, lift] of bands) {
       const top = (s: number,t: number) => point(s,t,lift+.018*Math.cos(s*87+t*40)+.037*rng());
       const rows = 5, cols = 32;
       m.color(color);
@@ -116,6 +120,34 @@ function hedges(c: Campus) {
     }
   }
   return m.build();
+}
+
+/** 在花坡表面加上有起伏的枝梢。远处退回连续的低模底面。 */
+function hedgeTips(c: Campus, geo: THREE.BufferGeometry) {
+  const rng = makeRng(305), tint = new THREE.Color(), item = new THREE.Object3D();
+  const mat = new THREE.MeshStandardMaterial({ vertexColors:true, side:THREE.DoubleSide, roughness:.82 });
+  return gateBeds(c.stairs).map(bed=>{
+    const cols = Math.ceil((bed.x1-bed.x0)/.52), density = (bed.b-bed.z0)/.49;
+    const n = bands.reduce((count,[a,b])=>count+cols*Math.ceil(density*(b-a)),0);
+    const leaves = new THREE.InstancedMesh(geo,mat,n);
+    leaves.receiveShadow = true;
+    let i = 0;
+    for (const [start,end,color,lift] of bands) {
+      const rows = Math.ceil(density*(end-start));
+      for (let row=0;row<rows;row++) for (let col=0;col<cols;col++) {
+        const s = (col+.22+rng()*.56)/cols, t = start+(end-start)*(row+.19+rng()*.62)/rows;
+        const [x,y,z] = bedPoint(c,bed,s,t,lift);
+        item.position.set(x,y+.023+rng()*.046,z);
+        item.rotation.set(.17,rng()*Math.PI*2,0,'XYZ');
+        item.scale.setScalar(.83+rng()*.63);
+        item.updateMatrix();
+        leaves.setMatrixAt(i,item.matrix);
+        leaves.setColorAt(i++,tint.setHex(color).multiplyScalar(.78+rng()*.91));
+      }
+    }
+    leaves.computeBoundingSphere();
+    return leaves;
+  });
 }
 
 // 旗面上方绘制主旗，下方留白给两列纯色彩旗，共用一次绘制。
@@ -159,6 +191,7 @@ function pennants(m: ColoredMesher, floor: number) {
 }
 
 export class Gate extends THREE.Group {
+  private tips: THREE.InstancedMesh[] = [];
   private clock = { value: 0 };
   private illumination = { value: 0 };
   private glass = new THREE.MeshStandardMaterial({ color: 0x655849, emissive: 0xffdc97, emissiveIntensity: 0 });
@@ -170,6 +203,7 @@ export class Gate extends THREE.Group {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = mesh.receiveShadow = true;
       this.add(mesh);
+      return mesh;
     };
     const frame = new ColoredMesher();
     porticoFrame(frame);
@@ -188,11 +222,28 @@ export class Gate extends THREE.Group {
     frame.color(0x655e56).box(x,z,0,.046,5.84,4.08);
     const gravel = new Mesher(), lamps = new Mesher(), rng = makeRng(1958);
     gravel.box(x,z,.04,.06,5.66,3.91,0,1.5);
-    for (let i=0;i<390;i++) {
+    const stones = models && new THREE.InstancedMesh(models.Pebble,
+      new THREE.MeshStandardMaterial({ vertexColors:true, roughness:.86 }), 1150);
+    if (stones) {
+      stones.count = 0;
+      stones.receiveShadow = true;
+      this.add(stones);
+    }
+    const pebble = new THREE.Object3D(), tint = new THREE.Color();
+    for (let i=0;i<(stones ? 1150 : 390);i++) {
       const a = rng()*5.43-2.72, b = rng()*3.72-1.86;
       if (Math.abs(a)<1.46 && Math.abs(b)<.8) continue;
       const size = .046+rng()*.088;
-      frame.color([0x94846f,0x706252,0xa69987,0x584d43][i%4]).box(x+a,z+b,.055,.06+size*.39,size,size*.69,i*2.3);
+      if (stones) {
+        pebble.position.set(x+a,.063,z+b);
+        pebble.rotation.set(rng()*.6,i*2.3,rng()*.5);
+        pebble.scale.set(size*.78,size*(.44+rng()*.46),size*.57);
+        pebble.updateMatrix();
+        stones.setMatrixAt(stones.count,pebble.matrix);
+        stones.setColorAt(stones.count++, tint.setHex([0xcfc9c5,0x918b83,0xefe4d2,0x827568][i%4]));
+      } else {
+        frame.color([0x94846f,0x706252,0xa69987,0x584d43][i%4]).box(x+a,z+b,.055,.06+size*.39,size,size*.69,i*2.3);
+      }
     }
     for (const side of [-1,1]) {
       for (const b of [-1,1]) {
@@ -205,6 +256,10 @@ export class Gate extends THREE.Group {
     mount(lamps.build(), this.glass);
     mount(frame.build(), new THREE.MeshStandardMaterial({ vertexColors:true, map:T.concreteTex().map, roughness:.79 }));
     mount(hedges(c), new THREE.MeshStandardMaterial({ vertexColors:true, ...T.hedgeTex(), roughness:.91 }));
+    if (models) {
+      this.tips = hedgeTips(c,models.Shoots);
+      this.add(...this.tips);
+    }
     const stone = new THREE.MeshStandardMaterial({ ...T.graniteTex(), vertexColors:true, roughness:.76 });
     // 两束固定的洗墙灯仅照亮校名石。沿用标准材质的法线和反射，不给整座校园增添逐像素光源。
     stone.onBeforeCompile = s => {
@@ -228,10 +283,12 @@ export class Gate extends THREE.Group {
             }
           }`);
     };
-    mount(graniteGeometry(),stone);
+    if (models) mount(models.Granite, stone).position.set(x,0,z);
+    else mount(graniteGeometry(), stone);
   }
 
-  update(time: number, night: number) {
+  update(time: number, night: number, camera: THREE.Vector3) {
+    for (const batch of this.tips) batch.visible = batch.boundingSphere!.distanceToPoint(camera)<64;
     this.clock.value = time;
     this.illumination.value = night*22;
     this.glass.emissiveIntensity = night * 4;

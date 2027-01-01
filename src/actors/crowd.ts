@@ -8,6 +8,7 @@ import { CLIP, CrowdMesh, shadowGeometry } from './crowdmesh';
 import { Avoid, passCyclists, pushRider, type Body } from './avoid';
 import { BikeTrip } from './bikeTrip';
 import { keepBikeOffSteps } from './bike';
+import { umbrellaColors as UMB } from './umbrella';
 import { ParkingRows, type Rack } from '../world/parking';
 import { DOOR_STEP, Surf, type Campus, type Door } from '../world/campus';
 import type { Props } from '../world/props';
@@ -30,12 +31,7 @@ export function crowdLooks() {
 }
 /** 坐下的同学不背包。网格按需拆一次，全场共用。 */
 export const seatedLook = (q: CrowdLook) => (q.seated ??= { g: withoutBag(q.g), lod: withoutBag(q.lod), bag: looseBag(q.g) });
-const rodGeo = new THREE.CylinderGeometry(0.009, 0.009, 0.85, 6);
-let umbGeo: THREE.BufferGeometry | null = null; const umbMats = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.6, side: THREE.DoubleSide }));
-/** 举在右手上方的伞 */
-export function umbrella(i: number) { umbGeo ??= new THREE.ConeGeometry(0.58, 0.26, 8, 1, true).translate(0, 0.13, 0); const g = new THREE.Group(), top = new THREE.Mesh(umbGeo, umbMats[i % umbMats.length]), rod = new THREE.Mesh(rodGeo, umbMats[2]); top.position.y = 0.85; rod.position.y = 0.55; top.castShadow = true; g.add(top, rod); g.position.set(-0.2, 1.05, 0.16); return g; }
-
-const UMB = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a], BIKES = [0xffc725, 0xf2b632, 0x46b06a, 0xe8e8e8, 0x2f7fd6, 0xffce23, 0x23262a];
+const BIKES = [0xffc725, 0xf2b632, 0x46b06a, 0xe8e8e8, 0x2f7fd6, 0xffce23, 0x23262a];
 
 type Mode = 'off' | 'walk' | 'ride' | 'bench' | 'court';
 interface Walker extends Body { k: number; s: number; rig: Rig | null; phase: number; act: Action; mode: Mode; trip: BikeTrip | null; path: number[]; i: number; lat: number; wide: number; camo: boolean; t: number; spot: number; d: number }
